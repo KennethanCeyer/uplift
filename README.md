@@ -4,7 +4,7 @@
 </p>
 
 <p align="center">
-  Zero-copy, multi-worker async web and socket server framework written in <strong>up</strong>.
+  Zero-copy, multi-worker async web and socket server framework written in <a href="https://github.com/KennethanCeyer/up"><strong>up</strong></a>.
 </p>
 
 <p align="center">
@@ -12,7 +12,7 @@
   <img src="./docs/assets/demo_light.svg#gh-light-mode-only" width="820" alt="uplift terminal demo" />
 </p>
 
-`uplift` compiles to a native LLVM 18 binary with no garbage collector and no C runtime wrapper. It combines `up`'s `SO_REUSEPORT` `upflow` workers, non-blocking `asyncio` event loops, zero-copy `StrSpan` views, vectored `writev2`, kernel `sendfile(2)`, stackful `side` SSE coroutines, declarative `@` annotation MVC controllers with live OpenAPI 3.1.0 generation, `upquery` introspection, and lock-free hierarchical cancellation.
+`uplift` compiles to a native [LLVM](https://github.com/llvm/llvm-project) 18 binary with no garbage collector and no C runtime wrapper. It combines [`up`](https://github.com/KennethanCeyer/up)'s [`SO_REUSEPORT`](https://man7.org/linux/man-pages/man7/socket.7.html) `upflow` workers, non-blocking `asyncio` event loops, [zero-copy](https://en.wikipedia.org/wiki/Zero-copy) `StrSpan` views, vectored [`writev2`](https://en.wikipedia.org/wiki/Vectored_I/O), kernel [`sendfile(2)`](https://man7.org/linux/man-pages/man2/sendfile.2.html), stackful `side` [SSE](https://en.wikipedia.org/wiki/Server-sent_events) [coroutines](https://en.wikipedia.org/wiki/Coroutine), declarative `@` annotation [MVC](https://en.wikipedia.org/wiki/Model%E2%80%93view%E2%80%93controller) controllers with live [OpenAPI 3.1.0](https://github.com/OAI/OpenAPI-Specification) generation, `upquery` introspection, and lock-free hierarchical cancellation.
 
 ## Guides
 
@@ -20,10 +20,10 @@
 | --- | --- |
 | [Getting Started](./docs/GETTING_STARTED.md) | Building, configuring, and running your first `uplift` server |
 | [MVC & OpenAPI 3.1](./docs/guides/mvc_and_openapi.md) | Declarative `@` annotation controllers and live `/openapi.json` generation |
-| [Routing & Middleware](./docs/guides/routing_and_middleware.md) | Static and dynamic routes, CORS, rate limiting, and middleware pipelines |
+| [Routing & Middleware](./docs/guides/routing_and_middleware.md) | Static and dynamic routes, [CORS](https://en.wikipedia.org/wiki/Cross-origin_resource_sharing), rate limiting, and middleware pipelines |
 | [Asyncio & Workers](./docs/guides/async_and_workers.md) | `SO_REUSEPORT` multi-worker loops and `upflow` scheduling |
-| [Zero-Copy Files](./docs/guides/zero_copy_files.md) | Kernel `sendfile(2)`, ETag caching, Range requests, and traversal guards |
-| [SSE & Sockets](./docs/guides/sse_and_sockets.md) | Stackful `side` SSE streaming, WebSockets, and raw TCP/UDP sockets |
+| [Zero-Copy Files](./docs/guides/zero_copy_files.md) | Kernel `sendfile(2)`, [ETag](https://en.wikipedia.org/wiki/HTTP_ETag) caching, Range requests, and traversal guards |
+| [SSE & Sockets](./docs/guides/sse_and_sockets.md) | Stackful `side` SSE streaming, [WebSockets](https://en.wikipedia.org/wiki/WebSocket), and raw TCP/UDP sockets |
 | [Cancellation](./docs/guides/cancellation.md) | Hierarchical deadlines, peer disconnect detection, and graceful drain |
 | [Testing & Mocking](./docs/guides/testing.md) | Fluent `TestClient`, in-process `TestRouterHarness`, and built-in `mock` spies/stubs |
 | [Architecture](./docs/ARCHITECTURE.md) | Internal protocol, event loop, and zero-copy buffer design |
@@ -93,7 +93,7 @@ See [examples/07_mvc_rest_openapi.up](./examples/07_mvc_rest_openapi.up) and [do
 
 ## Benchmarks
 
-Measured against `nginx`, `actix-web`, `fiber`, `.NET Minimal API`, `express`, `FastAPI`, and `Rails` (4 workers each, 0 errors across all scenarios) using a 100% pure-`up` toolchain ([bench_driver.up](./benchmarks/bench_driver.up), [run_benchmarks.up](./benchmarks/run_benchmarks.up), [generate_charts.up](./benchmarks/generate_charts.up)). All eight server source implementations are published in [benchmarks/README.md](./benchmarks/README.md).
+Measured against [`nginx`](https://github.com/nginx/nginx), [`actix-web`](https://github.com/actix/actix-web), [`fiber`](https://github.com/gofiber/fiber), [`.NET Minimal API`](https://github.com/dotnet/aspnetcore), [`express`](https://github.com/expressjs/express), [`FastAPI`](https://github.com/fastapi/fastapi), and [`Rails`](https://github.com/rails/rails) (4 workers each, 0 errors across all scenarios) using a 100% pure-`up` toolchain ([bench_driver.up](./benchmarks/bench_driver.up), [run_benchmarks.up](./benchmarks/run_benchmarks.up), [generate_charts.up](./benchmarks/generate_charts.up)). All eight server source implementations are published in [benchmarks/README.md](./benchmarks/README.md).
 
 ![Execution Time](./docs/assets/bench_time_dark.svg#gh-dark-mode-only)
 ![Execution Time](./docs/assets/bench_time_light.svg#gh-light-mode-only)
@@ -197,7 +197,7 @@ up build -O2 --target x86_64-windows-gnu -o uplift.exe src/main.up
 
 Keep the following operational boundaries in mind when deploying `uplift`:
 
-- **TLS and network boundary:** Place `uplift` behind a TLS-terminating reverse proxy (such as nginx, Caddy, or Envoy) or a private VPN mesh whenever handling traffic outside localhost.
+- **TLS and network boundary:** Place `uplift` behind a [TLS](https://en.wikipedia.org/wiki/Transport_Layer_Security)-terminating reverse proxy (such as [nginx](https://github.com/nginx/nginx), [Caddy](https://github.com/caddyserver/caddy), or [Envoy](https://github.com/envoyproxy/envoy)) or a private VPN mesh whenever handling traffic outside localhost.
 - **Input validation and hardening:** Configure explicit request body limits, rate limits, CORS origins, and static file root directories appropriate to your deployment. Security depends on your host environment, network policies, and application-level validation.
 - **No warranty or liability:** `uplift` is provided as-is without warranty or liability for service outages, security incidents, or data loss.
 
