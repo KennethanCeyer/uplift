@@ -1,9 +1,6 @@
 <p align="center">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="./docs/assets/logo_dark.svg">
-    <source media="(prefers-color-scheme: light)" srcset="./docs/assets/logo_light.svg">
-    <img src="./docs/assets/logo_light.svg" alt="uplift logo" width="460">
-  </picture>
+  <img src="./docs/assets/logo_dark.svg#gh-dark-mode-only" width="420" alt="uplift logo" />
+  <img src="./docs/assets/logo_light.svg#gh-light-mode-only" width="420" alt="uplift logo" />
 </p>
 
 <p align="center">
@@ -11,11 +8,8 @@
 </p>
 
 <p align="center">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="./docs/assets/demo_dark.svg">
-    <source media="(prefers-color-scheme: light)" srcset="./docs/assets/demo_light.svg">
-    <img src="./docs/assets/demo_light.svg" alt="uplift terminal demo" width="820">
-  </picture>
+  <img src="./docs/assets/demo_dark.svg#gh-dark-mode-only" width="820" alt="uplift terminal demo" />
+  <img src="./docs/assets/demo_light.svg#gh-light-mode-only" width="820" alt="uplift terminal demo" />
 </p>
 
 `uplift` compiles to a native LLVM 18 binary with no garbage collector and no C runtime wrapper. It combines `up`'s `SO_REUSEPORT` `upflow` workers, non-blocking `asyncio` event loops, zero-copy `StrSpan` views, vectored `writev2`, kernel `sendfile(2)`, stackful `side` SSE coroutines, declarative `@` annotation MVC controllers with live OpenAPI 3.1.0 generation, `upquery` introspection, and lock-free hierarchical cancellation.

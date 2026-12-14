@@ -1,18 +1,19 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 658 154" width="658" height="154" role="img" aria-label="uplift logo">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 380 116" width="380" height="116" role="img" aria-label="uplift logo">
   <style>
     @import url('https://fonts.googleapis.com/css2?family=Roboto+Mono:wght@400;500;700&amp;display=swap');
-    .m { font-family: 'Roboto Mono', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 15px; font-weight: 500; white-space: pre; }
+    .s { font-family: 'Roboto Mono', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 15px; font-weight: 500; white-space: pre; }
+    .p { font-family: 'Roboto Mono', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 15px; font-weight: 700; white-space: pre; }
+    .w { font-family: 'Roboto Mono', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 34px; font-weight: 700; letter-spacing: -0.6px; }
   </style>
-  <rect width="658" height="154" fill="#ffffff"/>
-  <text x="30" y="64.9" class="m" fill="#a1a1aa" xml:space="preserve">       ▄▄                                                           </text>
-  <text x="30" y="79.5" class="m" fill="#a1a1aa" xml:space="preserve">     ▄████▄                                                         </text>
-  <text x="30" y="94.1" class="m" fill="#a1a1aa" xml:space="preserve">   ▄██▀  ▀██▄                                                       </text>
-  <text x="30" y="108.7" class="m" fill="#a1a1aa" xml:space="preserve"> ▄██▀      ▀██▄                                                     </text>
-  <text x="30" y="123.3" class="m" fill="#a1a1aa" xml:space="preserve">▀▀▀          ▀▀▀                                                    </text>
-  <text x="30" y="35.7" class="m" fill="#101216" xml:space="preserve">      ▄██▄                                                          </text>
-  <text x="30" y="50.3" class="m" fill="#101216" xml:space="preserve">    ▄██▀▀██▄         ▄▄   ▄▄  ▄▄▄▄▄▄   ▄▄      ▄▄  ▄▄▄▄▄▄▄  ▄▄▄▄▄▄  </text>
-  <text x="30" y="64.9" class="m" fill="#101216" xml:space="preserve">  ▄██▀    ▀██▄       ██   ██  ██▀▀▀██  ██      ██  ██▀▀▀▀▀  ▀▀██▀▀  </text>
-  <text x="30" y="79.5" class="m" fill="#101216" xml:space="preserve">▄██▀        ▀██▄     ██   ██  ██████▀  ██      ██  ██████     ██    </text>
-  <text x="30" y="94.1" class="m" fill="#101216" xml:space="preserve">       ▄▄            ██▄▄▄██  ██       ██▄▄▄▄  ██  ██         ██    </text>
-  <text x="30" y="108.7" class="m" fill="#101216" xml:space="preserve">      ▀██▀            ▀▀▀▀▀   ▀▀       ▀▀▀▀▀▀  ▀▀  ▀▀         ▀▀    </text>
+  <rect x="0.75" y="0.75" width="378.5" height="114.5" rx="18" ry="18" fill="#ffffff" stroke="#e4e4e7" stroke-width="1.5"/>
+  <g id="lockup" transform="translate(56.8, -0.2)">
+    <text x="0" y="64.2" class="s" fill="#71717a" xml:space="preserve">    ┏━━━┓    </text>
+    <text x="0" y="79.0" class="s" fill="#71717a" xml:space="preserve">  ▪ ┃   ┃ ▪  </text>
+    <text x="0" y="34.6" class="p" fill="#09090b" xml:space="preserve">    ┏━━━┓    </text>
+    <text x="0" y="49.4" class="p" fill="#09090b" xml:space="preserve">  ┏━┛ ▲ ┗━┓  </text>
+    <text x="0" y="64.2" class="p" fill="#09090b" xml:space="preserve">┏━┛       ┗━┓</text>
+    <text x="0" y="79.0" class="p" fill="#09090b" xml:space="preserve">┃     ▲     ┃</text>
+    <text x="0" y="93.8" class="p" fill="#09090b" xml:space="preserve">┗━━━┻━━━┻━━━┛</text>
+    <text x="150" y="70.0" class="w" fill="#09090b">uplift</text>
+  </g>
 </svg>
