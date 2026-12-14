@@ -285,7 +285,7 @@ export func HomePage({ navigate, openSimulatorWith, theme }) {
                     <span className="metric-label">WebSocket echo (183.2 us p99)</span>
                 </div>
                 <div className="metric-item">
-                    <span className="metric-value tnum">4.68–11.93 MB</span>
+                    <span className="metric-value tnum">4.68-11.93 MB</span>
                     <span className="metric-label">Flat RSS across all workloads</span>
                 </div>
                 <div className="metric-item">

@@ -22,19 +22,19 @@ export func getRouteMeta(route) {
     const p = normalizePath(route)
     if p === "/install" {
         return {
-            title: "Install — uplift",
+            title: "Install | uplift",
             description: "Install the uplift CLI binary in one command or add uplift to your up web app via up pkg."
         }
     }
     if p === "/benchmarks" {
         return {
-            title: "Benchmarks — uplift",
+            title: "Benchmarks | uplift",
             description: "Interactive server benchmarks comparing uplift against fiber, .NET Minimal API, nginx, actix, express, Rails, and FastAPI across REST, File Serving, SSE, and WebSockets."
         }
     }
     if p === "/playground" {
         return {
-            title: "Pipeline Simulator — uplift",
+            title: "Pipeline Simulator | uplift",
             description: "Interactive client-side HTTP request and interceptor onion pipeline simulator for uplift."
         }
     }
@@ -43,18 +43,18 @@ export func getRouteMeta(route) {
         for (let i = 0; i < DOC_CHAPTERS.length; i = i + 1) {
             if DOC_CHAPTERS[i].slug === slug {
                 return {
-                    title: DOC_CHAPTERS[i].title + " — uplift Docs",
+                    title: DOC_CHAPTERS[i].title + " | uplift Docs",
                     description: DOC_CHAPTERS[i].description
                 }
             }
         }
         return {
-            title: "Documentation — uplift",
+            title: "Documentation | uplift",
             description: "Reference documentation for uplift routing, middleware, interceptors, WebSockets, SSE, JWT/OAuth 2.0, OpenAPI 3.1.0, MCP, and TestApp."
         }
     }
     return {
-        title: "uplift — Native Web Framework for up",
+        title: "uplift | Native Web Framework for up",
         description: "A fast, lightweight web framework for up with 4.68 to 11.93 MB flat RSS, 95,801 req/s REST, 115,281 msg/s WebSockets, OpenAPI 3.1.0, JWT/OAuth 2.0, built-in MCP, and zero-socket testing."
     }
 }

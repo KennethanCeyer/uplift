@@ -22,7 +22,7 @@ export func Footer({ navigate }) {
         <div className="footer-inner">
             <div className="footer-top">
                 <div>
-                    <strong>uplift</strong> — Apache-2.0. Built for up, rendered with .upx.
+                    <strong>uplift</strong> | Apache-2.0. Built for up, rendered with .upx.
                 </div>
                 <div className="footer-links">
                     <a href="/install" onClick={(e) => go(e, "/install")}>Install</a>
