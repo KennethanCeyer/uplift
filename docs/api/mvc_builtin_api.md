@@ -120,6 +120,105 @@ Initializes an ErrorDto instance.
 | `error` | Error reason. |
 | `path` | Request path. |
 
+### `TokenRequestDto`
+
+```up
+class TokenRequestDto
+```
+
+OAuth 2.0 token request payload DTO for `POST /oauth/token`.
+
+#### Fields
+
+| Field | Declaration |
+| --- | --- |
+| `grantType` | `grantType: str` |
+| `clientId` | `clientId: str` |
+| `clientSecret` | `clientSecret: str` |
+| `scope` | `scope: str` |
+
+#### `init`
+
+```up
+func init(grantType: str, clientId: str, clientSecret: str, scope: str)
+```
+
+Initializes a TokenRequestDto.
+
+### `TokenResponseDto`
+
+```up
+class TokenResponseDto
+```
+
+OAuth 2.0 token response DTO returning an HS256 JWT access token.
+
+#### Fields
+
+| Field | Declaration |
+| --- | --- |
+| `accessToken` | `accessToken: str` |
+| `tokenType` | `tokenType: str` |
+| `expiresIn` | `expiresIn: int` |
+| `scope` | `scope: str` |
+
+#### `init`
+
+```up
+func init(accessToken: str, tokenType: str, expiresIn: int, scope: str)
+```
+
+Initializes a TokenResponseDto.
+
+### `AuthPrincipalDto`
+
+```up
+class AuthPrincipalDto
+```
+
+Authenticated caller identity DTO returned by `GET /api/me`.
+
+#### Fields
+
+| Field | Declaration |
+| --- | --- |
+| `sub` | `sub: str` |
+| `iss` | `iss: str` |
+| `scope` | `scope: str` |
+| `authenticated` | `authenticated: bool` |
+
+#### `init`
+
+```up
+func init(sub: str, iss: str, scope: str, authenticated: bool)
+```
+
+Initializes an AuthPrincipalDto.
+
+### `McpRequestDto`
+
+```up
+class McpRequestDto
+```
+
+Model Context Protocol JSON-RPC 2.0 request envelope DTO for `POST /mcp`.
+
+#### Fields
+
+| Field | Declaration |
+| --- | --- |
+| `jsonrpc` | `jsonrpc: str` |
+| `id` | `id: int` |
+| `method` | `method: str` |
+
+#### `init`
+
+```up
+func init(jsonrpc: str, id: int, method: str)
+```
+
+Initializes an McpRequestDto.
+
 ### `BuiltInSystemController`
 
 ```up
@@ -175,6 +274,70 @@ func echoBody(body: str) -> str
 ```
 
 Echoes the raw request body back with its byte length.
+
+#### `getMe`
+
+```up
+func getMe() -> str
+```
+
+Returns the verified JWT claims for the current Bearer token caller.
+
+### `BuiltInAuthController`
+
+```up
+class BuiltInAuthController
+```
+
+Built-in OAuth 2.0 and JWT authentication controller.
+
+#### `token`
+
+```up
+func token() -> str
+```
+
+Exchanges OAuth 2.0 client credentials, PKCE authorization codes, or refresh tokens for signed HS256 JWT access tokens.
+
+#### `authorize`
+
+```up
+func authorize() -> str
+```
+
+Issues a single-use OAuth 2.0 authorization code for Authorization Code + PKCE flows.
+
+#### `introspect`
+
+```up
+func introspect() -> str
+```
+
+Introspects an access JWT or refresh token per RFC 7662.
+
+#### `revoke`
+
+```up
+func revoke() -> str
+```
+
+Revokes an active JWT access token or refresh token per RFC 7009.
+
+### `BuiltInMcpController`
+
+```up
+class BuiltInMcpController
+```
+
+Built-in Model Context Protocol (MCP 2025-03-26) HTTP JSON-RPC 2.0 controller.
+
+#### `handleMcp`
+
+```up
+func handleMcp() -> str
+```
+
+Handles MCP JSON-RPC 2.0 requests (initialize, ping, tools/list, tools/call, resources/list, resources/read, prompts/list, prompts/get).
 
 ## Functions
 

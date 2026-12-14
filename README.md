@@ -19,14 +19,16 @@
   <img src="./docs/assets/demo_light.svg#gh-light-mode-only" width="820" alt="uplift terminal demo" />
 </p>
 
-`uplift` compiles to a native [LLVM](https://github.com/llvm/llvm-project) 18 binary with no garbage collector and no C runtime wrapper. It combines [`up`](https://github.com/KennethanCeyer/up)'s [`SO_REUSEPORT`](https://man7.org/linux/man-pages/man7/socket.7.html) `upflow` workers, non-blocking `asyncio` event loops, [zero-copy](https://en.wikipedia.org/wiki/Zero-copy) `StrSpan` views, vectored [`writev2`](https://en.wikipedia.org/wiki/Vectored_I/O), kernel [`sendfile(2)`](https://man7.org/linux/man-pages/man2/sendfile.2.html), stackful `side` [SSE](https://en.wikipedia.org/wiki/Server-sent_events) [coroutines](https://en.wikipedia.org/wiki/Coroutine), declarative `@` annotation [MVC](https://en.wikipedia.org/wiki/Model%E2%80%93view%E2%80%93controller) controllers with live [OpenAPI 3.1.0](https://github.com/OAI/OpenAPI-Specification) generation, `upquery` introspection, and lock-free hierarchical cancellation.
+`uplift` compiles to a native [LLVM](https://github.com/llvm/llvm-project) 18 binary with no garbage collector and no C runtime wrapper. It combines [`up`](https://github.com/KennethanCeyer/up)'s [`SO_REUSEPORT`](https://man7.org/linux/man-pages/man7/socket.7.html) `upflow` workers, non-blocking `asyncio` event loops, [zero-copy](https://en.wikipedia.org/wiki/Zero-copy) `StrSpan` views, vectored [`writev2`](https://en.wikipedia.org/wiki/Vectored_I/O), kernel [`sendfile(2)`](https://man7.org/linux/man-pages/man2/sendfile.2.html), stackful `side` [SSE](https://en.wikipedia.org/wiki/Server-sent_events) [coroutines](https://en.wikipedia.org/wiki/Coroutine), declarative `@` annotation [MVC](https://en.wikipedia.org/wiki/Model%E2%80%93view%E2%80%93controller) controllers with an interactive [OpenAPI 3.1.0](https://github.com/OAI/OpenAPI-Specification) console, built-in HS256 JWT and OAuth 2.0 security, a native [Model Context Protocol (MCP)](https://modelcontextprotocol.io/) server, `upquery` introspection, and lock-free hierarchical cancellation.
 
 ## Guides
 
 | Guide | What it covers |
 | --- | --- |
 | [Getting Started](./docs/GETTING_STARTED.md) | Building, configuring, and running your first `uplift` server |
-| [MVC & OpenAPI 3.1](./docs/guides/mvc_and_openapi.md) | Declarative `@` annotation controllers and live `/openapi.json` generation |
+| [MVC & OpenAPI 3.1](./docs/guides/mvc_and_openapi.md) | Declarative `@` annotation controllers, `@apiSecurity`, `/openapi.json`, and the interactive `/docs` console |
+| [Auth: JWT & OAuth 2.0](./docs/guides/auth_and_oauth.md) | HS256 JWT signing/verification, Client Credentials, PKCE `S256`, refresh rotation, introspection, and revocation |
+| [MCP Server](./docs/guides/mcp.md) | Native MCP `2025-03-26` server over Streamable HTTP (`POST /mcp`) and stdio (`uplift mcp`) |
 | [Routing & Middleware](./docs/guides/routing_and_middleware.md) | Static and dynamic routes, [CORS](https://en.wikipedia.org/wiki/Cross-origin_resource_sharing), rate limiting, and middleware pipelines |
 | [Asyncio & Workers](./docs/guides/async_and_workers.md) | `SO_REUSEPORT` multi-worker loops and `upflow` scheduling |
 | [Zero-Copy Files](./docs/guides/zero_copy_files.md) | Kernel `sendfile(2)`, [ETag](https://en.wikipedia.org/wiki/HTTP_ETag) caching, Range requests, and traversal guards |
@@ -118,17 +120,39 @@ func main() {
 
 See [examples/07_mvc_rest_openapi.up](./examples/07_mvc_rest_openapi.up) and [docs/guides/mvc_and_openapi.md](./docs/guides/mvc_and_openapi.md) for the complete runnable guide.
 
-Once the server is running, open `http://127.0.0.1:8080/docs` in a browser to inspect the rendered monochrome API explorer powered by live `/openapi.json` output:
+Once the server is running, open `http://127.0.0.1:8080/docs` in a browser to explore and test every endpoint in the built-in interactive OpenAPI 3.1.0 console:
 
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="./docs/assets/openapi_docs_dark.png">
     <source media="(prefers-color-scheme: light)" srcset="./docs/assets/openapi_docs_light.png">
-    <img src="./docs/assets/openapi_docs_light.png" alt="uplift live OpenAPI 3.1.0 documentation explorer" width="820">
+    <img src="./docs/assets/openapi_docs_light.png" alt="uplift interactive OpenAPI 3.1.0 API explorer with Authorize and live Try-It-Out execution" width="820">
   </picture>
 </p>
 
-The `/docs` page adapts automatically to browser light and dark mode, listing every compiled controller route with its HTTP method badge, normalized OpenAPI path template (such as `/api/users/{id}`), summary text, and the complete JSON Schema definitions under `Schemas` generated directly from `@schemaField` and `@apiSchema` annotations.
+The `/docs` explorer adapts automatically to browser light and dark mode (with a manual `Theme` toggle) and provides real-time sidebar filtering, one-click OAuth 2.0 token acquisition and Bearer JWT decoding in the `Authorize` drawer, editable Path/Query/Header and JSON Request Body inputs, live `Send Request` execution with latency and payload metrics, syntax-highlighted response bodies and headers, copyable `cURL` snippets, and interactive JSON Schema 2020-12 tables.
+
+### Built-In JWT, OAuth 2.0, and MCP Support
+
+`uplift` ships with RFC-compliant HS256 JWT (`src/security/jwt.up`), OAuth 2.0 (`src/security/oauth2.up`), and Model Context Protocol `2025-03-26` (`src/mcp/mcp.up`) servers ready out of the box:
+
+```bash
+# Acquire an HS256 JWT access token via OAuth 2.0 Client Credentials and call /api/me
+TOKEN=$(curl -s -X POST http://127.0.0.1:8080/oauth/token \
+  -d "grant_type=client_credentials&client_id=uplift-demo&client_secret=uplift-secret&scope=read%20write%20mcp" \
+  | python3 -c "import sys, json; print(json.load(sys.stdin)['access_token'])")
+curl -s http://127.0.0.1:8080/api/me -H "Authorization: Bearer $TOKEN"
+
+# Call the Streamable HTTP MCP server at POST /mcp
+curl -s -X POST http://127.0.0.1:8080/mcp \
+  -H "Content-Type: application/json" \
+  -d '{"jsonrpc":"2.0","id":1,"method":"tools/list"}'
+
+# Or run the stdio MCP server for local AI agents
+./uplift mcp
+```
+
+See [docs/guides/auth_and_oauth.md](./docs/guides/auth_and_oauth.md) for PKCE `S256`, refresh token rotation, introspection, and revocation, and [docs/guides/mcp.md](./docs/guides/mcp.md) for custom MCP tools, resources, prompts, and client configuration.
 
 ## Benchmarks
 

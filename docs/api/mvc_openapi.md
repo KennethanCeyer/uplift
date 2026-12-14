@@ -87,7 +87,7 @@ Generates an OpenAPI 3.1.0 JSON specification directly from compile-time `reflec
 func renderDocsHtml(specPath: str) -> str
 ```
 
-Renders a zero-dependency monochrome HTML documentation page that fetches and displays the live OpenAPI 3.1.0 spec.
+Renders a full-featured interactive monochrome OpenAPI 3.1.0 API explorer with Try-It-Out live requests, JWT/OAuth2 authorization, cURL generation, and schema inspection.
 
 | Parameter | Description |
 | --- | --- |

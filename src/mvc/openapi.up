@@ -147,6 +147,8 @@ class OpenApiGenerator {
         paramsByMethod = Map<str, list<AnnotationRecord>>()
         reqBodyByMethod = Map<str, AnnotationRecord>()
         respsByMethod = Map<str, list<AnnotationRecord>>()
+        secByMethod = Map<str, list<AnnotationRecord>>()
+        secByClass = Map<str, list<AnnotationRecord>>()
 
         for i in range(len(records)) {
             r = records[i]
@@ -165,6 +167,9 @@ class OpenApiGenerator {
                     tagDescs[tName] = r.namedStr("description", "")
                     tagOrder.push(tName)
                 }
+            } else if r.kind == "class" && r.name == "apiSecurity" {
+                if !secByClass.has(r.target) { secByClass[r.target] = list<AnnotationRecord>() }
+                secByClass[r.target].push(r)
             } else if r.kind == "method" || r.kind == "func" {
                 mk = r.target
                 if r.kind == "method" { mk = r.owner + "." + r.target }
@@ -176,6 +181,9 @@ class OpenApiGenerator {
                 } else if r.name == "apiResponse" {
                     if !respsByMethod.has(mk) { respsByMethod[mk] = list<AnnotationRecord>() }
                     respsByMethod[mk].push(r)
+                } else if r.name == "apiSecurity" {
+                    if !secByMethod.has(mk) { secByMethod[mk] = list<AnnotationRecord>() }
+                    secByMethod[mk].push(r)
                 }
             }
         }
@@ -347,6 +355,36 @@ class OpenApiGenerator {
                 respsObj.set("200", defResp)
             }
             op.set("responses", respsObj)
+
+            # Attach per-operation or controller-level security requirements
+            secRecs = list<AnnotationRecord>()
+            if secByMethod.has(mk) {
+                sList = secByMethod[mk]
+                for si in range(len(sList)) { secRecs.push(sList[si]) }
+            } else if rt.controller != "" && secByClass.has(rt.controller) {
+                cList = secByClass[rt.controller]
+                for si in range(len(cList)) { secRecs.push(cList[si]) }
+            }
+            if len(secRecs) > 0 {
+                secArr = json.array()
+                for si in range(len(secRecs)) {
+                    sr = secRecs[si]
+                    schName = sr.namedStr("scheme", sr.argAt(0, "bearerAuth"))
+                    scRaw = sr.namedStr("scopes", "").trim()
+                    scArr = json.array()
+                    if scRaw != "" {
+                        sparts = scRaw.split(" ")
+                        for spi in range(len(sparts)) {
+                            spItem = sparts[spi].trim()
+                            if spItem != "" { scArr.pushStr(spItem) }
+                        }
+                    }
+                    secObj = json.object()
+                    secObj.set(schName, scArr)
+                    secArr.push(secObj)
+                }
+                op.set("security", secArr)
+            }
             pItem.set(rt.method.toLower(), op)
         }
 
@@ -359,6 +397,40 @@ class OpenApiGenerator {
 
         components = json.object()
         components.set("schemas", this.buildSchemas(records))
+
+        # Standard JWT Bearer + OAuth 2.0 securitySchemes
+        secSchemes = json.object()
+        bearer = json.object()
+        bearer.setStr("type", "http")
+        bearer.setStr("scheme", "bearer")
+        bearer.setStr("bearerFormat", "JWT")
+        bearer.setStr("description", "HS256 JWT access token issued by /oauth/token")
+        secSchemes.set("bearerAuth", bearer)
+
+        oauth = json.object()
+        oauth.setStr("type", "oauth2")
+        oauth.setStr("description", "OAuth 2.0 Client Credentials and Authorization Code + PKCE flows")
+        flows = json.object()
+        scopesObj = json.object()
+        scopesObj.setStr("read", "Read API resources")
+        scopesObj.setStr("write", "Modify API resources")
+        scopesObj.setStr("mcp", "Invoke MCP JSON-RPC endpoints")
+
+        ccFlow = json.object()
+        ccFlow.setStr("tokenUrl", "/oauth/token")
+        ccFlow.set("scopes", scopesObj)
+        flows.set("clientCredentials", ccFlow)
+
+        acFlow = json.object()
+        acFlow.setStr("authorizationUrl", "/oauth/authorize")
+        acFlow.setStr("tokenUrl", "/oauth/token")
+        acFlow.set("scopes", scopesObj)
+        flows.set("authorizationCode", acFlow)
+
+        oauth.set("flows", flows)
+        secSchemes.set("oauth2", oauth)
+        components.set("securitySchemes", secSchemes)
+
         root.set("components", components)
         return root.stringify()
     }
@@ -370,7 +442,7 @@ class OpenApiGenerator {
         return this.generateJson(loadReflectAnnotations(), registry)
     }
 
-    ## Renders a zero-dependency monochrome HTML documentation page that fetches and displays the live OpenAPI 3.1.0 spec.
+    ## Renders a full-featured interactive monochrome OpenAPI 3.1.0 API explorer with Try-It-Out live requests, JWT/OAuth2 authorization, cURL generation, and schema inspection.
     ## @param specPath URL path serving the OpenAPI JSON document (for example `/openapi.json`).
     ## @returns Self-contained HTML document string.
     func renderDocsHtml(specPath: str) -> str {
@@ -381,41 +453,528 @@ class OpenApiGenerator {
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>uplift OpenAPI 3.1 Documentation</title>
+<title>uplift OpenAPI 3.1 Explorer</title>
 <style>
-:root{--bg:#fff;--fg:#111;--mut:#555;--ln:#e5e5e5;--cd:#fafafa}
-@media(prefers-color-scheme:dark){:root{--bg:#000;--fg:#f2f2f2;--mut:#999;--ln:#262626;--cd:#0d0d0d}}
-body{margin:0;padding:32px;background:var(--bg);color:var(--fg);font:14px/1.6 ui-monospace,SFMono-Regular,Menlo,monospace}
-main{max-width:920px;margin:0 auto}
-h1{font-size:22px;margin:0 0 6px}
-.mut{color:var(--mut)}
-.ep{border:1px solid var(--ln);border-radius:8px;padding:14px 16px;margin:12px 0;background:var(--cd)}
-.m{display:inline-block;padding:2px 8px;border:1px solid var(--fg);border-radius:4px;font-weight:700;margin-right:10px}
-pre{overflow:auto;padding:12px;border:1px solid var(--ln);border-radius:6px}
+:root{--bg:#ffffff;--surf:#fafafa;--surf2:#f4f4f5;--fg:#09090b;--mut:#52525b;--mut2:#71717a;--ln:#e4e4e7;--ln2:#d4d4d8;--inv-bg:#09090b;--inv-fg:#ffffff;--ok:#15803d;--warn:#a16207;--err:#b91c1c;--m-get:#0369a1;--m-post:#15803d;--m-put:#a16207;--m-del:#b91c1c;--m-pat:#6d28d9}
+@media(prefers-color-scheme:dark){:root:not([data-theme="light"]){--bg:#000000;--surf:#0a0a0a;--surf2:#141416;--fg:#fafafa;--mut:#a1a1aa;--mut2:#71717a;--ln:#26262a;--ln2:#3f3f46;--inv-bg:#fafafa;--inv-fg:#09090b;--ok:#4ade80;--warn:#facc15;--err:#f87171;--m-get:#38bdf8;--m-post:#4ade80;--m-put:#facc15;--m-del:#f87171;--m-pat:#c084fc}}
+:root[data-theme="dark"]{--bg:#000000;--surf:#0a0a0a;--surf2:#141416;--fg:#fafafa;--mut:#a1a1aa;--mut2:#71717a;--ln:#26262a;--ln2:#3f3f46;--inv-bg:#fafafa;--inv-fg:#09090b;--ok:#4ade80;--warn:#facc15;--err:#f87171;--m-get:#38bdf8;--m-post:#4ade80;--m-put:#facc15;--m-del:#f87171;--m-pat:#c084fc}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--fg);font:14px/1.55 -apple-system,BlinkMacSystemFont,"Segoe UI",Inter,sans-serif;-webkit-font-smoothing:antialiased}
+code,pre,.mono,input,textarea,select{font-family:"Roboto Mono",ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}
+.topbar{position:sticky;top:0;z-index:20;display:flex;align-items:center;justify-content:space-between;gap:16px;padding:12px 24px;background:var(--bg);border-bottom:1px solid var(--ln)}
+.brand{display:flex;align-items:center;gap:10px;min-width:0}
+.brand h1{margin:0;font-size:15px;font-weight:700;letter-spacing:-0.01em;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.pill{display:inline-flex;align-items:center;padding:2px 8px;border:1px solid var(--ln2);border-radius:4px;font-size:11px;font-weight:600;color:var(--mut)}
+.pill.ok{border-color:var(--ok);color:var(--ok)}
+.pill.err{border-color:var(--err);color:var(--err)}
+.pill.warn{border-color:var(--warn);color:var(--warn)}
+.actions{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.btn{display:inline-flex;align-items:center;gap:6px;padding:6px 12px;border:1px solid var(--ln2);border-radius:6px;background:var(--bg);color:var(--fg);font-size:12px;font-weight:600;cursor:pointer;text-decoration:none}
+.btn:hover{background:var(--surf2)}
+.btn.primary{background:var(--inv-bg);color:var(--inv-fg);border-color:var(--inv-bg)}
+.btn.primary:hover{opacity:.88}
+.btn.authed{border-color:var(--ok);color:var(--ok)}
+.shell{display:grid;grid-template-columns:270px minmax(0,1fr);min-height:calc(100vh - 53px)}
+.side{border-right:1px solid var(--ln);background:var(--surf);padding:16px;position:sticky;top:53px;height:calc(100vh - 53px);overflow-y:auto}
+.search{width:100%;padding:8px 10px;border:1px solid var(--ln2);border-radius:6px;background:var(--bg);color:var(--fg);font-size:12px;outline:none;margin-bottom:14px}
+.search:focus{border-color:var(--fg)}
+.nav-group{margin-bottom:16px}
+.nav-title{font-size:11px;font-weight:700;text-transform:uppercase;letter-spacing:0.06em;color:var(--mut2);margin:0 0 6px 4px}
+.nav-item{display:flex;align-items:center;gap:8px;width:100%;text-align:left;padding:6px 8px;border:none;border-radius:5px;background:transparent;color:var(--fg);font-size:12px;cursor:pointer}
+.nav-item:hover,.nav-item.active{background:var(--surf2)}
+.nav-path{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;flex:1}
+.verb{display:inline-block;min-width:44px;text-align:center;padding:2px 5px;border-radius:4px;font-size:10px;font-weight:700;letter-spacing:0.03em;border:1px solid currentColor}
+.v-get{color:var(--m-get)}.v-post{color:var(--m-post)}.v-put{color:var(--m-put)}.v-delete{color:var(--m-del)}.v-patch{color:var(--m-pat)}
+.main{padding:24px 32px 64px;max-width:980px;width:100%}
+.hero{padding-bottom:20px;margin-bottom:20px;border-bottom:1px solid var(--ln)}
+.hero-desc{margin:6px 0 12px;color:var(--mut);font-size:14px}
+.meta-row{display:flex;flex-wrap:wrap;gap:12px;align-items:center;font-size:12px;color:var(--mut)}
+.auth-panel{margin:0 0 22px;padding:16px;border:1px solid var(--ln2);border-radius:8px;background:var(--surf);display:none}
+.auth-panel.open{display:block}
+.tabs{display:flex;gap:6px;border-bottom:1px solid var(--ln);margin-bottom:12px;padding-bottom:8px}
+.tab{padding:5px 10px;border:1px solid transparent;border-radius:5px;background:transparent;color:var(--mut);font-size:12px;font-weight:600;cursor:pointer}
+.tab.active{background:var(--surf2);color:var(--fg);border-color:var(--ln2)}
+.grid2{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+.field{display:flex;flex-direction:column;gap:4px;margin-bottom:10px}
+.field label{font-size:11px;font-weight:600;color:var(--mut)}
+.field input,.field textarea{width:100%;padding:7px 9px;border:1px solid var(--ln2);border-radius:5px;background:var(--bg);color:var(--fg);font-size:12px;outline:none}
+.field input:focus,.field textarea:focus{border-color:var(--fg)}
+.field textarea{min-height:110px;resize:vertical;line-height:1.45}
+.sec-heading{font-size:13px;font-weight:700;text-transform:uppercase;letter-spacing:0.06em;color:var(--mut);margin:28px 0 10px}
+.op-card{border:1px solid var(--ln);border-radius:8px;margin-bottom:12px;background:var(--bg);overflow:hidden}
+.op-head{display:flex;align-items:center;gap:10px;padding:12px 16px;cursor:pointer;background:var(--surf)}
+.op-head:hover{background:var(--surf2)}
+.op-path{font-weight:700;font-size:13px}
+.op-sum{color:var(--mut);font-size:12px;margin-left:auto;text-align:right}
+.op-lock{font-size:10px;font-weight:700;padding:1px 6px;border:1px solid var(--warn);color:var(--warn);border-radius:4px}
+.op-body{display:none;padding:16px;border-top:1px solid var(--ln)}
+.op-card.open .op-body{display:block}
+.op-desc{margin:0 0 14px;color:var(--mut);font-size:13px}
+.sub-h{font-size:11px;font-weight:700;text-transform:uppercase;letter-spacing:0.05em;color:var(--mut2);margin:14px 0 8px}
+table{width:100%;border-collapse:collapse;font-size:12px;margin-bottom:12px}
+th,td{text-align:left;padding:7px 8px;border-bottom:1px solid var(--ln);vertical-align:top}
+th{color:var(--mut2);font-weight:600;font-size:11px}
+.req{color:var(--err);font-weight:700;margin-left:3px}
+.exec-bar{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-top:12px}
+.resp-box{margin-top:14px;border:1px solid var(--ln2);border-radius:6px;background:var(--surf);overflow:hidden;display:none}
+.resp-box.show{display:block}
+.resp-meta{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:8px 12px;border-bottom:1px solid var(--ln);font-size:12px}
+.resp-pre{margin:0;padding:12px;overflow:auto;max-height:360px;font-size:12px;line-height:1.5;background:var(--bg)}
+.jk{color:var(--m-get)}.js{color:var(--m-post)}.jn{color:var(--m-put)}.jb{color:var(--m-pat)}
+.schema-card{border:1px solid var(--ln);border-radius:8px;margin-bottom:10px;background:var(--bg)}
+.schema-head{display:flex;align-items:center;justify-content:space-between;padding:10px 14px;background:var(--surf);cursor:pointer}
+.schema-body{display:none;padding:12px 14px;border-top:1px solid var(--ln)}
+.schema-card.open .schema-body{display:block}
+.note{font-size:12px;color:var(--mut);margin-top:6px}
+@media(max-width:860px){.shell{grid-template-columns:1fr}.side{position:static;height:auto;border-right:none;border-bottom:1px solid var(--ln)}.main{padding:18px 16px}.grid2{grid-template-columns:1fr}}
 </style>
 </head>
 <body>
-<main>
-<h1 id="t">uplift API</h1>
-<p id="d" class="mut">Loading OpenAPI 3.1.0 specification from """ + sp + """...</p>
-<section id="eps"></section>
-<h2>Schemas</h2>
-<pre id="sch"></pre>
-</main>
+<header class="topbar">
+  <div class="brand">
+    <h1 id="api-title">uplift API</h1>
+    <span id="api-ver" class="pill mono">v0.1.0</span>
+    <span id="oa-ver" class="pill mono">OpenAPI 3.1.0</span>
+  </div>
+  <div class="actions">
+    <button id="auth-toggle" class="btn" type="button">Authorize</button>
+    <a id="spec-link" class="btn mono" href=""" + "\"" + sp + "\"" + """ target="_blank">openapi.json</a>
+    <button id="theme-toggle" class="btn" type="button">Theme</button>
+  </div>
+</header>
+<div class="shell">
+  <aside class="side">
+    <input id="filter" class="search" type="search" placeholder="Filter routes or schemas...">
+    <nav id="nav"></nav>
+  </aside>
+  <main class="main">
+    <section class="hero">
+      <div id="api-desc" class="hero-desc">Loading OpenAPI 3.1.0 specification...</div>
+      <div class="meta-row">
+        <span>Server: <code id="api-server">-</code></span>
+        <span id="auth-status" class="pill">Anonymous</span>
+      </div>
+    </section>
+
+    <section id="auth-panel" class="auth-panel" aria-label="Authorization">
+      <div class="tabs">
+        <button class="tab active" data-auth-tab="oauth" type="button">OAuth 2.0 Client Credentials</button>
+        <button class="tab" data-auth-tab="bearer" type="button">Bearer JWT</button>
+      </div>
+      <div id="auth-pane-oauth">
+        <div class="grid2">
+          <div class="field"><label>Token Endpoint</label><input id="oa-url" value="/oauth/token"></div>
+          <div class="field"><label>Scope</label><input id="oa-scope" value="read write mcp"></div>
+          <div class="field"><label>Client ID</label><input id="oa-cid" value="uplift-demo"></div>
+          <div class="field"><label>Client Secret</label><input id="oa-csec" value="uplift-secret"></div>
+        </div>
+        <div class="exec-bar">
+          <button id="oa-fetch" class="btn primary" type="button">Acquire Token</button>
+          <button id="auth-clear-1" class="btn" type="button">Clear Token</button>
+          <span id="oa-msg" class="note"></span>
+        </div>
+      </div>
+      <div id="auth-pane-bearer" style="display:none">
+        <div class="field"><label>Bearer Token (JWT)</label><textarea id="bearer-input" placeholder="Paste HS256 JWT access token..."></textarea></div>
+        <div class="exec-bar">
+          <button id="bearer-apply" class="btn primary" type="button">Apply Token</button>
+          <button id="auth-clear-2" class="btn" type="button">Clear Token</button>
+        </div>
+      </div>
+      <pre id="jwt-preview" class="resp-pre" style="display:none;margin-top:12px;border:1px solid var(--ln);border-radius:6px"></pre>
+    </section>
+
+    <div id="ops-root"></div>
+    <h2 class="sec-heading">Schemas</h2>
+    <div id="schemas-root"></div>
+  </main>
+</div>
 <script>
-fetch('""" + sp + """').then(r=>r.json()).then(s=>{
-  document.getElementById('t').textContent=(s.info&&s.info.title||'uplift API')+' v'+(s.info&&s.info.version||'0.1.0');
-  document.getElementById('d').textContent=(s.info&&s.info.description)||'OpenAPI '+s.openapi;
-  const eps=document.getElementById('eps');
-  Object.entries(s.paths||{}).forEach(([p,ops])=>{
-    Object.entries(ops).forEach(([m,op])=>{
-      const el=document.createElement('div');
-      el.className='ep';
-      el.innerHTML='<span class="m">'+m.toUpperCase()+'</span><strong>'+p+'</strong><div class="mut">'+(op.summary||'')+'</div>';
-      eps.appendChild(el);
+const SPEC_URL = """ + "'" + sp + "'" + """;
+let SPEC = null;
+let AUTH_TOKEN = localStorage.getItem('uplift_docs_token') || '';
+
+function esc(s){return String(s==null?'':s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');}
+function hlJson(obj){
+  const raw = typeof obj === 'string' ? obj : JSON.stringify(obj, null, 2);
+  const re = new RegExp('(&quot;[^&]*?&quot;(\\\\s*:)?|\\\\b(true|false|null)\\\\b|-?\\\\d+(?:\\\\.\\\\d*)?(?:[eE][+\\\\-]?\\\\d+)?)', 'g');
+  return esc(raw).replace(re, m => {
+    if (m.startsWith('&quot;')) return m.endsWith(':') ? '<span class="jk">'+m+'</span>' : '<span class="js">'+m+'</span>';
+    if (m === 'true' || m === 'false' || m === 'null') return '<span class="jb">'+m+'</span>';
+    return '<span class="jn">'+m+'</span>';
+  });
+}
+function decodeJwtPayload(tok){
+  try{
+    const parts = tok.split('.');
+    if (parts.length !== 3) return null;
+    const pad = parts[1].replace(/-/g,'+').replace(/_/g,'/');
+    return JSON.parse(atob(pad + '='.repeat((4 - pad.length % 4) % 4)));
+  }catch{return null;}
+}
+function updateAuthUi(){
+  const btn = document.getElementById('auth-toggle');
+  const st = document.getElementById('auth-status');
+  const prev = document.getElementById('jwt-preview');
+  document.getElementById('bearer-input').value = AUTH_TOKEN;
+  if (AUTH_TOKEN) {
+    const cl = decodeJwtPayload(AUTH_TOKEN);
+    const sub = cl && cl.sub ? cl.sub : 'Bearer active';
+    btn.textContent = 'Authorized (' + sub + ')';
+    btn.classList.add('authed');
+    st.textContent = 'Bearer JWT: ' + sub + (cl && cl.scope ? ' [' + cl.scope + ']' : '');
+    st.className = 'pill ok mono';
+    if (cl) { prev.style.display = 'block'; prev.innerHTML = hlJson(cl); }
+    else { prev.style.display = 'none'; }
+  } else {
+    btn.textContent = 'Authorize';
+    btn.classList.remove('authed');
+    st.textContent = 'Anonymous';
+    st.className = 'pill';
+    prev.style.display = 'none';
+  }
+}
+function setToken(tok){
+  AUTH_TOKEN = (tok || '').trim();
+  if (AUTH_TOKEN) localStorage.setItem('uplift_docs_token', AUTH_TOKEN);
+  else localStorage.removeItem('uplift_docs_token');
+  updateAuthUi();
+}
+function resolveSchema(sch){
+  if (!sch) return null;
+  if (sch.$ref && SPEC && SPEC.components && SPEC.components.schemas) {
+    const name = sch.$ref.replace('#/components/schemas/', '');
+    return SPEC.components.schemas[name] || null;
+  }
+  return sch;
+}
+function buildExample(sch){
+  const s = resolveSchema(sch);
+  if (!s) return {};
+  if (s.example !== undefined) return s.example;
+  if (s.type === 'array') return [buildExample(s.items)];
+  if (s.type === 'object' || s.properties) {
+    const out = {};
+    Object.entries(s.properties || {}).forEach(([k, p]) => {
+      if (p.example !== undefined) out[k] = p.example;
+      else if (p.type === 'integer' || p.type === 'number') out[k] = 0;
+      else if (p.type === 'boolean') out[k] = true;
+      else if (p.type === 'array') out[k] = [];
+      else if (p.type === 'object') out[k] = {};
+      else out[k] = '';
+    });
+    return out;
+  }
+  return {};
+}
+function buildRequestSpec(card, method, rawPath){
+  let urlPath = rawPath;
+  const qs = [];
+  const hdrs = {};
+  card.querySelectorAll('[data-param-name]').forEach(inp => {
+    const name = inp.dataset.paramName;
+    const loc = inp.dataset.paramIn;
+    const val = inp.value;
+    if (loc === 'path') urlPath = urlPath.replace('{' + name + '}', encodeURIComponent(val || ''));
+    else if (loc === 'query' && val !== '') qs.push(encodeURIComponent(name) + '=' + encodeURIComponent(val));
+    else if (loc === 'header' && val !== '') hdrs[name] = val;
+  });
+  if (qs.length) urlPath += '?' + qs.join('&');
+  if (AUTH_TOKEN) hdrs['Authorization'] = 'Bearer ' + AUTH_TOKEN;
+  const bodyEl = card.querySelector('.req-body');
+  let body = null;
+  if (bodyEl && method !== 'GET' && method !== 'HEAD') {
+    body = bodyEl.value;
+    if (!hdrs['Content-Type']) hdrs['Content-Type'] = 'application/json';
+  }
+  const fullUrl = window.location.origin + urlPath;
+  const sq = String.fromCharCode(39);
+  const escSq = s => String(s).split(sq).join(sq + String.fromCharCode(92) + sq + sq);
+  const curlParts = ['curl', '-i', '-X', method, sq + fullUrl + sq];
+  Object.entries(hdrs).forEach(([k, v]) => curlParts.push('-H', sq + k + ': ' + escSq(v) + sq));
+  if (body !== null && body !== '') curlParts.push('-d', sq + escSq(body) + sq);
+  return { urlPath, hdrs, body, curl: curlParts.join(' ') };
+}
+function renderSpec(s, filterText){
+  const q = (filterText || '').trim().toLowerCase();
+  const nav = document.getElementById('nav');
+  const root = document.getElementById('ops-root');
+  const sRoot = document.getElementById('schemas-root');
+  nav.innerHTML = ''; root.innerHTML = ''; sRoot.innerHTML = '';
+
+  const grouped = {};
+  Object.entries(s.paths || {}).forEach(([p, ops]) => {
+    Object.entries(ops).forEach(([m, op]) => {
+      const verb = m.toUpperCase();
+      const tag = (op.tags && op.tags[0]) || 'default';
+      const hay = (verb + ' ' + p + ' ' + (op.summary||'') + ' ' + (op.description||'') + ' ' + tag).toLowerCase();
+      if (q && !hay.includes(q)) return;
+      if (!grouped[tag]) grouped[tag] = [];
+      grouped[tag].push({ path: p, method: verb, op });
     });
   });
-  document.getElementById('sch').textContent=JSON.stringify((s.components&&s.components.schemas)||{},null,2);
+
+  const tagMeta = {};
+  (s.tags || []).forEach(t => { tagMeta[t.name] = t.description || ''; });
+
+  let firstCard = null;
+  Object.entries(grouped).forEach(([tag, items]) => {
+    const ng = document.createElement('div');
+    ng.className = 'nav-group';
+    ng.innerHTML = '<div class="nav-title">' + esc(tag) + '</div>';
+
+    const secH = document.createElement('h2');
+    secH.className = 'sec-heading';
+    secH.textContent = tag + (tagMeta[tag] ? ' - ' + tagMeta[tag] : '');
+    root.appendChild(secH);
+
+    items.forEach(({ path, method, op }, idx) => {
+      const opId = 'op-' + (op.operationId || (tag + '-' + idx)).replace(/[^a-zA-Z0-9_-]/g, '_');
+      const secured = Array.isArray(op.security) && op.security.length > 0;
+      const vCls = 'v-' + method.toLowerCase();
+
+      const ni = document.createElement('button');
+      ni.type = 'button';
+      ni.className = 'nav-item';
+      ni.innerHTML = '<span class="verb ' + vCls + ' mono">' + method + '</span><span class="nav-path mono">' + esc(path) + '</span>' + (secured ? '<span class="op-lock mono">JWT</span>' : '');
+      ni.onclick = () => {
+        const el = document.getElementById(opId);
+        if (el) { el.classList.add('open'); el.scrollIntoView({ behavior: 'smooth', block: 'start' }); }
+      };
+      ng.appendChild(ni);
+
+      const card = document.createElement('article');
+      card.className = 'op-card';
+      card.id = opId;
+      const head = document.createElement('div');
+      head.className = 'op-head';
+      head.innerHTML = '<span class="verb ' + vCls + ' mono">' + method + '</span><span class="op-path mono">' + esc(path) + '</span>' +
+        (secured ? '<span class="op-lock mono">Auth</span>' : '') +
+        '<span class="op-sum">' + esc(op.summary || '') + '</span>';
+      head.onclick = () => card.classList.toggle('open');
+      card.appendChild(head);
+
+      const body = document.createElement('div');
+      body.className = 'op-body';
+      let html = '';
+      if (op.description) html += '<p class="op-desc">' + esc(op.description) + '</p>';
+      if (secured) {
+        const reqs = op.security.map(o => Object.entries(o).map(([k, sc]) => k + (sc.length ? ' (' + sc.join(', ') + ')' : '')).join(', ')).join(' OR ');
+        html += '<div class="meta-row" style="margin-bottom:10px"><span class="pill warn mono">Requires: ' + esc(reqs) + '</span></div>';
+      }
+
+      const params = op.parameters || [];
+      if (params.length) {
+        html += '<div class="sub-h">Parameters</div><table><thead><tr><th>Name</th><th>In</th><th>Type</th><th>Value</th></tr></thead><tbody>';
+        params.forEach(pr => {
+          const ex = pr.schema && pr.schema.example !== undefined ? pr.schema.example : '';
+          html += '<tr><td class="mono"><strong>' + esc(pr.name) + '</strong>' + (pr.required ? '<span class="req">*</span>' : '') +
+            (pr.description ? '<div class="note">' + esc(pr.description) + '</div>' : '') +
+            '</td><td class="mono">' + esc(pr.in) + '</td><td class="mono">' + esc((pr.schema && pr.schema.type) || 'string') + '</td>' +
+            '<td><input data-param-name="' + esc(pr.name) + '" data-param-in="' + esc(pr.in) + '" value="' + esc(ex) + '" placeholder="' + esc(pr.name) + '"></td></tr>';
+        });
+        html += '</tbody></table>';
+      }
+
+      if (op.requestBody && op.requestBody.content && op.requestBody.content['application/json']) {
+        const exObj = buildExample(op.requestBody.content['application/json'].schema);
+        const exStr = JSON.stringify(exObj, null, 2);
+        html += '<div class="sub-h">Request Body (application/json)</div>' +
+          '<div class="field"><textarea class="req-body">' + esc(exStr) + '</textarea></div>';
+      }
+
+      html += '<div class="exec-bar">' +
+        '<button type="button" class="btn primary send-btn">Send Request</button>' +
+        '<button type="button" class="btn curl-btn">Copy cURL</button>' +
+        (secured ? '<button type="button" class="btn open-auth-btn">Authorize</button>' : '') +
+        '</div>' +
+        '<div class="resp-box"><div class="resp-meta"><span class="resp-status mono"></span><span class="resp-timing mono"></span></div>' +
+        '<div class="tabs" style="padding:8px 12px 6px;margin:0"><button type="button" class="tab active" data-rtab="body">Response Body</button><button type="button" class="tab" data-rtab="hdrs">Headers</button><button type="button" class="tab" data-rtab="curl">cURL</button></div>' +
+        '<pre class="resp-pre resp-body-out"></pre>' +
+        '<pre class="resp-pre resp-hdrs-out" style="display:none"></pre>' +
+        '<pre class="resp-pre resp-curl-out" style="display:none"></pre></div>';
+
+      const resps = op.responses || {};
+      const rKeys = Object.keys(resps);
+      if (rKeys.length) {
+        html += '<div class="sub-h">Documented Responses</div><table><thead><tr><th>Status</th><th>Description</th><th>Schema</th></tr></thead><tbody>';
+        rKeys.forEach(code => {
+          const r = resps[code];
+          let schLabel = '-';
+          const appJson = r.content && r.content['application/json'] && r.content['application/json'].schema;
+          if (appJson && appJson.$ref) schLabel = appJson.$ref.replace('#/components/schemas/', '');
+          else if (appJson && appJson.type === 'array' && appJson.items && appJson.items.$ref) schLabel = appJson.items.$ref.replace('#/components/schemas/', '') + '[]';
+          html += '<tr><td class="mono"><strong>' + esc(code) + '</strong></td><td>' + esc(r.description || '') + '</td><td class="mono">' + esc(schLabel) + '</td></tr>';
+        });
+        html += '</tbody></table>';
+      }
+
+      body.innerHTML = html;
+      card.appendChild(body);
+
+      const respBox = body.querySelector('.resp-box');
+      const rBody = body.querySelector('.resp-body-out');
+      const rHdrs = body.querySelector('.resp-hdrs-out');
+      const rCurl = body.querySelector('.resp-curl-out');
+      body.querySelectorAll('[data-rtab]').forEach(tb => {
+        tb.onclick = () => {
+          body.querySelectorAll('[data-rtab]').forEach(x => x.classList.remove('active'));
+          tb.classList.add('active');
+          rBody.style.display = tb.dataset.rtab === 'body' ? 'block' : 'none';
+          rHdrs.style.display = tb.dataset.rtab === 'hdrs' ? 'block' : 'none';
+          rCurl.style.display = tb.dataset.rtab === 'curl' ? 'block' : 'none';
+        };
+      });
+
+      const oaBtn = body.querySelector('.open-auth-btn');
+      if (oaBtn) oaBtn.onclick = () => {
+        const ap = document.getElementById('auth-panel');
+        ap.classList.add('open');
+        ap.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      };
+
+      body.querySelector('.curl-btn').onclick = () => {
+        const spec = buildRequestSpec(card, method, path);
+        rCurl.textContent = spec.curl;
+        if (navigator.clipboard) navigator.clipboard.writeText(spec.curl).catch(() => {});
+        const cb = body.querySelector('.curl-btn');
+        cb.textContent = 'Copied';
+        setTimeout(() => { cb.textContent = 'Copy cURL'; }, 1200);
+      };
+
+      body.querySelector('.send-btn').onclick = async () => {
+        const spec = buildRequestSpec(card, method, path);
+        const stEl = body.querySelector('.resp-status');
+        const tmEl = body.querySelector('.resp-timing');
+        respBox.classList.add('show');
+        rCurl.textContent = spec.curl;
+        stEl.innerHTML = '<span class="pill">Sending...</span>';
+        const t0 = performance.now();
+        try {
+          const opts = { method, headers: spec.hdrs };
+          if (spec.body !== null) opts.body = spec.body;
+          const res = await fetch(spec.urlPath, opts);
+          const ms = (performance.now() - t0).toFixed(1);
+          const txt = await res.text();
+          const cls = res.status < 300 ? 'ok' : (res.status < 500 ? 'warn' : 'err');
+          stEl.innerHTML = '<span class="pill ' + cls + '">HTTP ' + res.status + ' ' + esc(res.statusText || '') + '</span>';
+          tmEl.textContent = ms + ' ms  ' + txt.length + ' B';
+          let hdrTxt = '';
+          const nl = String.fromCharCode(10);
+          res.headers.forEach((v, k) => { hdrTxt += k + ': ' + v + nl; });
+          rHdrs.textContent = hdrTxt || '(no headers)';
+          try { rBody.innerHTML = hlJson(JSON.parse(txt)); }
+          catch { rBody.textContent = txt; }
+        } catch (err) {
+          stEl.innerHTML = '<span class="pill err">Network Error</span>';
+          tmEl.textContent = '';
+          rBody.textContent = String(err);
+        }
+      };
+
+      root.appendChild(card);
+      if (!firstCard) firstCard = card;
+    });
+    nav.appendChild(ng);
+  });
+
+  if (firstCard && !q) firstCard.classList.add('open');
+
+  const schemas = (s.components && s.components.schemas) || {};
+  const sKeys = Object.keys(schemas).filter(k => !q || k.toLowerCase().includes(q));
+  if (sKeys.length) {
+    const sNav = document.createElement('div');
+    sNav.className = 'nav-group';
+    sNav.innerHTML = '<div class="nav-title">Schemas</div>';
+    sKeys.forEach(name => {
+      const sch = schemas[name];
+      const sid = 'schema-' + name.replace(/[^a-zA-Z0-9_-]/g, '_');
+      const sb = document.createElement('button');
+      sb.type = 'button';
+      sb.className = 'nav-item mono';
+      sb.textContent = name;
+      sb.onclick = () => {
+        const el = document.getElementById(sid);
+        if (el) { el.classList.add('open'); el.scrollIntoView({ behavior: 'smooth', block: 'start' }); }
+      };
+      sNav.appendChild(sb);
+
+      const sc = document.createElement('div');
+      sc.className = 'schema-card';
+      sc.id = sid;
+      const reqSet = new Set(sch.required || []);
+      let rows = '';
+      Object.entries(sch.properties || {}).forEach(([pk, pv]) => {
+        rows += '<tr><td class="mono"><strong>' + esc(pk) + '</strong>' + (reqSet.has(pk) ? '<span class="req">*</span>' : '') + '</td>' +
+          '<td class="mono">' + esc(pv.type || 'any') + (pv.format ? ' (' + esc(pv.format) + ')' : '') + '</td>' +
+          '<td>' + esc(pv.description || '') + '</td>' +
+          '<td class="mono">' + (pv.example !== undefined ? esc(JSON.stringify(pv.example)) : '-') + '</td></tr>';
+      });
+      sc.innerHTML = '<div class="schema-head"><strong class="mono">' + esc(name) + '</strong><span class="note">' + esc(sch.description || '') + '</span></div>' +
+        '<div class="schema-body"><table><thead><tr><th>Field</th><th>Type</th><th>Description</th><th>Example</th></tr></thead><tbody>' + rows + '</tbody></table>' +
+        '<pre class="resp-pre" style="border:1px solid var(--ln);border-radius:6px">' + hlJson(sch) + '</pre></div>';
+      sc.querySelector('.schema-head').onclick = () => sc.classList.toggle('open');
+      sRoot.appendChild(sc);
+    });
+    nav.appendChild(sNav);
+  }
+}
+
+document.getElementById('auth-toggle').onclick = () => document.getElementById('auth-panel').classList.toggle('open');
+document.querySelectorAll('[data-auth-tab]').forEach(tb => {
+  tb.onclick = () => {
+    document.querySelectorAll('[data-auth-tab]').forEach(x => x.classList.remove('active'));
+    tb.classList.add('active');
+    document.getElementById('auth-pane-oauth').style.display = tb.dataset.authTab === 'oauth' ? 'block' : 'none';
+    document.getElementById('auth-pane-bearer').style.display = tb.dataset.authTab === 'bearer' ? 'block' : 'none';
+  };
+});
+document.getElementById('bearer-apply').onclick = () => setToken(document.getElementById('bearer-input').value);
+document.getElementById('auth-clear-1').onclick = () => setToken('');
+document.getElementById('auth-clear-2').onclick = () => setToken('');
+document.getElementById('oa-fetch').onclick = async () => {
+  const msg = document.getElementById('oa-msg');
+  msg.textContent = 'Requesting token...';
+  try {
+    const form = new URLSearchParams({
+      grant_type: 'client_credentials',
+      client_id: document.getElementById('oa-cid').value,
+      client_secret: document.getElementById('oa-csec').value,
+      scope: document.getElementById('oa-scope').value
+    });
+    const res = await fetch(document.getElementById('oa-url').value || '/oauth/token', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+      body: form.toString()
+    });
+    const data = await res.json();
+    if (res.ok && data.access_token) {
+      setToken(data.access_token);
+      msg.textContent = 'Acquired JWT (' + (data.expires_in || 3600) + 's)';
+    } else {
+      msg.textContent = 'Error: ' + (data.error_description || data.error || res.status);
+    }
+  } catch (e) { msg.textContent = String(e); }
+};
+document.getElementById('theme-toggle').onclick = () => {
+  const cur = document.documentElement.getAttribute('data-theme');
+  const next = cur === 'dark' ? 'light' : (cur === 'light' ? 'dark' : (window.matchMedia('(prefers-color-scheme: dark)').matches ? 'light' : 'dark'));
+  document.documentElement.setAttribute('data-theme', next);
+  localStorage.setItem('uplift_docs_theme', next);
+};
+const savedTheme = localStorage.getItem('uplift_docs_theme');
+if (savedTheme) document.documentElement.setAttribute('data-theme', savedTheme);
+document.getElementById('filter').addEventListener('input', e => { if (SPEC) renderSpec(SPEC, e.target.value); });
+
+updateAuthUi();
+fetch(SPEC_URL).then(r => r.json()).then(s => {
+  SPEC = s;
+  document.getElementById('api-title').textContent = (s.info && s.info.title) || 'uplift API';
+  document.getElementById('api-ver').textContent = 'v' + ((s.info && s.info.version) || '0.1.0');
+  document.getElementById('oa-ver').textContent = 'OpenAPI ' + (s.openapi || '3.1.0');
+  document.getElementById('api-desc').textContent = (s.info && s.info.description) || '';
+  document.getElementById('api-server').textContent = (s.servers && s.servers[0] && s.servers[0].url) || window.location.origin;
+  renderSpec(s, '');
 });
 </script>
 </body>

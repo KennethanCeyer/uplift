@@ -1,0 +1,576 @@
+##! First-class Model Context Protocol (MCP 2025-03-26) JSON-RPC 2.0 server supporting Streamable HTTP (`POST /mcp`) and stdio transports with tools, resources, and prompts.
+
+import crypto
+import json
+import io
+import term
+
+## Descriptor for a single MCP tool exposed via `tools/list` and invoked via `tools/call`.
+class McpToolSpec {
+    name: str
+    description: str
+    inputSchemaJson: str
+    callableId: int
+
+    ## Initializes an MCP tool specification.
+    ## @param name Unique tool identifier.
+    ## @param description Human-readable tool purpose shown to AI agents.
+    ## @param inputSchemaJson JSON Schema object describing accepted `arguments`.
+    func init(name: str, description: str, inputSchemaJson: str) {
+        this.name = name
+        this.description = description
+        this.inputSchemaJson = inputSchemaJson
+        this.callableId = 0
+    }
+}
+
+## Descriptor for a single MCP resource exposed via `resources/list` and `resources/read`.
+class McpResourceSpec {
+    uri: str
+    name: str
+    description: str
+    mimeType: str
+    staticContent: str
+
+    ## Initializes an MCP resource specification.
+    ## @param uri Canonical resource URI (for example `uplift://openapi.json`).
+    ## @param name Short display name.
+    ## @param description Resource summary.
+    ## @param mimeType MIME type such as `application/json` or `text/plain`.
+    ## @param staticContent Optional inline resource text (overridable via `resolveResource`).
+    func init(uri: str, name: str, description: str, mimeType: str, staticContent: str) {
+        this.uri = uri
+        this.name = name
+        this.description = description
+        this.mimeType = mimeType
+        this.staticContent = staticContent
+    }
+}
+
+## Argument descriptor for an MCP prompt template.
+class McpPromptArg {
+    name: str
+    description: str
+    required: bool
+
+    ## Initializes a prompt argument descriptor.
+    func init(name: str, description: str, required: bool) {
+        this.name = name
+        this.description = description
+        this.required = required
+    }
+}
+
+## Descriptor for an MCP prompt template exposed via `prompts/list` and `prompts/get`.
+class McpPromptSpec {
+    name: str
+    description: str
+    template: str
+    arguments: list<McpPromptArg>
+
+    ## Initializes an MCP prompt template using `{{arg}}` placeholders.
+    ## @param name Prompt identifier.
+    ## @param description Prompt summary.
+    ## @param template Prompt body containing optional `{{argName}}` placeholders.
+    func init(name: str, description: str, template: str) {
+        this.name = name
+        this.description = description
+        this.template = template
+        this.arguments = list<McpPromptArg>()
+    }
+}
+
+## Outcome returned by an MCP tool invocation.
+class McpToolResult {
+    text: str
+    isError: bool
+
+    ## Initializes a tool call result.
+    ## @param text Text or JSON payload returned in `content[0].text`.
+    ## @param isError True when tool execution failed.
+    func init(text: str, isError: bool) {
+        this.text = text
+        this.isError = isError
+    }
+}
+
+## HTTP response envelope produced by `McpServer.handleHttpPost`.
+class McpHttpResponse {
+    statusCode: int
+    body: str
+    sessionId: str
+
+    ## Initializes an MCP HTTP transport response.
+    func init(statusCode: int, body: str, sessionId: str) {
+        this.statusCode = statusCode
+        this.body = body
+        this.sessionId = sessionId
+    }
+}
+
+## Attaches the JSON-RPC 2.0 `id` field from `req` onto `resp`, preserving integer or string ID types.
+## @param resp Outgoing JSON-RPC response object.
+## @param req Incoming JSON-RPC request object.
+func mcpCopyId(resp: Json, req: Json) -> nil {
+    if !req.has("id") { return }
+    idJ = req.get("id")
+    k = idJ.kind()
+    if k == "int" { resp.setInt("id", idJ.asInt()) }
+    else if k == "string" { resp.setStr("id", idJ.asStr()) }
+}
+
+## Builds a JSON-RPC 2.0 error response string.
+## @param req Parsed request object (may be empty for parse errors).
+## @param code JSON-RPC error code (for example `-32700`, `-32601`, `-32602`).
+## @param message Error description.
+## @returns Serialized JSON-RPC error object.
+func mcpErrorJson(req: Json, code: int, message: str) -> str {
+    resp = json.object()
+    resp.setStr("jsonrpc", "2.0")
+    mcpCopyId(resp, req)
+    err = json.object()
+    err.setInt("code", code)
+    err.setStr("message", message)
+    resp.set("error", err)
+    return resp.stringify()
+}
+
+## Builds a JSON-RPC 2.0 success response string wrapping `resultObj`.
+## @param req Parsed request object.
+## @param resultObj Result JSON node.
+## @returns Serialized JSON-RPC response object.
+func mcpResultJson(req: Json, resultObj: Json) -> str {
+    resp = json.object()
+    resp.setStr("jsonrpc", "2.0")
+    mcpCopyId(resp, req)
+    resp.set("result", resultObj)
+    return resp.stringify()
+}
+
+## Extensible Model Context Protocol (MCP) server supporting tools, resources, prompts, Streamable HTTP, and stdio.
+class McpServer {
+    serverName: str
+    serverVersion: str
+    protocolVersion: str
+    tools: list<McpToolSpec>
+    toolIndex: Map<str, int>
+    resources: list<McpResourceSpec>
+    resourceIndex: Map<str, int>
+    prompts: list<McpPromptSpec>
+    promptIndex: Map<str, int>
+    sessions: Map<str, int>
+    openApiJson: str
+    routesJson: str
+
+    ## Initializes an McpServer with `name` and `version`.
+    ## @param name MCP server display name returned in `serverInfo.name`.
+    ## @param version Semantic server version returned in `serverInfo.version`.
+    func init(name: str, version: str) {
+        this.serverName = name
+        this.serverVersion = version
+        this.protocolVersion = "2025-03-26"
+        this.tools = list<McpToolSpec>()
+        this.toolIndex = Map<str, int>()
+        this.resources = list<McpResourceSpec>()
+        this.resourceIndex = Map<str, int>()
+        this.prompts = list<McpPromptSpec>()
+        this.promptIndex = Map<str, int>()
+        this.sessions = Map<str, int>()
+        this.openApiJson = ""
+        this.routesJson = ""
+    }
+
+    ## Registers an MCP tool specification.
+    ## @param spec McpToolSpec instance.
+    func registerTool(spec: McpToolSpec) -> nil {
+        if this.toolIndex.has(spec.name) {
+            this.tools[this.toolIndex[spec.name]] = spec
+            return
+        }
+        this.toolIndex[spec.name] = len(this.tools)
+        this.tools.push(spec)
+    }
+
+    ## Registers an MCP resource specification.
+    ## @param spec McpResourceSpec instance.
+    func registerResource(spec: McpResourceSpec) -> nil {
+        if this.resourceIndex.has(spec.uri) {
+            this.resources[this.resourceIndex[spec.uri]] = spec
+            return
+        }
+        this.resourceIndex[spec.uri] = len(this.resources)
+        this.resources.push(spec)
+    }
+
+    ## Registers an MCP prompt template specification.
+    ## @param spec McpPromptSpec instance.
+    func registerPrompt(spec: McpPromptSpec) -> nil {
+        if this.promptIndex.has(spec.name) {
+            this.prompts[this.promptIndex[spec.name]] = spec
+            return
+        }
+        this.promptIndex[spec.name] = len(this.prompts)
+        this.prompts.push(spec)
+    }
+
+    ## Executes a registered MCP tool by `name` and JSON `args`.
+    ## @param name Tool identifier.
+    ## @param args JSON object of arguments passed by the client.
+    ## @returns McpToolResult containing text output or error state.
+    func invokeTool(name: str, args: Json) -> McpToolResult {
+        if name == "uplift_health" {
+            return McpToolResult("{\"status\":\"ok\",\"server\":\"uplift\",\"mcp\":\"2025-03-26\"}", false)
+        }
+        if name == "uplift_list_routes" {
+            return McpToolResult(this.routesJson, false)
+        }
+        if name == "uplift_openapi_spec" {
+            return McpToolResult(this.openApiJson, false)
+        }
+        if name == "uplift_echo" {
+            msg = ""
+            if args.has("message") { msg = args.get("message").asStr() }
+            if msg == "" { return McpToolResult("message argument is required", true) }
+            out = json.object()
+            out.setStr("echo", msg)
+            out.setInt("bytes", len(msg))
+            return McpToolResult(out.stringify(), false)
+        }
+        return McpToolResult("unknown tool: " + name, true)
+    }
+
+    ## Resolves resource text for `uri`.
+    ## @param uri Requested resource URI.
+    ## @returns Resource content string, or empty string if unknown.
+    func resolveResource(uri: str) -> str {
+        if uri == "uplift://openapi.json" && this.openApiJson != "" { return this.openApiJson }
+        if uri == "uplift://routes" && this.routesJson != "" { return this.routesJson }
+        if !this.resourceIndex.has(uri) { return "" }
+        return this.resources[this.resourceIndex[uri]].staticContent
+    }
+
+    ## Handles a single parsed JSON-RPC 2.0 request object and returns the serialized JSON response (or `""` for notifications).
+    ## @param req Parsed JSON-RPC request object.
+    ## @returns Serialized JSON response string or empty string for notifications.
+    func handleParsedRequest(req: Json) -> str {
+        method = ""
+        if req.has("method") { method = req.get("method").asStr() }
+        if method == "" {
+            return mcpErrorJson(req, -32600, "invalid request: missing method")
+        }
+        if method.startsWith("notifications/") {
+            return ""
+        }
+        if method == "initialize" {
+            res = json.object()
+            res.setStr("protocolVersion", this.protocolVersion)
+            caps = json.object()
+            toolsCap = json.object()
+            toolsCap.setBool("listChanged", false)
+            caps.set("tools", toolsCap)
+            resCap = json.object()
+            resCap.setBool("subscribe", false)
+            resCap.setBool("listChanged", false)
+            caps.set("resources", resCap)
+            prmCap = json.object()
+            prmCap.setBool("listChanged", false)
+            caps.set("prompts", prmCap)
+            res.set("capabilities", caps)
+            info = json.object()
+            info.setStr("name", this.serverName)
+            info.setStr("version", this.serverVersion)
+            res.set("serverInfo", info)
+            return mcpResultJson(req, res)
+        }
+        if method == "ping" {
+            return mcpResultJson(req, json.object())
+        }
+        if method == "tools/list" {
+            arr = json.array()
+            for i in range(len(this.tools)) {
+                t = this.tools[i]
+                to = json.object()
+                to.setStr("name", t.name)
+                to.setStr("description", t.description)
+                sch = json.parse(t.inputSchemaJson)
+                if sch.isValid() && sch.kind() == "object" {
+                    to.set("inputSchema", sch)
+                } else {
+                    defS = json.object()
+                    defS.setStr("type", "object")
+                    to.set("inputSchema", defS)
+                }
+                arr.push(to)
+            }
+            res = json.object()
+            res.set("tools", arr)
+            return mcpResultJson(req, res)
+        }
+        if method == "tools/call" {
+            if !req.has("params") || req.get("params").kind() != "object" {
+                return mcpErrorJson(req, -32602, "missing params for tools/call")
+            }
+            params = req.get("params")
+            tName = ""
+            if params.has("name") { tName = params.get("name").asStr() }
+            if tName == "" || !this.toolIndex.has(tName) {
+                return mcpErrorJson(req, -32602, "unknown tool: " + tName)
+            }
+            tArgs = json.object()
+            if params.has("arguments") && params.get("arguments").kind() == "object" {
+                tArgs = params.get("arguments")
+            }
+            tr = this.invokeTool(tName, tArgs)
+            content = json.array()
+            cItem = json.object()
+            cItem.setStr("type", "text")
+            cItem.setStr("text", tr.text)
+            content.push(cItem)
+            res = json.object()
+            res.set("content", content)
+            res.setBool("isError", tr.isError)
+            return mcpResultJson(req, res)
+        }
+        if method == "resources/list" {
+            arr = json.array()
+            for i in range(len(this.resources)) {
+                r = this.resources[i]
+                ro = json.object()
+                ro.setStr("uri", r.uri)
+                ro.setStr("name", r.name)
+                ro.setStr("description", r.description)
+                ro.setStr("mimeType", r.mimeType)
+                arr.push(ro)
+            }
+            res = json.object()
+            res.set("resources", arr)
+            return mcpResultJson(req, res)
+        }
+        if method == "resources/read" {
+            if !req.has("params") || req.get("params").kind() != "object" {
+                return mcpErrorJson(req, -32602, "missing params for resources/read")
+            }
+            uri = ""
+            if req.get("params").has("uri") { uri = req.get("params").get("uri").asStr() }
+            if uri == "" || !this.resourceIndex.has(uri) {
+                return mcpErrorJson(req, -32602, "resource not found: " + uri)
+            }
+            contentText = this.resolveResource(uri)
+            if contentText == "" {
+                return mcpErrorJson(req, -32602, "resource unavailable: " + uri)
+            }
+            spec = this.resources[this.resourceIndex[uri]]
+            arr = json.array()
+            item = json.object()
+            item.setStr("uri", uri)
+            item.setStr("mimeType", spec.mimeType)
+            item.setStr("text", contentText)
+            arr.push(item)
+            res = json.object()
+            res.set("contents", arr)
+            return mcpResultJson(req, res)
+        }
+        if method == "prompts/list" {
+            arr = json.array()
+            for i in range(len(this.prompts)) {
+                p = this.prompts[i]
+                po = json.object()
+                po.setStr("name", p.name)
+                po.setStr("description", p.description)
+                aArr = json.array()
+                for ai in range(len(p.arguments)) {
+                    ag = p.arguments[ai]
+                    ao = json.object()
+                    ao.setStr("name", ag.name)
+                    ao.setStr("description", ag.description)
+                    ao.setBool("required", ag.required)
+                    aArr.push(ao)
+                }
+                po.set("arguments", aArr)
+                arr.push(po)
+            }
+            res = json.object()
+            res.set("prompts", arr)
+            return mcpResultJson(req, res)
+        }
+        if method == "prompts/get" {
+            if !req.has("params") || req.get("params").kind() != "object" {
+                return mcpErrorJson(req, -32602, "missing params for prompts/get")
+            }
+            params = req.get("params")
+            pName = ""
+            if params.has("name") { pName = params.get("name").asStr() }
+            if pName == "" || !this.promptIndex.has(pName) {
+                return mcpErrorJson(req, -32602, "prompt not found: " + pName)
+            }
+            spec = this.prompts[this.promptIndex[pName]]
+            rendered = spec.template
+            pArgs = json.object()
+            if params.has("arguments") && params.get("arguments").kind() == "object" {
+                pArgs = params.get("arguments")
+            }
+            for ai in range(len(spec.arguments)) {
+                ag = spec.arguments[ai]
+                val = ""
+                if pArgs.has(ag.name) { val = pArgs.get(ag.name).asStr() }
+                if ag.required && val == "" {
+                    return mcpErrorJson(req, -32602, "missing required prompt argument: " + ag.name)
+                }
+                rendered = rendered.replace("{{" + ag.name + "}}", val)
+            }
+            msgs = json.array()
+            msgObj = json.object()
+            msgObj.setStr("role", "user")
+            cObj = json.object()
+            cObj.setStr("type", "text")
+            cObj.setStr("text", rendered)
+            msgObj.set("content", cObj)
+            msgs.push(msgObj)
+            res = json.object()
+            res.setStr("description", spec.description)
+            res.set("messages", msgs)
+            return mcpResultJson(req, res)
+        }
+        return mcpErrorJson(req, -32601, "method not found: " + method)
+    }
+
+    ## Handles a raw JSON-RPC 2.0 message string (single request or JSON-RPC batch array).
+    ## @param raw Raw JSON string.
+    ## @returns Serialized JSON response string, or `""` for notification-only payloads.
+    func handleRawMessage(raw: str) -> str {
+        t = raw.trim()
+        if t == "" { return "" }
+        parsed = json.parse(t)
+        if !parsed.isValid() {
+            return mcpErrorJson(json.object(), -32700, "parse error")
+        }
+        if parsed.kind() == "array" {
+            if parsed.len() == 0 {
+                return mcpErrorJson(json.object(), -32600, "empty batch")
+            }
+            sb = StrBuf()
+            sb.append("[")
+            emitted = 0
+            for i in range(parsed.len()) {
+                it = parsed.at(i)
+                if it.kind() != "object" {
+                    if emitted > 0 { sb.append(",") }
+                    sb.append(mcpErrorJson(json.object(), -32600, "invalid batch item"))
+                    emitted += 1
+                    continue
+                }
+                out = this.handleParsedRequest(it)
+                if out != "" {
+                    if emitted > 0 { sb.append(",") }
+                    sb.append(out)
+                    emitted += 1
+                }
+            }
+            if emitted == 0 { return "" }
+            sb.append("]")
+            return sb.str()
+        }
+        if parsed.kind() != "object" {
+            return mcpErrorJson(json.object(), -32600, "invalid request")
+        }
+        return this.handleParsedRequest(parsed)
+    }
+
+    ## Handles an MCP Streamable HTTP `POST /mcp` request, managing `Mcp-Session-Id` negotiation.
+    ## @param body Raw HTTP JSON body.
+    ## @param incomingSessionId Optional `Mcp-Session-Id` header supplied by the client.
+    ## @returns McpHttpResponse with HTTP status code, JSON body, and active session ID.
+    func handleHttpPost(body: str, incomingSessionId: str) -> McpHttpResponse {
+        t = body.trim()
+        if t == "" {
+            return McpHttpResponse(400, mcpErrorJson(json.object(), -32700, "empty request body"), incomingSessionId)
+        }
+        sid = incomingSessionId.trim()
+        parsed = json.parse(t)
+        if parsed.isValid() && parsed.kind() == "object" && parsed.has("method") && parsed.get("method").asStr() == "initialize" {
+            if sid == "" {
+                sid = "mcp-" + crypto.randomHex(12)
+            }
+            this.sessions[sid] = 1
+        }
+        out = this.handleRawMessage(t)
+        if out == "" {
+            return McpHttpResponse(202, "", sid)
+        }
+        if out.contains("\"code\":-32700") {
+            return McpHttpResponse(400, out, sid)
+        }
+        return McpHttpResponse(200, out, sid)
+    }
+
+    ## Runs a newline-delimited JSON-RPC 2.0 MCP server loop over standard input/output (`uplift mcp`).
+    func serveStdio() -> nil {
+        while true {
+            line = term.readLinePrompt("")
+            if term.eof() && line == "" { break }
+            trimmed = line.trim()
+            if trimmed == "" { continue }
+            resp = this.handleRawMessage(trimmed)
+            if resp != "" {
+                print(resp)
+                io.flush()
+            }
+        }
+    }
+}
+
+## Creates the built-in uplift framework MCP server exposing live health, route introspection, OpenAPI 3.1.0 spec, echo tool, resources, and API review prompt.
+## @param openApiJson Serialized OpenAPI 3.1.0 JSON string.
+## @param routesJson Serialized route table JSON string.
+## @returns Configured McpServer instance ready for HTTP `POST /mcp` or stdio serving.
+func createBuiltInUpliftMcpServer(openApiJson: str, routesJson: str) -> McpServer {
+    srv = McpServer("uplift", "0.1.0")
+    srv.openApiJson = openApiJson
+    srv.routesJson = routesJson
+
+    srv.registerTool(McpToolSpec(
+        "uplift_health",
+        "Check live uplift server health and runtime status",
+        "{\"type\":\"object\",\"properties\":{}}"
+    ))
+    srv.registerTool(McpToolSpec(
+        "uplift_list_routes",
+        "List registered HTTP routes exposed by this uplift server",
+        "{\"type\":\"object\",\"properties\":{\"method\":{\"type\":\"string\",\"description\":\"Optional HTTP method filter (GET, POST, etc.)\"}}}"
+    ))
+    srv.registerTool(McpToolSpec(
+        "uplift_openapi_spec",
+        "Return the live OpenAPI 3.1.0 JSON specification compiled from @ annotations",
+        "{\"type\":\"object\",\"properties\":{}}"
+    ))
+    srv.registerTool(McpToolSpec(
+        "uplift_echo",
+        "Echo a structured message back to verify MCP tool execution",
+        "{\"type\":\"object\",\"properties\":{\"message\":{\"type\":\"string\",\"description\":\"Text to echo\"}},\"required\":[\"message\"]}"
+    ))
+
+    srv.registerResource(McpResourceSpec(
+        "uplift://openapi.json",
+        "OpenAPI 3.1.0 Specification",
+        "Live compiled OpenAPI 3.1.0 JSON schema for this uplift service",
+        "application/json",
+        openApiJson
+    ))
+    srv.registerResource(McpResourceSpec(
+        "uplift://routes",
+        "Registered HTTP Routes",
+        "Route table metadata discovered by uplift",
+        "application/json",
+        routesJson
+    ))
+
+    rev = McpPromptSpec(
+        "api_review",
+        "Generate a concise security and schema review checklist for an uplift endpoint",
+        "Review the uplift HTTP endpoint {{endpoint}} focusing on {{focus}}. Verify OpenAPI 3.1 schema fields, JWT/OAuth scopes, and error handling."
+    )
+    rev.arguments.push(McpPromptArg("endpoint", "Target API path (for example /api/users/{id})", true))
+    rev.arguments.push(McpPromptArg("focus", "Review focus area (for example auth, latency, validation)", false))
+    srv.registerPrompt(rev)
+    return srv
+}

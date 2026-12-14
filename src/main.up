@@ -4,6 +4,9 @@ import os
 import io
 import ServerConfig, TransportMode from core.types
 import UpliftServer from runtime.server
+import buildBuiltInOpenApiJson from mvc.builtin_api
+import buildDefaultRouter, formatRouterTableJson from runtime.event_loop
+import createBuiltInUpliftMcpServer from mcp.mcp
 
 ## Prints command-line usage instructions for the uplift server binary.
 func printCliUsage() -> nil {
@@ -11,6 +14,7 @@ func printCliUsage() -> nil {
 
 Usage:
   uplift serve [--host H] [--port P] [--workers W] [--static DIR] [--mode http|tcp]
+  uplift mcp
   uplift info
   uplift version""")
 }
@@ -40,6 +44,12 @@ func main() {
     }
     if cmd == "info" {
         printRuntimeInfo()
+        return
+    }
+    if cmd == "mcp" {
+        router = buildDefaultRouter(false)
+        mcpSrv = createBuiltInUpliftMcpServer(buildBuiltInOpenApiJson(), formatRouterTableJson(router, ""))
+        mcpSrv.serveStdio()
         return
     }
     if cmd == "serve" {

@@ -75,8 +75,89 @@ class ErrorDto {
     }
 }
 
+## OAuth 2.0 token request payload DTO for `POST /oauth/token`.
+@apiSchema(description = "OAuth 2.0 token exchange payload")
+class TokenRequestDto {
+    @schemaField(type = "string", required = true, example = "client_credentials", description = "OAuth 2.0 grant type (client_credentials, authorization_code, refresh_token)")
+    grantType: str
+    @schemaField(type = "string", required = true, example = "uplift-demo", description = "Registered OAuth 2.0 client identifier")
+    clientId: str
+    @schemaField(type = "string", required = false, example = "uplift-secret", description = "Client secret for confidential clients")
+    clientSecret: str
+    @schemaField(type = "string", required = false, example = "read write mcp", description = "Space-separated requested scopes")
+    scope: str
+
+    ## Initializes a TokenRequestDto.
+    func init(grantType: str, clientId: str, clientSecret: str, scope: str) {
+        this.grantType = grantType
+        this.clientId = clientId
+        this.clientSecret = clientSecret
+        this.scope = scope
+    }
+}
+
+## OAuth 2.0 token response DTO returning an HS256 JWT access token.
+@apiSchema(description = "Issued OAuth 2.0 Bearer JWT token response")
+class TokenResponseDto {
+    @schemaField(type = "string", required = true, example = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9...", description = "Signed HS256 JWT access token")
+    accessToken: str
+    @schemaField(type = "string", required = true, example = "Bearer", description = "OAuth 2.0 token type")
+    tokenType: str
+    @schemaField(type = "integer", required = true, example = 3600, description = "Token lifetime in seconds")
+    expiresIn: int
+    @schemaField(type = "string", required = false, example = "read write mcp", description = "Granted scopes")
+    scope: str
+
+    ## Initializes a TokenResponseDto.
+    func init(accessToken: str, tokenType: str, expiresIn: int, scope: str) {
+        this.accessToken = accessToken
+        this.tokenType = tokenType
+        this.expiresIn = expiresIn
+        this.scope = scope
+    }
+}
+
+## Authenticated caller identity DTO returned by `GET /api/me`.
+@apiSchema(description = "Authenticated JWT principal claims")
+class AuthPrincipalDto {
+    @schemaField(type = "string", required = true, example = "client:uplift-demo", description = "JWT subject identifier")
+    sub: str
+    @schemaField(type = "string", required = true, example = "http://127.0.0.1:8080", description = "Token issuer")
+    iss: str
+    @schemaField(type = "string", required = true, example = "read write mcp", description = "Granted OAuth scopes")
+    scope: str
+    @schemaField(type = "boolean", required = true, example = true, description = "Authentication status")
+    authenticated: bool
+
+    ## Initializes an AuthPrincipalDto.
+    func init(sub: str, iss: str, scope: str, authenticated: bool) {
+        this.sub = sub
+        this.iss = iss
+        this.scope = scope
+        this.authenticated = authenticated
+    }
+}
+
+## Model Context Protocol JSON-RPC 2.0 request envelope DTO for `POST /mcp`.
+@apiSchema(description = "MCP 2025-03-26 JSON-RPC 2.0 request message")
+class McpRequestDto {
+    @schemaField(type = "string", required = true, example = "2.0", description = "JSON-RPC protocol version")
+    jsonrpc: str
+    @schemaField(type = "integer", required = true, example = 1, description = "Request correlation ID")
+    id: int
+    @schemaField(type = "string", required = true, example = "tools/list", description = "MCP method (initialize, ping, tools/list, tools/call, resources/list, resources/read, prompts/list, prompts/get)")
+    method: str
+
+    ## Initializes an McpRequestDto.
+    func init(jsonrpc: str, id: int, method: str) {
+        this.jsonrpc = jsonrpc
+        this.id = id
+        this.method = method
+    }
+}
+
 ## Built-in system and REST MVC controller describing uplift's default HTTP routes for live OpenAPI 3.1 generation.
-@apiInfo(title = "uplift HTTP Framework API", version = "0.1.0", description = "Zero-copy async multi-worker REST, SSE, WebSocket, and static file API built in up", server = "http://127.0.0.1:8080")
+@apiInfo(title = "uplift HTTP Framework API", version = "0.1.0", description = "Zero-copy async multi-worker REST, JWT/OAuth 2.0, MCP, SSE, WebSocket, and static file API built in up", server = "http://127.0.0.1:8080")
 @controller("/")
 @apiTag("system", description = "Health, route introspection, and OpenAPI endpoints")
 class BuiltInSystemController {
@@ -128,6 +209,75 @@ class BuiltInRestController {
     @apiResponse(status = 200, description = "Echoed body and byte count")
     func echoBody(body: str) -> str {
         return body
+    }
+
+    ## Returns the verified JWT claims for the current Bearer token caller.
+    @get("/me")
+    @apiSummary("Inspect authenticated JWT principal", description = "Requires a valid HS256 Bearer JWT with the read scope. Acquire one via Authorize or POST /oauth/token.")
+    @apiSecurity("bearerAuth", scopes = "read")
+    @apiResponse(status = 200, schema = AuthPrincipalDto, description = "Verified JWT principal claims")
+    @apiResponse(status = 401, schema = ErrorDto, description = "Missing, expired, revoked, or insufficient-scope Bearer token")
+    func getMe() -> str {
+        return "{\"authenticated\":true}"
+    }
+}
+
+## Built-in OAuth 2.0 and JWT authentication controller.
+@controller("/oauth")
+@apiTag("auth", description = "OAuth 2.0 (Client Credentials, PKCE, Refresh, Introspect, Revoke) and HS256 JWT endpoints")
+class BuiltInAuthController {
+    ## Exchanges OAuth 2.0 client credentials, PKCE authorization codes, or refresh tokens for signed HS256 JWT access tokens.
+    @post("/token")
+    @apiSummary("Issue HS256 JWT access token", description = "Supports client_credentials, authorization_code (PKCE S256), and refresh_token grants via form-urlencoded or JSON.")
+    @apiRequestBody(schema = TokenRequestDto, required = true, description = "OAuth 2.0 token request (use grant_type, client_id, client_secret, scope)")
+    @apiResponse(status = 200, schema = TokenResponseDto, description = "Issued Bearer JWT access token")
+    @apiResponse(status = 401, schema = ErrorDto, description = "Invalid client credentials")
+    func token() -> str {
+        return "{}"
+    }
+
+    ## Issues a single-use OAuth 2.0 authorization code for Authorization Code + PKCE flows.
+    @get("/authorize")
+    @apiSummary("OAuth 2.0 Authorization Code endpoint")
+    @apiParam(name = "client_id", in = "query", type = "string", required = true, example = "uplift-spa", description = "Registered OAuth client ID")
+    @apiParam(name = "redirect_uri", in = "query", type = "string", required = true, example = "http://127.0.0.1:8080/docs", description = "Registered redirect URI")
+    @apiParam(name = "scope", in = "query", type = "string", required = false, example = "read mcp", description = "Requested scopes")
+    @apiParam(name = "state", in = "query", type = "string", required = false, example = "csrf-123", description = "Opaque CSRF state")
+    @apiParam(name = "code_challenge", in = "query", type = "string", required = false, description = "PKCE S256 code challenge")
+    @apiParam(name = "code_challenge_method", in = "query", type = "string", required = false, example = "S256", description = "PKCE method (S256 or plain)")
+    @apiResponse(status = 200, description = "Authorization code issued")
+    func authorize() -> str {
+        return "{}"
+    }
+
+    ## Introspects an access JWT or refresh token per RFC 7662.
+    @post("/introspect")
+    @apiSummary("Introspect token status (RFC 7662)")
+    @apiResponse(status = 200, description = "Active status and token metadata")
+    func introspect() -> str {
+        return "{\"active\":false}"
+    }
+
+    ## Revokes an active JWT access token or refresh token per RFC 7009.
+    @post("/revoke")
+    @apiSummary("Revoke access or refresh token (RFC 7009)")
+    @apiResponse(status = 200, description = "Token revoked")
+    func revoke() -> str {
+        return "{\"revoked\":true}"
+    }
+}
+
+## Built-in Model Context Protocol (MCP 2025-03-26) HTTP JSON-RPC 2.0 controller.
+@controller("/mcp")
+@apiTag("mcp", description = "Model Context Protocol (MCP 2025-03-26) Streamable HTTP JSON-RPC 2.0 server")
+class BuiltInMcpController {
+    ## Handles MCP JSON-RPC 2.0 requests (initialize, ping, tools/list, tools/call, resources/list, resources/read, prompts/list, prompts/get).
+    @post("/")
+    @apiSummary("Invoke MCP JSON-RPC 2.0 endpoint", description = "Streamable HTTP MCP server exposing uplift_health, uplift_list_routes, uplift_openapi_spec, uplift_echo, resources, and prompts.")
+    @apiRequestBody(schema = McpRequestDto, required = true, description = "JSON-RPC 2.0 MCP message")
+    @apiResponse(status = 200, description = "JSON-RPC 2.0 MCP response")
+    func handleMcp() -> str {
+        return "{}"
     }
 }
 

@@ -1,0 +1,103 @@
+# Unit tests for uplift's first-class MCP 2025-03-26 server (HTTP + JSON-RPC 2.0 + tools/resources/prompts)
+
+import json
+import McpServer, McpToolSpec, McpResourceSpec, McpPromptSpec, McpPromptArg, createBuiltInUpliftMcpServer from mcp.mcp
+
+test "BuiltInUpliftMcpServer handles initialize, ping, tools, resources, prompts, batch, and Streamable HTTP" {
+    srv = createBuiltInUpliftMcpServer("{\"openapi\":\"3.1.0\",\"paths\":{}}", "{\"routes\":[{\"method\":\"GET\",\"pattern\":\"/health\"}]}")
+
+    # 1. Streamable HTTP initialize negotiates Mcp-Session-Id
+    hInit = srv.handleHttpPost("""{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}""", "")
+    assertEq(hInit.statusCode, 200)
+    assertTrue(hInit.sessionId.startsWith("mcp-"))
+    jInit = json.parse(hInit.body)
+    assertEq(jInit.get("result").get("protocolVersion").asStr(), "2025-03-26")
+    assertEq(jInit.get("result").get("serverInfo").get("name").asStr(), "uplift")
+
+    # 2. Notification returns 202 with empty body
+    hNotif = srv.handleHttpPost("""{"jsonrpc":"2.0","method":"notifications/initialized"}""", hInit.sessionId)
+    assertEq(hNotif.statusCode, 202)
+    assertEq(hNotif.body, "")
+
+    # 3. Ping
+    rPing = json.parse(srv.handleRawMessage("""{"jsonrpc":"2.0","id":"p1","method":"ping"}"""))
+    assertEq(rPing.get("id").asStr(), "p1")
+    assertEq(rPing.get("result").kind(), "object")
+
+    # 4. Tools list and calls (health, list_routes, openapi_spec, echo, error case)
+    rTools = json.parse(srv.handleRawMessage("""{"jsonrpc":"2.0","id":2,"method":"tools/list"}"""))
+    assertEq(rTools.get("result").get("tools").len(), 4)
+
+    rHealth = json.parse(srv.handleRawMessage("""{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"uplift_health","arguments":{}}}"""))
+    assertFalse(rHealth.get("result").get("isError").asBool())
+    assertTrue(rHealth.get("result").get("content").at(0).get("text").asStr().contains("uplift"))
+
+    rEcho = json.parse(srv.handleRawMessage("""{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"uplift_echo","arguments":{"message":"hello-mcp"}}}"""))
+    assertFalse(rEcho.get("result").get("isError").asBool())
+    assertTrue(rEcho.get("result").get("content").at(0).get("text").asStr().contains("hello-mcp"))
+
+    rEchoErr = json.parse(srv.handleRawMessage("""{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"uplift_echo","arguments":{}}}"""))
+    assertTrue(rEchoErr.get("result").get("isError").asBool())
+
+    rSpec = json.parse(srv.handleRawMessage("""{"jsonrpc":"2.0","id":6,"method":"tools/call","params":{"name":"uplift_openapi_spec","arguments":{}}}"""))
+    assertTrue(rSpec.get("result").get("content").at(0).get("text").asStr().contains("3.1.0"))
+
+    rRoutes = json.parse(srv.handleRawMessage("""{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"uplift_list_routes","arguments":{}}}"""))
+    assertTrue(rRoutes.get("result").get("content").at(0).get("text").asStr().contains("/health"))
+
+    # 5. Resources list & read
+    rResList = json.parse(srv.handleRawMessage("""{"jsonrpc":"2.0","id":8,"method":"resources/list"}"""))
+    assertEq(rResList.get("result").get("resources").len(), 2)
+
+    rResRead = json.parse(srv.handleRawMessage("""{"jsonrpc":"2.0","id":9,"method":"resources/read","params":{"uri":"uplift://openapi.json"}}"""))
+    assertEq(rResRead.get("result").get("contents").at(0).get("mimeType").asStr(), "application/json")
+    assertTrue(rResRead.get("result").get("contents").at(0).get("text").asStr().contains("3.1.0"))
+
+    # 6. Prompts list & get with argument substitution + missing required argument error
+    rPrList = json.parse(srv.handleRawMessage("""{"jsonrpc":"2.0","id":10,"method":"prompts/list"}"""))
+    assertEq(rPrList.get("result").get("prompts").len(), 1)
+
+    rPrGet = json.parse(srv.handleRawMessage("""{"jsonrpc":"2.0","id":11,"method":"prompts/get","params":{"name":"api_review","arguments":{"endpoint":"/api/me","focus":"JWT"}}}"""))
+    prTxt = rPrGet.get("result").get("messages").at(0).get("content").get("text").asStr()
+    assertTrue(prTxt.contains("/api/me"))
+    assertTrue(prTxt.contains("JWT"))
+
+    rPrMiss = json.parse(srv.handleRawMessage("""{"jsonrpc":"2.0","id":12,"method":"prompts/get","params":{"name":"api_review","arguments":{}}}"""))
+    assertEq(rPrMiss.get("error").get("code").asInt(), -32602)
+
+    # 7. Batch request + JSON-RPC errors (parse error, unknown method, unknown tool/resource/prompt, empty HTTP)
+    batch = json.parse(srv.handleRawMessage("""[{"jsonrpc":"2.0","id":20,"method":"ping"},{"jsonrpc":"2.0","method":"notifications/initialized"},{"jsonrpc":"2.0","id":21,"method":"unknown/op"}]"""))
+    assertEq(batch.len(), 2)
+    assertEq(batch.at(0).get("id").asInt(), 20)
+    assertEq(batch.at(1).get("error").get("code").asInt(), -32601)
+
+    hBad = srv.handleHttpPost("{broken", "")
+    assertEq(hBad.statusCode, 400)
+    assertEq(srv.handleHttpPost("", "").statusCode, 400)
+    assertEq(json.parse(srv.handleRawMessage("""{"jsonrpc":"2.0","id":22,"method":"tools/call","params":{"name":"nope"}}""")).get("error").get("code").asInt(), -32602)
+    assertEq(json.parse(srv.handleRawMessage("""{"jsonrpc":"2.0","id":23,"method":"resources/read","params":{"uri":"uplift://nope"}}""")).get("error").get("code").asInt(), -32602)
+    assertEq(json.parse(srv.handleRawMessage("""{"jsonrpc":"2.0","id":24,"method":"prompts/get","params":{"name":"nope"}}""")).get("error").get("code").asInt(), -32602)
+
+    # 8. Custom McpServer base dispatch (non-built-in tool, static resource, invalid requests, empty/malformed batch)
+    custom = McpServer("custom-mcp", "0.1.0")
+    custom.registerTool(McpToolSpec("custom_tool", "Custom", "invalid-schema"))
+    custom.registerResource(McpResourceSpec("custom://info", "Info", "Static info", "text/plain", "custom-body"))
+    assertEq(json.parse(custom.handleRawMessage("""{"jsonrpc":"2.0","id":29,"method":"tools/list"}""")).get("result").get("tools").len(), 1)
+    rCustomTool = json.parse(custom.handleRawMessage("""{"jsonrpc":"2.0","id":30,"method":"tools/call","params":{"name":"custom_tool","arguments":{}}}"""))
+    assertTrue(rCustomTool.get("result").get("isError").asBool())
+    rCustomRes = json.parse(custom.handleRawMessage("""{"jsonrpc":"2.0","id":31,"method":"resources/read","params":{"uri":"custom://info"}}"""))
+    assertEq(rCustomRes.get("result").get("contents").at(0).get("text").asStr(), "custom-body")
+    rMissingMethod = json.parse(custom.handleRawMessage("""{"jsonrpc":"2.0","id":32}"""))
+    assertEq(rMissingMethod.get("error").get("code").asInt(), -32600)
+    rEmptyBatch = json.parse(custom.handleRawMessage("""[]"""))
+    assertEq(rEmptyBatch.get("error").get("code").asInt(), -32600)
+    rBadBatch = json.parse(custom.handleRawMessage("""[123]"""))
+    assertEq(rBadBatch.at(0).get("error").get("code").asInt(), -32600)
+    rNonObj = json.parse(custom.handleRawMessage("""42"""))
+    assertEq(rNonObj.get("error").get("code").asInt(), -32600)
+    assertEq(custom.handleRawMessage("""[{"jsonrpc":"2.0","method":"notifications/cancelled"}]"""), "")
+    assertEq(custom.handleRawMessage("   "), "")
+    assertEq(json.parse(custom.handleRawMessage("""{"jsonrpc":"2.0","id":33,"method":"tools/call"}""")).get("error").get("code").asInt(), -32602)
+    assertEq(json.parse(custom.handleRawMessage("""{"jsonrpc":"2.0","id":34,"method":"resources/read"}""")).get("error").get("code").asInt(), -32602)
+    assertEq(json.parse(custom.handleRawMessage("""{"jsonrpc":"2.0","id":35,"method":"prompts/get"}""")).get("error").get("code").asInt(), -32602)
+}

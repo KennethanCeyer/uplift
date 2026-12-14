@@ -85,7 +85,18 @@ func main() {
 | `@apiParam(name = ..., in = ..., type = ..., required = ..., example = ...)` | `method`, `func` | Documents path, query, or header parameters (`:param` path segments are also auto-inferred). |
 | `@apiRequestBody(schema = Dto, required = true)` | `method`, `func` | Links a JSON request body to `components.schemas`. |
 | `@apiResponse(status = 200, schema = Dto, description = ...)` | `method`, `func` | Documents a response status code and schema (use `"Dto[]"` for arrays). |
+| `@apiSecurity("bearerAuth", scopes = "read")` | `class`, `method`, `func` | Declares an OpenAPI `security` requirement referencing `components.securitySchemes` (such as `bearerAuth` or `oauth2`). |
 | `@apiSchema(description = ...)` / `@schemaField(...)` | `class` / `field` | Generates JSON Schema 2020-12 definitions under `components.schemas`. |
+
+## Interactive `/docs` OpenAPI 3.1.0 Explorer
+
+When OpenAPI is enabled, `GET /docs` renders a self-contained, zero-CDN interactive API console backed by live `/openapi.json` output and `components.securitySchemes`:
+
+- **Two-column layout with search:** Filter endpoints, tags, and schemas in real time from the left sidebar and jump directly to any operation or schema card.
+- **Authorize panel:** Click `Authorize` in the top bar to acquire an HS256 JWT access token in one click via `POST /oauth/token` (Client Credentials) or paste an existing Bearer token. The panel decodes and displays the active JWT payload claims (`sub`, `scope`, `exp`) and injects `Authorization: Bearer ...` automatically on protected requests.
+- **Live Try-It-Out execution:** Expand any endpoint to edit path, query, and header parameters (pre-filled with `@apiParam` examples) and edit JSON request bodies (auto-populated from `$ref` schemas). Click `Send Request` to execute a real `fetch()` request against the running server and inspect the status badge, latency in milliseconds, payload byte size, syntax-highlighted JSON response body, response headers, and a copyable `cURL` command.
+- **Schema inspector:** Expand any DTO under `Schemas` to inspect property types, required flags, example values, and raw JSON Schema 2020-12 output.
+- **Light and Dark themes:** Adapts automatically to `prefers-color-scheme` and supports instant switching via the `Theme` button.
 
 ## Fluent Programmatic Route Groups
 

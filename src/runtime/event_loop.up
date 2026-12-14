@@ -1,10 +1,12 @@
 ##! Non-blocking asyncio (epoll) multi-protocol worker reactor handling HTTP/1.1 Keep-Alive, REST JSON, zero-copy sendfile static files, side-coroutine SSE streaming, WebSockets, and raw TCP echo.
 
 import net
+import os
 import asyncio
 import cancel
 import atomic
 import time
+import json
 import ServerConfig, TransportMode from core.types
 import core.extensions
 import HttpRequest, parseHttpRequest from protocol.http_parser
@@ -14,6 +16,8 @@ import wsHandshakeResponse, wsDecodeFrame, wsEncodeFrame from protocol.socket
 import Router from routing.router
 import serveStaticFileZeroCopy, StaticFileCache from runtime.static_files
 import buildBuiltInOpenApiJson, buildBuiltInDocsHtml from mvc.builtin_api
+import OAuth2Provider, createDefaultOAuth2Provider, parseOAuthBody from security.oauth2
+import McpServer, createBuiltInUpliftMcpServer from mcp.mcp
 
 ## Per-connection state tracked by a single-threaded asyncio worker event loop.
 class ConnState {
@@ -36,7 +40,27 @@ class ConnState {
     }
 }
 
-## Built-in high-performance handler dispatcher supporting REST JSON, path parameters, query parameters, SSE side streams, static zero-copy files, and health checks.
+## Formats registered routes from `router` into a compact JSON string (used by `/api/routes` and MCP).
+## @param router Configured Router instance.
+## @param methodFilter Optional HTTP verb filter (empty for all).
+## @returns Serialized JSON routes object.
+func formatRouterTableJson(router: Router, methodFilter: str) -> str {
+    sbR = StrBuf()
+    sbR.append("{\"count\":" + str(router.routeCount()) + ",\"routes\":[")
+    selected = router.routes
+    if methodFilter != "" {
+        selected = router.routesForMethod(methodFilter)
+    }
+    for ri in range(len(selected)) {
+        if ri > 0 { sbR.append(",") }
+        rt = selected[ri]
+        sbR.append("{\"method\":\"" + rt.method + "\",\"pattern\":\"" + rt.pattern.jsonEscape() + "\",\"tag\":\"" + rt.tag + "\"}")
+    }
+    sbR.append("]}")
+    return sbR.str()
+}
+
+## Built-in high-performance handler dispatcher supporting REST JSON, OAuth 2.0 / JWT, MCP, SSE side streams, static zero-copy files, OpenAPI `/docs`, and health checks.
 ## @param clientFd Connected client socket descriptor.
 ## @param req Parsed HTTP request with route parameters populated.
 ## @param router Configured Router instance.
@@ -44,8 +68,10 @@ class ConnState {
 ## @param cancelHandle Server/request cooperative cancellation token handle.
 ## @param reqCountHandle Shared atomic request counter handle.
 ## @param cancelCountHandle Shared atomic cancelled-request counter handle.
+## @param oauthProv Worker-local OAuth2Provider handling JWT/OAuth endpoints.
+## @param mcpSrv Worker-local McpServer handling Streamable HTTP `POST /mcp`.
 ## @returns True if the TCP connection should stay open (Keep-Alive), false if it should be closed.
-func dispatchHttpRequest(clientFd: int, req: HttpRequest, router: Router, staticRoot: str, cancelHandle: int, reqCountHandle: int, cancelCountHandle: int) -> bool {
+func dispatchHttpRequestFull(clientFd: int, req: HttpRequest, router: Router, staticRoot: str, cancelHandle: int, reqCountHandle: int, cancelCountHandle: int, oauthProv: OAuth2Provider, mcpSrv: McpServer) -> bool {
     if cancelHandle != 0 && cancel.isCancelled(cancelHandle) {
         if cancelCountHandle != 0 { atomic.add(cancelCountHandle, 1) }
         res503 = HttpResponse().status(503).setKeepAlive(false).json("{\"error\":\"server shutting down\"}")
@@ -107,20 +133,7 @@ func dispatchHttpRequest(clientFd: int, req: HttpRequest, router: Router, static
         }
         if hid == 102 {
             # GET /api/routes -> upquery introspection of registered routes
-            mFilter = req.queryOr("method", "")
-            sbR = StrBuf()
-            sbR.append("{\"count\":" + str(router.routeCount()) + ",\"routes\":[")
-            selected = router.routes
-            if mFilter != "" {
-                selected = router.routesForMethod(mFilter)
-            }
-            for ri in range(len(selected)) {
-                if ri > 0 { sbR.append(",") }
-                rt = selected[ri]
-                sbR.append("{\"method\":\"" + rt.method + "\",\"pattern\":\"" + rt.pattern.jsonEscape() + "\",\"tag\":\"" + rt.tag + "\"}")
-            }
-            sbR.append("]}")
-            fastWriteJson(clientFd, sbR.str(), req.keepAlive)
+            fastWriteJson(clientFd, formatRouterTableJson(router, req.queryOr("method", "")), req.keepAlive)
             return req.keepAlive
         }
         if hid == 103 && staticRoot != "" {
@@ -135,9 +148,106 @@ func dispatchHttpRequest(clientFd: int, req: HttpRequest, router: Router, static
             return req.keepAlive
         }
         if hid == 105 {
-            # GET /docs -> zero-dependency monochrome OpenAPI 3.1 explorer
+            # GET /docs -> interactive monochrome OpenAPI 3.1 explorer
             resDocs = HttpResponse().status(200).setKeepAlive(req.keepAlive).html(buildBuiltInDocsHtml())
             resDocs.writeToFd(clientFd)
+            return req.keepAlive
+        }
+        if hid == 106 {
+            # GET /.well-known/oauth-authorization-server -> RFC 8414 discovery metadata
+            fastWriteJson(clientFd, oauthProv.discoveryMetadataJson(), req.keepAlive)
+            return req.keepAlive
+        }
+        if hid == 107 {
+            # POST /oauth/token -> OAuth 2.0 token issuance (supports form-urlencoded + JSON, normalized camelCase aliases too)
+            params = parseOAuthBody(req.body)
+            if !params.has("grant_type") && params.has("grantType") { params["grant_type"] = params["grantType"] }
+            if !params.has("client_id") && params.has("clientId") { params["client_id"] = params["clientId"] }
+            if !params.has("client_secret") && params.has("clientSecret") { params["client_secret"] = params["clientSecret"] }
+            tokRes = oauthProv.exchangeToken(params, req.headerOr("authorization", ""))
+            resTok = HttpResponse().status(tokRes.statusCode).header("Cache-Control", "no-store").header("Pragma", "no-cache").setKeepAlive(req.keepAlive).json(tokRes.toJson())
+            resTok.writeToFd(clientFd)
+            return req.keepAlive
+        }
+        if hid == 108 {
+            # GET /oauth/authorize -> OAuth 2.0 Authorization Code + PKCE issuance
+            ar = oauthProv.authorize(
+                req.queryOr("client_id", ""),
+                req.queryOr("redirect_uri", ""),
+                req.queryOr("scope", ""),
+                req.queryOr("state", ""),
+                req.queryOr("sub", "demo-user"),
+                req.queryOr("code_challenge", ""),
+                req.queryOr("code_challenge_method", "S256")
+            )
+            if !ar.ok {
+                errAuth = json.object()
+                errAuth.setStr("error", ar.error)
+                errAuth.setStr("error_description", ar.errorDescription)
+                resAe = HttpResponse().status(400).setKeepAlive(req.keepAlive).json(errAuth.stringify())
+                resAe.writeToFd(clientFd)
+                return req.keepAlive
+            }
+            okAuth = json.object()
+            okAuth.setStr("code", ar.code)
+            okAuth.setStr("state", ar.state)
+            okAuth.setStr("redirect_uri", ar.redirectLocation)
+            fastWriteJson(clientFd, okAuth.stringify(), req.keepAlive)
+            return req.keepAlive
+        }
+        if hid == 109 {
+            # POST /oauth/introspect -> RFC 7662 token introspection
+            ip = parseOAuthBody(req.body)
+            tokIn = ""
+            if ip.has("token") { tokIn = ip["token"] }
+            fastWriteJson(clientFd, oauthProv.introspect(tokIn), req.keepAlive)
+            return req.keepAlive
+        }
+        if hid == 110 {
+            # POST /oauth/revoke -> RFC 7009 token revocation
+            rp = parseOAuthBody(req.body)
+            tokRev = ""
+            if rp.has("token") { tokRev = rp["token"] }
+            revoked = oauthProv.revoke(tokRev)
+            rObj = json.object()
+            rObj.setBool("revoked", revoked)
+            fastWriteJson(clientFd, rObj.stringify(), req.keepAlive)
+            return req.keepAlive
+        }
+        if hid == 111 {
+            # GET /api/me -> Protected Bearer JWT endpoint requiring scope `read`
+            vr = oauthProv.verifyAccessToken(req.headerOr("authorization", ""), ["read"])
+            if !vr.ok {
+                errMe = json.object()
+                errMe.setStr("error", vr.error)
+                errMe.setStr("path", "/api/me")
+                res401 = HttpResponse().status(401).header("WWW-Authenticate", "Bearer realm=\"uplift\"").setKeepAlive(req.keepAlive).json(errMe.stringify())
+                res401.writeToFd(clientFd)
+                return req.keepAlive
+            }
+            meObj = json.object()
+            meObj.setStr("sub", vr.claims.sub)
+            meObj.setStr("iss", vr.claims.iss)
+            meObj.setStr("aud", vr.claims.aud)
+            meObj.setStr("scope", vr.claims.scope)
+            meObj.setStr("jti", vr.claims.jti)
+            meObj.setBool("authenticated", true)
+            fastWriteJson(clientFd, meObj.stringify(), req.keepAlive)
+            return req.keepAlive
+        }
+        if hid == 112 {
+            # POST /mcp -> Streamable HTTP Model Context Protocol JSON-RPC 2.0 endpoint
+            mRes = mcpSrv.handleHttpPost(req.body, req.headerOr("mcp-session-id", ""))
+            resMcp = HttpResponse().status(mRes.statusCode).setKeepAlive(req.keepAlive)
+            if mRes.sessionId != "" {
+                resMcp.header("Mcp-Session-Id", mRes.sessionId)
+            }
+            if mRes.body != "" {
+                resMcp.json(mRes.body)
+            } else {
+                resMcp.text("")
+            }
+            resMcp.writeToFd(clientFd)
             return req.keepAlive
         }
         # Generic registered route response
@@ -168,6 +278,15 @@ func dispatchHttpRequest(clientFd: int, req: HttpRequest, router: Router, static
     res404 = HttpResponse().status(404).setKeepAlive(req.keepAlive).json("{\"error\":\"not found\",\"path\":\"" + req.path.jsonEscape() + "\"}")
     res404.writeToFd(clientFd)
     return req.keepAlive
+}
+
+## Convenience wrapper preserving the 7-argument HTTP dispatcher signature with default OAuth 2.0 and MCP services.
+func dispatchHttpRequest(clientFd: int, req: HttpRequest, router: Router, staticRoot: str, cancelHandle: int, reqCountHandle: int, cancelCountHandle: int) -> bool {
+    secret = os.env("UPLIFT_JWT_SECRET")
+    if secret == "" { secret = "uplift-dev-jwt-secret-change-me" }
+    oauthProv = createDefaultOAuth2Provider("http://127.0.0.1:8080", secret)
+    mcpSrv = createBuiltInUpliftMcpServer(buildBuiltInOpenApiJson(), formatRouterTableJson(router, ""))
+    return dispatchHttpRequestFull(clientFd, req, router, staticRoot, cancelHandle, reqCountHandle, cancelCountHandle, oauthProv, mcpSrv)
 }
 
 ## Extracts a single URL query parameter value from a raw query StrSpan without allocating a map.
@@ -318,6 +437,13 @@ func buildDefaultRouter(hasStatic: bool) -> Router {
     r.addRoute("GET", "/api/routes", 102, "system", 70)
     r.addRoute("GET", "/openapi.json", 104, "system", 70)
     r.addRoute("GET", "/docs", 105, "system", 70)
+    r.addRoute("GET", "/.well-known/oauth-authorization-server", 106, "auth", 70)
+    r.addRoute("POST", "/oauth/token", 107, "auth", 70)
+    r.addRoute("GET", "/oauth/authorize", 108, "auth", 70)
+    r.addRoute("POST", "/oauth/introspect", 109, "auth", 70)
+    r.addRoute("POST", "/oauth/revoke", 110, "auth", 70)
+    r.addRoute("GET", "/api/me", 111, "auth", 70)
+    r.addRoute("POST", "/mcp", 112, "mcp", 70)
     if hasStatic {
         r.addRoute("GET", "/static/*filepath", 103, "static", 50)
     }
@@ -348,6 +474,10 @@ func runAsyncWorkerLoop(workerId: int, listenFd: int, wakeFd: int, modeVal: int,
     }
 
     router = buildDefaultRouter(staticRoot != "")
+    jwtSecret = os.env("UPLIFT_JWT_SECRET")
+    if jwtSecret == "" { jwtSecret = "uplift-dev-jwt-secret-change-me" }
+    oauthProv = createDefaultOAuth2Provider("http://127.0.0.1:8080", jwtSecret)
+    mcpSrv = createBuiltInUpliftMcpServer(buildBuiltInOpenApiJson(), formatRouterTableJson(router, ""))
     fileCache = StaticFileCache(staticRoot, 128)
     conns = Map<int, ConnState>()
     localReqs = 0
@@ -520,7 +650,7 @@ func runAsyncWorkerLoop(workerId: int, listenFd: int, wakeFd: int, modeVal: int,
                                     break
                                 }
 
-                                keepOpen = dispatchHttpRequest(tagFd, req, router, staticRoot, cancelHandle, 0, cancelCountHandle)
+                                keepOpen = dispatchHttpRequestFull(tagFd, req, router, staticRoot, cancelHandle, 0, cancelCountHandle, oauthProv, mcpSrv)
                                 localReqs += 1
                                 pendingReqs += 1
                                 st.requestsHandled += 1

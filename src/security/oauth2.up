@@ -1,0 +1,645 @@
+##! RFC 6749 OAuth 2.0 authorization server with PKCE (RFC 7636), Refresh Token rotation, Introspection (RFC 7662), Revocation (RFC 7009), and Discovery Metadata (RFC 8414).
+
+import crypto
+import json
+import time
+import base64UrlEncode, JwtClaims, JwtConfig, JwtService, JwtVerifyResult, extractBearerToken from security.jwt
+
+## Converts an ASCII hex digit byte into its integer value (0..15), or `-1` if invalid.
+## @param b ASCII byte code.
+## @returns Integer 0..15 or `-1`.
+func oauthHexVal(b: int) -> int {
+    if b >= 48 && b <= 57 { return b - 48 }
+    if b >= 65 && b <= 70 { return b - 55 }
+    if b >= 97 && b <= 102 { return b - 87 }
+    return -1
+}
+
+## Percent-decodes an `application/x-www-form-urlencoded` component (`+` -> space, `%XX` -> byte).
+## @param s Raw URL-encoded component string.
+## @returns Decoded UTF-8 string.
+func urlDecodeForm(s: str) -> str {
+    sb = StrBuf()
+    n = len(s)
+    i = 0
+    while i < n {
+        b = s.byteAt(i)
+        if b == 43 {
+            sb.appendByte(byte(32))
+            i += 1
+        } else if b == 37 && i + 2 < n {
+            hi = oauthHexVal(s.byteAt(i + 1))
+            lo = oauthHexVal(s.byteAt(i + 2))
+            if hi >= 0 && lo >= 0 {
+                sb.appendByte(byte((hi << 4) | lo))
+                i += 3
+            } else {
+                sb.appendByte(byte(b))
+                i += 1
+            }
+        } else {
+            sb.appendByte(byte(b))
+            i += 1
+        }
+    }
+    return sb.str()
+}
+
+## Parses an OAuth 2.0 request body supporting both `application/x-www-form-urlencoded` and `application/json`.
+## @param body Raw HTTP request body string.
+## @returns Key-value parameter map.
+func parseOAuthBody(body: str) -> Map<str, str> {
+    out = Map<str, str>()
+    t = body.trim()
+    if t == "" { return out }
+    if t.startsWith("{") {
+        doc = json.parse(t)
+        if doc.isValid() && doc.kind() == "object" {
+            ks = doc.keys()
+            for i in range(len(ks)) {
+                k = ks[i]
+                v = doc.get(k)
+                if v.kind() == "string" { out[k] = v.asStr() }
+                else { out[k] = v.stringify() }
+            }
+        }
+        return out
+    }
+    pairs = t.split("&")
+    for i in range(len(pairs)) {
+        seg = pairs[i]
+        if seg == "" { continue }
+        eq = seg.indexOf("=")
+        if eq < 0 {
+            out[urlDecodeForm(seg)] = ""
+        } else {
+            k = urlDecodeForm(seg.readN(0, eq).toStr())
+            v = urlDecodeForm(seg.readN(eq + 1, len(seg) - eq - 1).toStr())
+            out[k] = v
+        }
+    }
+    return out
+}
+
+## Decodes HTTP Basic Authentication header (`Authorization: Basic base64(id:secret)`) into `[clientId, clientSecret]`.
+## @param authHeader Raw Authorization header value.
+## @returns Two-element list `[id, secret]`, or empty list when not Basic auth.
+func parseBasicAuth(authHeader: str) -> list<str> {
+    h = authHeader.trim()
+    if len(h) <= 6 { return list<str>() }
+    if h.readN(0, 6).toStr().toLower() != "basic " { return list<str>() }
+    b64 = h.readN(6, len(h) - 6).toStr().trim()
+    decoded = crypto.base64Decode(b64)
+    col = decoded.indexOf(":")
+    if col < 0 { return list<str>() }
+    cid = decoded.readN(0, col).toStr()
+    csec = decoded.readN(col + 1, len(decoded) - col - 1).toStr()
+    return [cid, csec]
+}
+
+## Computes an RFC 7636 PKCE `S256` code challenge (`BASE64URL(SHA256(codeVerifier))`).
+## @param codeVerifier Plaintext PKCE code verifier string.
+## @returns Base64url-encoded SHA-256 code challenge.
+func pkceComputeS256(codeVerifier: str) -> str {
+    return base64UrlEncode(crypto.hexDecode(crypto.sha256(codeVerifier)))
+}
+
+## Verifies a PKCE `code_verifier` against stored `code_challenge` and `method` (`S256` or `plain`).
+## @param codeVerifier Client-supplied code verifier.
+## @param codeChallenge Stored challenge from `/oauth/authorize`.
+## @param method Challenge method (`S256` or `plain`).
+## @returns True if the verifier matches in constant time.
+func pkceVerify(codeVerifier: str, codeChallenge: str, method: str) -> bool {
+    if codeChallenge == "" { return true }
+    if codeVerifier == "" { return false }
+    m = method
+    if m == "" { m = "plain" }
+    if m == "S256" {
+        return crypto.constEq(pkceComputeS256(codeVerifier), codeChallenge)
+    }
+    if m == "plain" {
+        return crypto.constEq(codeVerifier, codeChallenge)
+    }
+    return false
+}
+
+## Registered OAuth 2.0 client application definition.
+class OAuthClient {
+    clientId: str
+    clientSecret: str
+    redirectUris: list<str>
+    allowedScopes: list<str>
+    grantTypes: list<str>
+    confidential: bool
+
+    ## Initializes a registered OAuth 2.0 client.
+    ## @param clientId Public client identifier.
+    ## @param clientSecret Client secret (empty for public PKCE clients).
+    ## @param confidential True for confidential backend clients, false for public clients.
+    func init(clientId: str, clientSecret: str, confidential: bool) {
+        this.clientId = clientId
+        this.clientSecret = clientSecret
+        this.redirectUris = list<str>()
+        this.allowedScopes = list<str>()
+        this.grantTypes = list<str>()
+        this.confidential = confidential
+    }
+
+    ## Checks if `grantType` is permitted for this client.
+    ## @param grantType OAuth grant type string.
+    ## @returns True if allowed.
+    func allowsGrant(grantType: str) -> bool {
+        for i in range(len(this.grantTypes)) {
+            if this.grantTypes[i] == grantType { return true }
+        }
+        return false
+    }
+
+    ## Checks if `uri` is in this client's registered `redirectUris`.
+    ## @param uri Candidate redirect URI.
+    ## @returns True if registered.
+    func allowsRedirect(uri: str) -> bool {
+        for i in range(len(this.redirectUris)) {
+            if this.redirectUris[i] == uri { return true }
+        }
+        return false
+    }
+
+    ## Filters and validates requested space-separated scopes against `allowedScopes`.
+    ## @param requested Requested scope string (defaults to all allowed scopes when empty).
+    ## @returns Validated space-separated scope string, or `""` if an unauthorized scope was requested.
+    func resolveScopes(requested: str) -> str {
+        req = requested.trim()
+        if req == "" { return this.allowedScopes.join(" ") }
+        parts = req.split(" ")
+        granted = list<str>()
+        for i in range(len(parts)) {
+            sc = parts[i].trim()
+            if sc == "" { continue }
+            ok = false
+            for j in range(len(this.allowedScopes)) {
+                if this.allowedScopes[j] == sc { ok = true; break }
+            }
+            if !ok { return "" }
+            granted.push(sc)
+        }
+        return granted.join(" ")
+    }
+}
+
+## Short-lived single-use OAuth 2.0 authorization code record.
+class OAuthAuthCode {
+    code: str
+    clientId: str
+    subject: str
+    redirectUri: str
+    scope: str
+    codeChallenge: str
+    codeChallengeMethod: str
+    expiresAt: int
+    used: bool
+
+    ## Initializes an authorization code record.
+    func init(code: str, clientId: str, subject: str, redirectUri: str, scope: str, codeChallenge: str, codeChallengeMethod: str, expiresAt: int) {
+        this.code = code
+        this.clientId = clientId
+        this.subject = subject
+        this.redirectUri = redirectUri
+        this.scope = scope
+        this.codeChallenge = codeChallenge
+        this.codeChallengeMethod = codeChallengeMethod
+        this.expiresAt = expiresAt
+        this.used = false
+    }
+}
+
+## Stored OAuth 2.0 refresh token state supporting rotation and revocation.
+class OAuthRefreshRecord {
+    token: str
+    clientId: str
+    subject: str
+    scope: str
+    expiresAt: int
+    revoked: bool
+
+    ## Initializes a refresh token record.
+    func init(token: str, clientId: str, subject: str, scope: str, expiresAt: int) {
+        this.token = token
+        this.clientId = clientId
+        this.subject = subject
+        this.scope = scope
+        this.expiresAt = expiresAt
+        this.revoked = false
+    }
+}
+
+## Result returned by `/oauth/authorize`.
+class OAuthAuthorizeResult {
+    ok: bool
+    error: str
+    errorDescription: str
+    code: str
+    state: str
+    redirectLocation: str
+
+    ## Initializes an authorization endpoint result.
+    func init(ok: bool, error: str, errorDescription: str) {
+        this.ok = ok
+        this.error = error
+        this.errorDescription = errorDescription
+        this.code = ""
+        this.state = ""
+        this.redirectLocation = ""
+    }
+}
+
+## Structured RFC 6749 `/oauth/token` response payload.
+class OAuthTokenResponse {
+    ok: bool
+    statusCode: int
+    error: str
+    errorDescription: str
+    accessToken: str
+    tokenType: str
+    expiresIn: int
+    refreshToken: str
+    scope: str
+
+    ## Initializes an OAuth token response.
+    func init(ok: bool, statusCode: int, error: str, errorDescription: str) {
+        this.ok = ok
+        this.statusCode = statusCode
+        this.error = error
+        this.errorDescription = errorDescription
+        this.accessToken = ""
+        this.tokenType = "Bearer"
+        this.expiresIn = 0
+        this.refreshToken = ""
+        this.scope = ""
+    }
+
+    ## Serializes this token or error response as RFC 6749 JSON.
+    ## @returns JSON response string.
+    func toJson() -> str {
+        obj = json.object()
+        if !this.ok {
+            obj.setStr("error", this.error)
+            if this.errorDescription != "" {
+                obj.setStr("error_description", this.errorDescription)
+            }
+            return obj.stringify()
+        }
+        obj.setStr("access_token", this.accessToken)
+        obj.setStr("token_type", this.tokenType)
+        obj.setInt("expires_in", this.expiresIn)
+        if this.refreshToken != "" { obj.setStr("refresh_token", this.refreshToken) }
+        if this.scope != "" { obj.setStr("scope", this.scope) }
+        return obj.stringify()
+    }
+}
+
+## In-process OAuth 2.0 authorization server issuing HS256 JWT access tokens.
+class OAuth2Provider {
+    issuer: str
+    jwt: JwtService
+    clients: Map<str, OAuthClient>
+    codes: Map<str, OAuthAuthCode>
+    refreshTokens: Map<str, OAuthRefreshRecord>
+    revokedJtis: Map<str, int>
+    accessTtlSec: int
+    refreshTtlSec: int
+    codeTtlSec: int
+
+    ## Initializes an OAuth2Provider backed by `jwt`.
+    ## @param issuer Authorization server base URL (for example `http://127.0.0.1:8080`).
+    ## @param jwt Configured JwtService used to sign and verify Bearer JWT access tokens.
+    func init(issuer: str, jwt: JwtService) {
+        this.issuer = issuer
+        this.jwt = jwt
+        this.clients = Map<str, OAuthClient>()
+        this.codes = Map<str, OAuthAuthCode>()
+        this.refreshTokens = Map<str, OAuthRefreshRecord>()
+        this.revokedJtis = Map<str, int>()
+        this.accessTtlSec = 3600
+        this.refreshTtlSec = 86400 * 7
+        this.codeTtlSec = 300
+    }
+
+    ## Registers an OAuth 2.0 client application.
+    ## @param client Configured OAuthClient instance.
+    func registerClient(client: OAuthClient) -> nil {
+        this.clients[client.clientId] = client
+    }
+
+    ## Issues a single-use authorization code for Authorization Code + PKCE flows.
+    ## @param clientId Registered client ID.
+    ## @param redirectUri Callback URI matching client registration.
+    ## @param scope Requested space-separated scopes.
+    ## @param state Opaque client CSRF state echoed back in redirect URL.
+    ## @param subject Authenticated user subject identifier.
+    ## @param codeChallenge Optional PKCE code challenge (required for public clients).
+    ## @param codeChallengeMethod PKCE method (`S256` or `plain`).
+    ## @returns OAuthAuthorizeResult containing the issued code and redirect URL.
+    func authorize(clientId: str, redirectUri: str, scope: str, state: str, subject: str, codeChallenge: str, codeChallengeMethod: str) -> OAuthAuthorizeResult {
+        if !this.clients.has(clientId) {
+            return OAuthAuthorizeResult(false, "unauthorized_client", "unknown client_id")
+        }
+        cl = this.clients[clientId]
+        if !cl.allowsGrant("authorization_code") {
+            return OAuthAuthorizeResult(false, "unauthorized_client", "authorization_code grant not enabled")
+        }
+        if !cl.allowsRedirect(redirectUri) {
+            return OAuthAuthorizeResult(false, "invalid_request", "redirect_uri not registered")
+        }
+        if !cl.confidential && codeChallenge == "" {
+            return OAuthAuthorizeResult(false, "invalid_request", "PKCE code_challenge required for public clients")
+        }
+        resolvedScope = cl.resolveScopes(scope)
+        if resolvedScope == "" && scope.trim() != "" {
+            return OAuthAuthorizeResult(false, "invalid_scope", "requested scope is not permitted")
+        }
+        code = "ac_" + crypto.randomHex(16)
+        now = time.nowSec()
+        rec = OAuthAuthCode(code, clientId, subject, redirectUri, resolvedScope, codeChallenge, codeChallengeMethod, now + this.codeTtlSec)
+        this.codes[code] = rec
+
+        sep = "?"
+        if redirectUri.contains("?") { sep = "&" }
+        loc = redirectUri + sep + "code=" + code
+        if state != "" { loc = loc + "&state=" + state }
+        res = OAuthAuthorizeResult(true, "", "")
+        res.code = code
+        res.state = state
+        res.redirectLocation = loc
+        return res
+    }
+
+    ## Handles RFC 6749 `/oauth/token` exchanges for `client_credentials`, `authorization_code`, and `refresh_token`.
+    ## @param params Parsed form or JSON token request parameters.
+    ## @param authHeader Optional HTTP Basic Authorization header.
+    ## @returns OAuthTokenResponse with issued JWT access token or structured RFC 6749 error.
+    func exchangeToken(params: Map<str, str>, authHeader: str) -> OAuthTokenResponse {
+        grant = ""
+        if params.has("grant_type") { grant = params["grant_type"].trim() }
+        if grant == "" {
+            return OAuthTokenResponse(false, 400, "invalid_request", "grant_type is required")
+        }
+
+        clientId = ""
+        clientSecret = ""
+        basic = parseBasicAuth(authHeader)
+        if len(basic) == 2 {
+            clientId = basic[0]
+            clientSecret = basic[1]
+        }
+        if params.has("client_id") && params["client_id"] != "" { clientId = params["client_id"] }
+        if params.has("client_secret") && params["client_secret"] != "" { clientSecret = params["client_secret"] }
+
+        if !this.clients.has(clientId) {
+            return OAuthTokenResponse(false, 401, "invalid_client", "unknown client credentials")
+        }
+        cl = this.clients[clientId]
+        if cl.confidential {
+            if clientSecret == "" || !crypto.constEq(clientSecret, cl.clientSecret) {
+                return OAuthTokenResponse(false, 401, "invalid_client", "invalid client_secret")
+            }
+        }
+        if !cl.allowsGrant(grant) {
+            return OAuthTokenResponse(false, 400, "unauthorized_client", "grant_type not allowed for client")
+        }
+
+        now = time.nowSec()
+        if grant == "client_credentials" {
+            reqScope = ""
+            if params.has("scope") { reqScope = params["scope"] }
+            scope = cl.resolveScopes(reqScope)
+            if scope == "" && reqScope.trim() != "" {
+                return OAuthTokenResponse(false, 400, "invalid_scope", "requested scope is not permitted")
+            }
+            claims = JwtClaims("client:" + cl.clientId)
+            claims.scope = scope
+            claims.exp = now + this.accessTtlSec
+            claims.custom["client_id"] = cl.clientId
+            claims.custom["grant_type"] = "client_credentials"
+            tok = this.jwt.signAt(claims, now)
+
+            ok = OAuthTokenResponse(true, 200, "", "")
+            ok.accessToken = tok
+            ok.expiresIn = this.accessTtlSec
+            ok.scope = scope
+            return ok
+        }
+
+        if grant == "authorization_code" {
+            code = ""
+            if params.has("code") { code = params["code"] }
+            if code == "" || !this.codes.has(code) {
+                return OAuthTokenResponse(false, 400, "invalid_grant", "unknown authorization code")
+            }
+            ac = this.codes[code]
+            if ac.used || now > ac.expiresAt {
+                return OAuthTokenResponse(false, 400, "invalid_grant", "authorization code expired or already used")
+            }
+            if ac.clientId != cl.clientId {
+                return OAuthTokenResponse(false, 400, "invalid_grant", "authorization code client mismatch")
+            }
+            redir = ""
+            if params.has("redirect_uri") { redir = params["redirect_uri"] }
+            if redir != ac.redirectUri {
+                return OAuthTokenResponse(false, 400, "invalid_grant", "redirect_uri mismatch")
+            }
+            verifier = ""
+            if params.has("code_verifier") { verifier = params["code_verifier"] }
+            if !pkceVerify(verifier, ac.codeChallenge, ac.codeChallengeMethod) {
+                return OAuthTokenResponse(false, 400, "invalid_grant", "invalid PKCE code_verifier")
+            }
+            ac.used = true
+
+            claims = JwtClaims(ac.subject)
+            claims.scope = ac.scope
+            claims.exp = now + this.accessTtlSec
+            claims.custom["client_id"] = cl.clientId
+            claims.custom["grant_type"] = "authorization_code"
+            tok = this.jwt.signAt(claims, now)
+
+            rt = "rt_" + crypto.randomHex(20)
+            this.refreshTokens[rt] = OAuthRefreshRecord(rt, cl.clientId, ac.subject, ac.scope, now + this.refreshTtlSec)
+
+            ok = OAuthTokenResponse(true, 200, "", "")
+            ok.accessToken = tok
+            ok.expiresIn = this.accessTtlSec
+            ok.refreshToken = rt
+            ok.scope = ac.scope
+            return ok
+        }
+
+        if grant == "refresh_token" {
+            rtIn = ""
+            if params.has("refresh_token") { rtIn = params["refresh_token"] }
+            if rtIn == "" || !this.refreshTokens.has(rtIn) {
+                return OAuthTokenResponse(false, 400, "invalid_grant", "unknown refresh_token")
+            }
+            rr = this.refreshTokens[rtIn]
+            if rr.revoked || now > rr.expiresAt || rr.clientId != cl.clientId {
+                return OAuthTokenResponse(false, 400, "invalid_grant", "refresh_token expired or revoked")
+            }
+            # Rotate refresh token on every exchange
+            rr.revoked = true
+            nextRt = "rt_" + crypto.randomHex(20)
+            this.refreshTokens[nextRt] = OAuthRefreshRecord(nextRt, cl.clientId, rr.subject, rr.scope, now + this.refreshTtlSec)
+
+            claims = JwtClaims(rr.subject)
+            claims.scope = rr.scope
+            claims.exp = now + this.accessTtlSec
+            claims.custom["client_id"] = cl.clientId
+            claims.custom["grant_type"] = "refresh_token"
+            tok = this.jwt.signAt(claims, now)
+
+            ok = OAuthTokenResponse(true, 200, "", "")
+            ok.accessToken = tok
+            ok.expiresIn = this.accessTtlSec
+            ok.refreshToken = nextRt
+            ok.scope = rr.scope
+            return ok
+        }
+
+        return OAuthTokenResponse(false, 400, "unsupported_grant_type", "unsupported grant_type: " + grant)
+    }
+
+    ## Verifies a Bearer JWT access token, enforcing signature, claims, revocation list, and scopes.
+    ## @param token Raw JWT string (or full `Bearer <token>` header).
+    ## @param requiredScopes Required scope names.
+    ## @returns JwtVerifyResult indicating whether access is permitted.
+    func verifyAccessToken(token: str, requiredScopes: list<str>) -> JwtVerifyResult {
+        raw = token.trim()
+        extracted = extractBearerToken(raw)
+        if extracted != "" { raw = extracted }
+        res = this.jwt.verify(raw)
+        if !res.ok { return res }
+        if res.claims.jti != "" && this.revokedJtis.has(res.claims.jti) {
+            return JwtVerifyResult(false, "token revoked", JwtClaims(""))
+        }
+        if len(requiredScopes) > 0 && !res.claims.hasAllScopes(requiredScopes) {
+            return JwtVerifyResult(false, "insufficient scope", JwtClaims(""))
+        }
+        return res
+    }
+
+    ## Implements RFC 7662 token introspection (`POST /oauth/introspect`).
+    ## @param token Access JWT or refresh token to inspect.
+    ## @returns JSON introspection object (`{"active": true|false, ...}`).
+    func introspect(token: str) -> str {
+        out = json.object()
+        t = token.trim()
+        if t == "" {
+            out.setBool("active", false)
+            return out.stringify()
+        }
+        if this.refreshTokens.has(t) {
+            rr = this.refreshTokens[t]
+            if rr.revoked || time.nowSec() > rr.expiresAt {
+                out.setBool("active", false)
+                return out.stringify()
+            }
+            out.setBool("active", true)
+            out.setStr("token_type", "refresh_token")
+            out.setStr("sub", rr.subject)
+            out.setStr("client_id", rr.clientId)
+            out.setStr("scope", rr.scope)
+            out.setInt("exp", rr.expiresAt)
+            return out.stringify()
+        }
+        res = this.verifyAccessToken(t, list<str>())
+        if !res.ok {
+            out.setBool("active", false)
+            return out.stringify()
+        }
+        out.setBool("active", true)
+        out.setStr("token_type", "Bearer")
+        out.setStr("sub", res.claims.sub)
+        if res.claims.iss != "" { out.setStr("iss", res.claims.iss) }
+        if res.claims.aud != "" { out.setStr("aud", res.claims.aud) }
+        if res.claims.scope != "" { out.setStr("scope", res.claims.scope) }
+        if res.claims.jti != "" { out.setStr("jti", res.claims.jti) }
+        if res.claims.exp > 0 { out.setInt("exp", res.claims.exp) }
+        if res.claims.iat > 0 { out.setInt("iat", res.claims.iat) }
+        return out.stringify()
+    }
+
+    ## Implements RFC 7009 token revocation (`POST /oauth/revoke`) for both refresh tokens and JWT access tokens.
+    ## @param token Refresh token or JWT access token to revoke.
+    ## @returns True if a valid token was revoked, false otherwise.
+    func revoke(token: str) -> bool {
+        t = token.trim()
+        if t == "" { return false }
+        if this.refreshTokens.has(t) {
+            this.refreshTokens[t].revoked = true
+            return true
+        }
+        res = this.jwt.verify(t)
+        if res.ok && res.claims.jti != "" {
+            this.revokedJtis[res.claims.jti] = time.nowSec()
+            return true
+        }
+        return false
+    }
+
+    ## Returns RFC 8414 OAuth 2.0 Authorization Server Metadata JSON (`/.well-known/oauth-authorization-server`).
+    ## @returns Discovery metadata JSON string.
+    func discoveryMetadataJson() -> str {
+        doc = json.object()
+        doc.setStr("issuer", this.issuer)
+        doc.setStr("authorization_endpoint", this.issuer + "/oauth/authorize")
+        doc.setStr("token_endpoint", this.issuer + "/oauth/token")
+        doc.setStr("introspection_endpoint", this.issuer + "/oauth/introspect")
+        doc.setStr("revocation_endpoint", this.issuer + "/oauth/revoke")
+        grants = json.array()
+        grants.pushStr("client_credentials")
+        grants.pushStr("authorization_code")
+        grants.pushStr("refresh_token")
+        doc.set("grant_types_supported", grants)
+        rtypes = json.array()
+        rtypes.pushStr("code")
+        doc.set("response_types_supported", rtypes)
+        pkce = json.array()
+        pkce.pushStr("S256")
+        pkce.pushStr("plain")
+        doc.set("code_challenge_methods_supported", pkce)
+        authM = json.array()
+        authM.pushStr("client_secret_basic")
+        authM.pushStr("client_secret_post")
+        doc.set("token_endpoint_auth_methods_supported", authM)
+        return doc.stringify()
+    }
+}
+
+## Creates a pre-configured development OAuth2Provider with a demo confidential client (`uplift-demo` / `uplift-secret`) and public PKCE client (`uplift-spa`).
+## @param issuer Server base URL (for example `http://127.0.0.1:8080`).
+## @param secret Signing secret for HS256 JWT tokens.
+## @returns Configured OAuth2Provider instance.
+func createDefaultOAuth2Provider(issuer: str, secret: str) -> OAuth2Provider {
+    jcfg = JwtConfig(secret, issuer, "uplift-api")
+    jwt = JwtService(jcfg)
+    prov = OAuth2Provider(issuer, jwt)
+
+    demoClient = OAuthClient("uplift-demo", "uplift-secret", true)
+    demoClient.redirectUris.push(issuer + "/docs")
+    demoClient.redirectUris.push("http://127.0.0.1:8080/callback")
+    demoClient.allowedScopes.push("read")
+    demoClient.allowedScopes.push("write")
+    demoClient.allowedScopes.push("mcp")
+    demoClient.grantTypes.push("client_credentials")
+    demoClient.grantTypes.push("authorization_code")
+    demoClient.grantTypes.push("refresh_token")
+    prov.registerClient(demoClient)
+
+    spaClient = OAuthClient("uplift-spa", "", false)
+    spaClient.redirectUris.push(issuer + "/docs")
+    spaClient.allowedScopes.push("read")
+    spaClient.allowedScopes.push("mcp")
+    spaClient.grantTypes.push("authorization_code")
+    spaClient.grantTypes.push("refresh_token")
+    prov.registerClient(spaClient)
+
+    return prov
+}

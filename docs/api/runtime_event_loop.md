@@ -40,13 +40,28 @@ Initializes per-connection reactor state.
 
 ## Functions
 
-### `dispatchHttpRequest`
+### `formatRouterTableJson`
 
 ```up
-func dispatchHttpRequest(clientFd: int, req: HttpRequest, router: Router, staticRoot: str, cancelHandle: int, reqCountHandle: int, cancelCountHandle: int) -> bool
+func formatRouterTableJson(router: Router, methodFilter: str) -> str
 ```
 
-Built-in high-performance handler dispatcher supporting REST JSON, path parameters, query parameters, SSE side streams, static zero-copy files, and health checks.
+Formats registered routes from `router` into a compact JSON string (used by `/api/routes` and MCP).
+
+| Parameter | Description |
+| --- | --- |
+| `router` | Configured Router instance. |
+| `methodFilter` | Optional HTTP verb filter (empty for all). |
+
+**Returns:** Serialized JSON routes object.
+
+### `dispatchHttpRequestFull`
+
+```up
+func dispatchHttpRequestFull(clientFd: int, req: HttpRequest, router: Router, staticRoot: str, cancelHandle: int, reqCountHandle: int, cancelCountHandle: int, oauthProv: OAuth2Provider, mcpSrv: McpServer) -> bool
+```
+
+Built-in high-performance handler dispatcher supporting REST JSON, OAuth 2.0 / JWT, MCP, SSE side streams, static zero-copy files, OpenAPI `/docs`, and health checks.
 
 | Parameter | Description |
 | --- | --- |
@@ -57,8 +72,18 @@ Built-in high-performance handler dispatcher supporting REST JSON, path paramete
 | `cancelHandle` | Server/request cooperative cancellation token handle. |
 | `reqCountHandle` | Shared atomic request counter handle. |
 | `cancelCountHandle` | Shared atomic cancelled-request counter handle. |
+| `oauthProv` | Worker-local OAuth2Provider handling JWT/OAuth endpoints. |
+| `mcpSrv` | Worker-local McpServer handling Streamable HTTP `POST /mcp`. |
 
 **Returns:** True if the TCP connection should stay open (Keep-Alive), false if it should be closed.
+
+### `dispatchHttpRequest`
+
+```up
+func dispatchHttpRequest(clientFd: int, req: HttpRequest, router: Router, staticRoot: str, cancelHandle: int, reqCountHandle: int, cancelCountHandle: int) -> bool
+```
+
+Convenience wrapper preserving the 7-argument HTTP dispatcher signature with default OAuth 2.0 and MCP services.
 
 ### `fastQueryParam`
 

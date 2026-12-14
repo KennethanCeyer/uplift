@@ -1,0 +1,314 @@
+##! RFC 7519 JSON Web Token (JWT) HS256 signing, constant-time verification, claim validation, and Bearer authentication helpers.
+
+import crypto
+import json
+import time
+
+## Encodes a raw string into unpadded URL-safe Base64 (RFC 4648 Section 5).
+## @param raw Input bytes as string.
+## @returns Base64url string without trailing `=` padding.
+func base64UrlEncode(raw: str) -> str {
+    b64 = crypto.base64Encode(raw)
+    u = b64.replace("+", "-").replace("/", "_")
+    end = len(u)
+    while end > 0 && u.byteAt(end - 1) == 61 {
+        end -= 1
+    }
+    if end == len(u) { return u }
+    return u.readN(0, end).toStr()
+}
+
+## Decodes an unpadded or padded URL-safe Base64 string back to raw bytes.
+## @param b64u Base64url encoded string.
+## @returns Decoded byte string.
+func base64UrlDecode(b64u: str) -> str {
+    s = b64u.replace("-", "+").replace("_", "/")
+    rem = len(s) % 4
+    if rem == 2 { s = s + "==" }
+    else if rem == 3 { s = s + "=" }
+    return crypto.base64Decode(s)
+}
+
+## Standard and custom RFC 7519 JWT claim set.
+class JwtClaims {
+    sub: str
+    iss: str
+    aud: str
+    exp: int
+    iat: int
+    nbf: int
+    jti: str
+    scope: str
+    roles: list<str>
+    custom: Map<str, str>
+
+    ## Initializes a JwtClaims object for subject `sub`.
+    ## @param sub Subject identifier (user or client ID).
+    func init(sub: str) {
+        this.sub = sub
+        this.iss = ""
+        this.aud = ""
+        this.exp = 0
+        this.iat = 0
+        this.nbf = 0
+        this.jti = ""
+        this.scope = ""
+        this.roles = list<str>()
+        this.custom = Map<str, str>()
+    }
+
+    ## Checks whether the space-delimited `scope` claim grants `requiredScope`.
+    ## @param requiredScope Target OAuth scope name.
+    ## @returns True if granted, false otherwise.
+    func hasScope(requiredScope: str) -> bool {
+        req = requiredScope.trim()
+        if req == "" { return true }
+        parts = this.scope.split(" ")
+        for i in range(len(parts)) {
+            if parts[i].trim() == req { return true }
+        }
+        return false
+    }
+
+    ## Checks whether all scopes in `required` are granted by this claim set.
+    ## @param required List of required scope names.
+    ## @returns True if every scope is present.
+    func hasAllScopes(required: list<str>) -> bool {
+        for i in range(len(required)) {
+            if !this.hasScope(required[i]) { return false }
+        }
+        return true
+    }
+
+    ## Checks whether `role` is present in the `roles` claim list.
+    ## @param role Role name (for example `admin`).
+    ## @returns True if the role is assigned.
+    func hasRole(role: str) -> bool {
+        for i in range(len(this.roles)) {
+            if this.roles[i] == role { return true }
+        }
+        return false
+    }
+
+    ## Serializes this claim set into a compact RFC 7519 JSON payload string.
+    ## @returns JSON payload string.
+    func toJson() -> str {
+        obj = json.object()
+        if this.sub != "" { obj.setStr("sub", this.sub) }
+        if this.iss != "" { obj.setStr("iss", this.iss) }
+        if this.aud != "" { obj.setStr("aud", this.aud) }
+        if this.exp > 0 { obj.setInt("exp", this.exp) }
+        if this.iat > 0 { obj.setInt("iat", this.iat) }
+        if this.nbf > 0 { obj.setInt("nbf", this.nbf) }
+        if this.jti != "" { obj.setStr("jti", this.jti) }
+        if this.scope != "" { obj.setStr("scope", this.scope) }
+        if len(this.roles) > 0 {
+            ra = json.array()
+            for i in range(len(this.roles)) { ra.pushStr(this.roles[i]) }
+            obj.set("roles", ra)
+        }
+        cks = this.custom.keys()
+        cks.sort()
+        for i in range(len(cks)) {
+            k = cks[i]
+            obj.setStr(k, this.custom[k])
+        }
+        return obj.stringify()
+    }
+}
+
+## Parses a JSON payload string into a `JwtClaims` object.
+## @param rawJson Decoded JWT payload JSON string.
+## @returns Populated `JwtClaims`, or `nil` if the JSON is invalid.
+func jwtClaimsFromJson(rawJson: str) -> JwtClaims? {
+    doc = json.parse(rawJson)
+    if !doc.isValid() || doc.kind() != "object" { return nil }
+    sub = ""
+    if doc.has("sub") { sub = doc.get("sub").asStr() }
+    c = JwtClaims(sub)
+    if doc.has("iss") { c.iss = doc.get("iss").asStr() }
+    if doc.has("aud") { c.aud = doc.get("aud").asStr() }
+    if doc.has("exp") { c.exp = doc.get("exp").asInt() }
+    if doc.has("iat") { c.iat = doc.get("iat").asInt() }
+    if doc.has("nbf") { c.nbf = doc.get("nbf").asInt() }
+    if doc.has("jti") { c.jti = doc.get("jti").asStr() }
+    if doc.has("scope") { c.scope = doc.get("scope").asStr() }
+    if doc.has("roles") && doc.get("roles").kind() == "array" {
+        ra = doc.get("roles")
+        for i in range(ra.len()) { c.roles.push(ra.at(i).asStr()) }
+    }
+    ks = doc.keys()
+    for i in range(len(ks)) {
+        k = ks[i]
+        if k == "sub" || k == "iss" || k == "aud" || k == "exp" || k == "iat" || k == "nbf" || k == "jti" || k == "scope" || k == "roles" {
+            continue
+        }
+        v = doc.get(k)
+        if v.kind() == "string" { c.custom[k] = v.asStr() }
+        else { c.custom[k] = v.stringify() }
+    }
+    return c
+}
+
+## Result returned by JWT signature and claim verification.
+class JwtVerifyResult {
+    ok: bool
+    error: str
+    claims: JwtClaims
+
+    ## Initializes a JwtVerifyResult.
+    ## @param ok True when token signature and claims are valid.
+    ## @param error Error reason when `ok` is false.
+    ## @param claims Decoded claims when `ok` is true.
+    func init(ok: bool, error: str, claims: JwtClaims) {
+        this.ok = ok
+        this.error = error
+        this.claims = claims
+    }
+}
+
+## Configuration for HS256 JWT signing and strict verification.
+class JwtConfig {
+    secret: str
+    issuer: str
+    audience: str
+    clockSkewSec: int
+    defaultTtlSec: int
+
+    ## Initializes JWT configuration.
+    ## @param secret HMAC-SHA256 signing secret key.
+    ## @param issuer Expected and emitted `iss` claim (empty to skip issuer check).
+    ## @param audience Expected and emitted `aud` claim (empty to skip audience check).
+    func init(secret: str, issuer: str, audience: str) {
+        this.secret = secret
+        this.issuer = issuer
+        this.audience = audience
+        this.clockSkewSec = 30
+        this.defaultTtlSec = 3600
+    }
+}
+
+## HS256 JWT issuer and constant-time verifier.
+class JwtService {
+    config: JwtConfig
+
+    ## Creates a JwtService bound to `config`.
+    ## @param config Signing secret, issuer, audience, and TTL settings.
+    func init(config: JwtConfig) {
+        this.config = config
+    }
+
+    ## Signs `claims` into an RFC 7519 HS256 compact JWT string (`header.payload.signature`).
+    ## @param claims Claim set to encode and sign.
+    ## @returns Compact JWT string.
+    func sign(claims: JwtClaims) -> str {
+        return this.signAt(claims, time.nowSec())
+    }
+
+    ## Signs `claims` using explicit epoch timestamp `nowSec` for deterministic tests.
+    ## @param claims Claim set to encode and sign.
+    ## @param nowSec Current Unix epoch timestamp in seconds.
+    ## @returns Compact JWT string.
+    func signAt(claims: JwtClaims, nowSec: int) -> str {
+        if claims.iat <= 0 { claims.iat = nowSec }
+        if claims.exp <= 0 && this.config.defaultTtlSec > 0 {
+            claims.exp = nowSec + this.config.defaultTtlSec
+        }
+        if claims.iss == "" && this.config.issuer != "" { claims.iss = this.config.issuer }
+        if claims.aud == "" && this.config.audience != "" { claims.aud = this.config.audience }
+        if claims.jti == "" { claims.jti = crypto.randomHex(12) }
+
+        hdrB64 = base64UrlEncode("{\"alg\":\"HS256\",\"typ\":\"JWT\"}")
+        payB64 = base64UrlEncode(claims.toJson())
+        signingInput = hdrB64 + "." + payB64
+        sigHex = crypto.hmacSha256(this.config.secret, signingInput)
+        sigB64 = base64UrlEncode(crypto.hexDecode(sigHex))
+        return signingInput + "." + sigB64
+    }
+
+    ## Verifies compact JWT signature, algorithm header, expiry, not-before, issuer, and audience.
+    ## @param token Compact JWT string.
+    ## @returns JwtVerifyResult containing parsed claims or failure reason.
+    func verify(token: str) -> JwtVerifyResult {
+        return this.verifyAt(token, time.nowSec())
+    }
+
+    ## Verifies a compact JWT at explicit Unix epoch timestamp `nowSec`.
+    ## @param token Compact JWT string.
+    ## @param nowSec Evaluation timestamp in seconds.
+    ## @returns JwtVerifyResult containing parsed claims or failure reason.
+    func verifyAt(token: str, nowSec: int) -> JwtVerifyResult {
+        empty = JwtClaims("")
+        t = token.trim()
+        if t == "" { return JwtVerifyResult(false, "missing token", empty) }
+        parts = t.split(".")
+        if len(parts) != 3 {
+            return JwtVerifyResult(false, "malformed jwt format", empty)
+        }
+        hdrJson = base64UrlDecode(parts[0])
+        hdr = json.parse(hdrJson)
+        if !hdr.isValid() || hdr.kind() != "object" {
+            return JwtVerifyResult(false, "invalid jwt header", empty)
+        }
+        if !hdr.has("alg") || hdr.get("alg").asStr() != "HS256" {
+            return JwtVerifyResult(false, "unsupported jwt algorithm", empty)
+        }
+
+        signingInput = parts[0] + "." + parts[1]
+        expectedHex = crypto.hmacSha256(this.config.secret, signingInput)
+        expectedSig = base64UrlEncode(crypto.hexDecode(expectedHex))
+        if !crypto.constEq(parts[2], expectedSig) {
+            return JwtVerifyResult(false, "invalid jwt signature", empty)
+        }
+
+        payJson = base64UrlDecode(parts[1])
+        cOpt = jwtClaimsFromJson(payJson)
+        if cOpt.isNil() {
+            return JwtVerifyResult(false, "invalid jwt payload", empty)
+        }
+        claims = cOpt.expect("claims")
+        skew = this.config.clockSkewSec
+        if claims.exp > 0 && nowSec > claims.exp + skew {
+            return JwtVerifyResult(false, "token expired", empty)
+        }
+        if claims.nbf > 0 && nowSec + skew < claims.nbf {
+            return JwtVerifyResult(false, "token not yet valid", empty)
+        }
+        if this.config.issuer != "" && claims.iss != this.config.issuer {
+            return JwtVerifyResult(false, "invalid issuer", empty)
+        }
+        if this.config.audience != "" && claims.aud != this.config.audience {
+            return JwtVerifyResult(false, "invalid audience", empty)
+        }
+        return JwtVerifyResult(true, "", claims)
+    }
+}
+
+## Extracts the raw token from an HTTP `Authorization: Bearer <token>` header.
+## @param authHeader Raw HTTP Authorization header value.
+## @returns Extracted token string, or empty string if absent or not a Bearer scheme.
+func extractBearerToken(authHeader: str) -> str {
+    h = authHeader.trim()
+    if len(h) <= 7 { return "" }
+    prefix = h.readN(0, 7).toStr().toLower()
+    if prefix != "bearer " { return "" }
+    return h.readN(7, len(h) - 7).toStr().trim()
+}
+
+## Validates an HTTP `Authorization: Bearer <jwt>` header and enforces optional required scopes.
+## @param jwt Configured JwtService instance.
+## @param authHeader Raw HTTP Authorization header value.
+## @param requiredScopes List of scopes required for the endpoint (empty for any valid token).
+## @returns JwtVerifyResult indicating authorization outcome.
+func authenticateBearer(jwt: JwtService, authHeader: str, requiredScopes: list<str>) -> JwtVerifyResult {
+    tok = extractBearerToken(authHeader)
+    if tok == "" {
+        return JwtVerifyResult(false, "missing bearer token", JwtClaims(""))
+    }
+    res = jwt.verify(tok)
+    if !res.ok { return res }
+    if len(requiredScopes) > 0 && !res.claims.hasAllScopes(requiredScopes) {
+        return JwtVerifyResult(false, "insufficient scope", JwtClaims(""))
+    }
+    return res
+}

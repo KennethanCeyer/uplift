@@ -1770,6 +1770,403 @@ Prints host runtime capabilities detected by uplift (CPU cores, platform, RSS).
 
 ---
 
+# Module `mcp.mcp`
+
+Source: `src/mcp/mcp.up`
+
+First-class Model Context Protocol (MCP 2025-03-26) JSON-RPC 2.0 server supporting Streamable HTTP (`POST /mcp`) and stdio transports with tools, resources, and prompts.
+
+## Classes
+
+### `McpToolSpec`
+
+```up
+class McpToolSpec
+```
+
+Descriptor for a single MCP tool exposed via `tools/list` and invoked via `tools/call`.
+
+#### Fields
+
+| Field | Declaration |
+| --- | --- |
+| `name` | `name: str` |
+| `description` | `description: str` |
+| `inputSchemaJson` | `inputSchemaJson: str` |
+| `callableId` | `callableId: int` |
+
+#### `init`
+
+```up
+func init(name: str, description: str, inputSchemaJson: str)
+```
+
+Initializes an MCP tool specification.
+
+| Parameter | Description |
+| --- | --- |
+| `name` | Unique tool identifier. |
+| `description` | Human-readable tool purpose shown to AI agents. |
+| `inputSchemaJson` | JSON Schema object describing accepted `arguments`. |
+
+### `McpResourceSpec`
+
+```up
+class McpResourceSpec
+```
+
+Descriptor for a single MCP resource exposed via `resources/list` and `resources/read`.
+
+#### Fields
+
+| Field | Declaration |
+| --- | --- |
+| `uri` | `uri: str` |
+| `name` | `name: str` |
+| `description` | `description: str` |
+| `mimeType` | `mimeType: str` |
+| `staticContent` | `staticContent: str` |
+
+#### `init`
+
+```up
+func init(uri: str, name: str, description: str, mimeType: str, staticContent: str)
+```
+
+Initializes an MCP resource specification.
+
+| Parameter | Description |
+| --- | --- |
+| `uri` | Canonical resource URI (for example `uplift://openapi.json`). |
+| `name` | Short display name. |
+| `description` | Resource summary. |
+| `mimeType` | MIME type such as `application/json` or `text/plain`. |
+| `staticContent` | Optional inline resource text (overridable via `resolveResource`). |
+
+### `McpPromptArg`
+
+```up
+class McpPromptArg
+```
+
+Argument descriptor for an MCP prompt template.
+
+#### Fields
+
+| Field | Declaration |
+| --- | --- |
+| `name` | `name: str` |
+| `description` | `description: str` |
+| `required` | `required: bool` |
+
+#### `init`
+
+```up
+func init(name: str, description: str, required: bool)
+```
+
+Initializes a prompt argument descriptor.
+
+### `McpPromptSpec`
+
+```up
+class McpPromptSpec
+```
+
+Descriptor for an MCP prompt template exposed via `prompts/list` and `prompts/get`.
+
+#### Fields
+
+| Field | Declaration |
+| --- | --- |
+| `name` | `name: str` |
+| `description` | `description: str` |
+| `template` | `template: str` |
+| `arguments` | `arguments: list<McpPromptArg>` |
+
+#### `init`
+
+```up
+func init(name: str, description: str, template: str)
+```
+
+Initializes an MCP prompt template using `{{arg}}` placeholders.
+
+| Parameter | Description |
+| --- | --- |
+| `name` | Prompt identifier. |
+| `description` | Prompt summary. |
+| `template` | Prompt body containing optional `{{argName}}` placeholders. |
+
+### `McpToolResult`
+
+```up
+class McpToolResult
+```
+
+Outcome returned by an MCP tool invocation.
+
+#### Fields
+
+| Field | Declaration |
+| --- | --- |
+| `text` | `text: str` |
+| `isError` | `isError: bool` |
+
+#### `init`
+
+```up
+func init(text: str, isError: bool)
+```
+
+Initializes a tool call result.
+
+| Parameter | Description |
+| --- | --- |
+| `text` | Text or JSON payload returned in `content[0].text`. |
+| `isError` | True when tool execution failed. |
+
+### `McpHttpResponse`
+
+```up
+class McpHttpResponse
+```
+
+HTTP response envelope produced by `McpServer.handleHttpPost`.
+
+#### Fields
+
+| Field | Declaration |
+| --- | --- |
+| `statusCode` | `statusCode: int` |
+| `body` | `body: str` |
+| `sessionId` | `sessionId: str` |
+
+#### `init`
+
+```up
+func init(statusCode: int, body: str, sessionId: str)
+```
+
+Initializes an MCP HTTP transport response.
+
+### `McpServer`
+
+```up
+class McpServer
+```
+
+Extensible Model Context Protocol (MCP) server supporting tools, resources, prompts, Streamable HTTP, and stdio.
+
+#### Fields
+
+| Field | Declaration |
+| --- | --- |
+| `serverName` | `serverName: str` |
+| `serverVersion` | `serverVersion: str` |
+| `protocolVersion` | `protocolVersion: str` |
+| `tools` | `tools: list<McpToolSpec>` |
+| `toolIndex` | `toolIndex: Map<str,int>` |
+| `resources` | `resources: list<McpResourceSpec>` |
+| `resourceIndex` | `resourceIndex: Map<str,int>` |
+| `prompts` | `prompts: list<McpPromptSpec>` |
+| `promptIndex` | `promptIndex: Map<str,int>` |
+| `sessions` | `sessions: Map<str,int>` |
+| `openApiJson` | `openApiJson: str` |
+| `routesJson` | `routesJson: str` |
+
+#### `init`
+
+```up
+func init(name: str, version: str)
+```
+
+Initializes an McpServer with `name` and `version`.
+
+| Parameter | Description |
+| --- | --- |
+| `name` | MCP server display name returned in `serverInfo.name`. |
+| `version` | Semantic server version returned in `serverInfo.version`. |
+
+#### `registerTool`
+
+```up
+func registerTool(spec: McpToolSpec)
+```
+
+Registers an MCP tool specification.
+
+| Parameter | Description |
+| --- | --- |
+| `spec` | McpToolSpec instance. |
+
+#### `registerResource`
+
+```up
+func registerResource(spec: McpResourceSpec)
+```
+
+Registers an MCP resource specification.
+
+| Parameter | Description |
+| --- | --- |
+| `spec` | McpResourceSpec instance. |
+
+#### `registerPrompt`
+
+```up
+func registerPrompt(spec: McpPromptSpec)
+```
+
+Registers an MCP prompt template specification.
+
+| Parameter | Description |
+| --- | --- |
+| `spec` | McpPromptSpec instance. |
+
+#### `invokeTool`
+
+```up
+func invokeTool(name: str, args: Json) -> McpToolResult
+```
+
+Executes a registered MCP tool by `name` and JSON `args`.
+
+| Parameter | Description |
+| --- | --- |
+| `name` | Tool identifier. |
+| `args` | JSON object of arguments passed by the client. |
+
+**Returns:** McpToolResult containing text output or error state.
+
+#### `resolveResource`
+
+```up
+func resolveResource(uri: str) -> str
+```
+
+Resolves resource text for `uri`.
+
+| Parameter | Description |
+| --- | --- |
+| `uri` | Requested resource URI. |
+
+**Returns:** Resource content string, or empty string if unknown.
+
+#### `handleParsedRequest`
+
+```up
+func handleParsedRequest(req: Json) -> str
+```
+
+Handles a single parsed JSON-RPC 2.0 request object and returns the serialized JSON response (or `""` for notifications).
+
+| Parameter | Description |
+| --- | --- |
+| `req` | Parsed JSON-RPC request object. |
+
+**Returns:** Serialized JSON response string or empty string for notifications.
+
+#### `handleRawMessage`
+
+```up
+func handleRawMessage(raw: str) -> str
+```
+
+Handles a raw JSON-RPC 2.0 message string (single request or JSON-RPC batch array).
+
+| Parameter | Description |
+| --- | --- |
+| `raw` | Raw JSON string. |
+
+**Returns:** Serialized JSON response string, or `""` for notification-only payloads.
+
+#### `handleHttpPost`
+
+```up
+func handleHttpPost(body: str, incomingSessionId: str) -> McpHttpResponse
+```
+
+Handles an MCP Streamable HTTP `POST /mcp` request, managing `Mcp-Session-Id` negotiation.
+
+| Parameter | Description |
+| --- | --- |
+| `body` | Raw HTTP JSON body. |
+| `incomingSessionId` | Optional `Mcp-Session-Id` header supplied by the client. |
+
+**Returns:** McpHttpResponse with HTTP status code, JSON body, and active session ID.
+
+#### `serveStdio`
+
+```up
+func serveStdio()
+```
+
+Runs a newline-delimited JSON-RPC 2.0 MCP server loop over standard input/output (`uplift mcp`).
+
+## Functions
+
+### `mcpCopyId`
+
+```up
+func mcpCopyId(resp: Json, req: Json)
+```
+
+Attaches the JSON-RPC 2.0 `id` field from `req` onto `resp`, preserving integer or string ID types.
+
+| Parameter | Description |
+| --- | --- |
+| `resp` | Outgoing JSON-RPC response object. |
+| `req` | Incoming JSON-RPC request object. |
+
+### `mcpErrorJson`
+
+```up
+func mcpErrorJson(req: Json, code: int, message: str) -> str
+```
+
+Builds a JSON-RPC 2.0 error response string.
+
+| Parameter | Description |
+| --- | --- |
+| `req` | Parsed request object (may be empty for parse errors). |
+| `code` | JSON-RPC error code (for example `-32700`, `-32601`, `-32602`). |
+| `message` | Error description. |
+
+**Returns:** Serialized JSON-RPC error object.
+
+### `mcpResultJson`
+
+```up
+func mcpResultJson(req: Json, resultObj: Json) -> str
+```
+
+Builds a JSON-RPC 2.0 success response string wrapping `resultObj`.
+
+| Parameter | Description |
+| --- | --- |
+| `req` | Parsed request object. |
+| `resultObj` | Result JSON node. |
+
+**Returns:** Serialized JSON-RPC response object.
+
+### `createBuiltInUpliftMcpServer`
+
+```up
+func createBuiltInUpliftMcpServer(openApiJson: str, routesJson: str) -> McpServer
+```
+
+Creates the built-in uplift framework MCP server exposing live health, route introspection, OpenAPI 3.1.0 spec, echo tool, resources, and API review prompt.
+
+| Parameter | Description |
+| --- | --- |
+| `openApiJson` | Serialized OpenAPI 3.1.0 JSON string. |
+| `routesJson` | Serialized route table JSON string. |
+
+**Returns:** Configured McpServer instance ready for HTTP `POST /mcp` or stdio serving.
+
+---
+
 # Module `middleware.middleware`
 
 Source: `src/middleware/middleware.up`
@@ -2133,6 +2530,105 @@ Initializes an ErrorDto instance.
 | `error` | Error reason. |
 | `path` | Request path. |
 
+### `TokenRequestDto`
+
+```up
+class TokenRequestDto
+```
+
+OAuth 2.0 token request payload DTO for `POST /oauth/token`.
+
+#### Fields
+
+| Field | Declaration |
+| --- | --- |
+| `grantType` | `grantType: str` |
+| `clientId` | `clientId: str` |
+| `clientSecret` | `clientSecret: str` |
+| `scope` | `scope: str` |
+
+#### `init`
+
+```up
+func init(grantType: str, clientId: str, clientSecret: str, scope: str)
+```
+
+Initializes a TokenRequestDto.
+
+### `TokenResponseDto`
+
+```up
+class TokenResponseDto
+```
+
+OAuth 2.0 token response DTO returning an HS256 JWT access token.
+
+#### Fields
+
+| Field | Declaration |
+| --- | --- |
+| `accessToken` | `accessToken: str` |
+| `tokenType` | `tokenType: str` |
+| `expiresIn` | `expiresIn: int` |
+| `scope` | `scope: str` |
+
+#### `init`
+
+```up
+func init(accessToken: str, tokenType: str, expiresIn: int, scope: str)
+```
+
+Initializes a TokenResponseDto.
+
+### `AuthPrincipalDto`
+
+```up
+class AuthPrincipalDto
+```
+
+Authenticated caller identity DTO returned by `GET /api/me`.
+
+#### Fields
+
+| Field | Declaration |
+| --- | --- |
+| `sub` | `sub: str` |
+| `iss` | `iss: str` |
+| `scope` | `scope: str` |
+| `authenticated` | `authenticated: bool` |
+
+#### `init`
+
+```up
+func init(sub: str, iss: str, scope: str, authenticated: bool)
+```
+
+Initializes an AuthPrincipalDto.
+
+### `McpRequestDto`
+
+```up
+class McpRequestDto
+```
+
+Model Context Protocol JSON-RPC 2.0 request envelope DTO for `POST /mcp`.
+
+#### Fields
+
+| Field | Declaration |
+| --- | --- |
+| `jsonrpc` | `jsonrpc: str` |
+| `id` | `id: int` |
+| `method` | `method: str` |
+
+#### `init`
+
+```up
+func init(jsonrpc: str, id: int, method: str)
+```
+
+Initializes an McpRequestDto.
+
 ### `BuiltInSystemController`
 
 ```up
@@ -2188,6 +2684,70 @@ func echoBody(body: str) -> str
 ```
 
 Echoes the raw request body back with its byte length.
+
+#### `getMe`
+
+```up
+func getMe() -> str
+```
+
+Returns the verified JWT claims for the current Bearer token caller.
+
+### `BuiltInAuthController`
+
+```up
+class BuiltInAuthController
+```
+
+Built-in OAuth 2.0 and JWT authentication controller.
+
+#### `token`
+
+```up
+func token() -> str
+```
+
+Exchanges OAuth 2.0 client credentials, PKCE authorization codes, or refresh tokens for signed HS256 JWT access tokens.
+
+#### `authorize`
+
+```up
+func authorize() -> str
+```
+
+Issues a single-use OAuth 2.0 authorization code for Authorization Code + PKCE flows.
+
+#### `introspect`
+
+```up
+func introspect() -> str
+```
+
+Introspects an access JWT or refresh token per RFC 7662.
+
+#### `revoke`
+
+```up
+func revoke() -> str
+```
+
+Revokes an active JWT access token or refresh token per RFC 7009.
+
+### `BuiltInMcpController`
+
+```up
+class BuiltInMcpController
+```
+
+Built-in Model Context Protocol (MCP 2025-03-26) HTTP JSON-RPC 2.0 controller.
+
+#### `handleMcp`
+
+```up
+func handleMcp() -> str
+```
+
+Handles MCP JSON-RPC 2.0 requests (initialize, ping, tools/list, tools/call, resources/list, resources/read, prompts/list, prompts/get).
 
 ## Functions
 
@@ -2710,7 +3270,7 @@ Generates an OpenAPI 3.1.0 JSON specification directly from compile-time `reflec
 func renderDocsHtml(specPath: str) -> str
 ```
 
-Renders a zero-dependency monochrome HTML documentation page that fetches and displays the live OpenAPI 3.1.0 spec.
+Renders a full-featured interactive monochrome OpenAPI 3.1.0 API explorer with Try-It-Out live requests, JWT/OAuth2 authorization, cURL generation, and schema inspection.
 
 | Parameter | Description |
 | --- | --- |
@@ -4159,13 +4719,28 @@ Initializes per-connection reactor state.
 
 ## Functions
 
-### `dispatchHttpRequest`
+### `formatRouterTableJson`
 
 ```up
-func dispatchHttpRequest(clientFd: int, req: HttpRequest, router: Router, staticRoot: str, cancelHandle: int, reqCountHandle: int, cancelCountHandle: int) -> bool
+func formatRouterTableJson(router: Router, methodFilter: str) -> str
 ```
 
-Built-in high-performance handler dispatcher supporting REST JSON, path parameters, query parameters, SSE side streams, static zero-copy files, and health checks.
+Formats registered routes from `router` into a compact JSON string (used by `/api/routes` and MCP).
+
+| Parameter | Description |
+| --- | --- |
+| `router` | Configured Router instance. |
+| `methodFilter` | Optional HTTP verb filter (empty for all). |
+
+**Returns:** Serialized JSON routes object.
+
+### `dispatchHttpRequestFull`
+
+```up
+func dispatchHttpRequestFull(clientFd: int, req: HttpRequest, router: Router, staticRoot: str, cancelHandle: int, reqCountHandle: int, cancelCountHandle: int, oauthProv: OAuth2Provider, mcpSrv: McpServer) -> bool
+```
+
+Built-in high-performance handler dispatcher supporting REST JSON, OAuth 2.0 / JWT, MCP, SSE side streams, static zero-copy files, OpenAPI `/docs`, and health checks.
 
 | Parameter | Description |
 | --- | --- |
@@ -4176,8 +4751,18 @@ Built-in high-performance handler dispatcher supporting REST JSON, path paramete
 | `cancelHandle` | Server/request cooperative cancellation token handle. |
 | `reqCountHandle` | Shared atomic request counter handle. |
 | `cancelCountHandle` | Shared atomic cancelled-request counter handle. |
+| `oauthProv` | Worker-local OAuth2Provider handling JWT/OAuth endpoints. |
+| `mcpSrv` | Worker-local McpServer handling Streamable HTTP `POST /mcp`. |
 
 **Returns:** True if the TCP connection should stay open (Keep-Alive), false if it should be closed.
+
+### `dispatchHttpRequest`
+
+```up
+func dispatchHttpRequest(clientFd: int, req: HttpRequest, router: Router, staticRoot: str, cancelHandle: int, reqCountHandle: int, cancelCountHandle: int) -> bool
+```
+
+Convenience wrapper preserving the 7-argument HTTP dispatcher signature with default OAuth 2.0 and MCP services.
 
 ### `fastQueryParam`
 
@@ -4616,6 +5201,770 @@ Serves a static file directly from disk to `clientFd` using coalesced MSG_MORE +
 | `relPath` | Relative path inside `rootDir`. |
 
 **Returns:** StaticServeResult containing status code, payload bytes transmitted, and zero-copy indicator.
+
+---
+
+# Module `security.jwt`
+
+Source: `src/security/jwt.up`
+
+RFC 7519 JSON Web Token (JWT) HS256 signing, constant-time verification, claim validation, and Bearer authentication helpers.
+
+## Classes
+
+### `JwtClaims`
+
+```up
+class JwtClaims
+```
+
+Standard and custom RFC 7519 JWT claim set.
+
+#### Fields
+
+| Field | Declaration |
+| --- | --- |
+| `sub` | `sub: str` |
+| `iss` | `iss: str` |
+| `aud` | `aud: str` |
+| `exp` | `exp: int` |
+| `iat` | `iat: int` |
+| `nbf` | `nbf: int` |
+| `jti` | `jti: str` |
+| `scope` | `scope: str` |
+| `roles` | `roles: list<str>` |
+| `custom` | `custom: Map<str,str>` |
+
+#### `init`
+
+```up
+func init(sub: str)
+```
+
+Initializes a JwtClaims object for subject `sub`.
+
+| Parameter | Description |
+| --- | --- |
+| `sub` | Subject identifier (user or client ID). |
+
+#### `hasScope`
+
+```up
+func hasScope(requiredScope: str) -> bool
+```
+
+Checks whether the space-delimited `scope` claim grants `requiredScope`.
+
+| Parameter | Description |
+| --- | --- |
+| `requiredScope` | Target OAuth scope name. |
+
+**Returns:** True if granted, false otherwise.
+
+#### `hasAllScopes`
+
+```up
+func hasAllScopes(required: list<str>) -> bool
+```
+
+Checks whether all scopes in `required` are granted by this claim set.
+
+| Parameter | Description |
+| --- | --- |
+| `required` | List of required scope names. |
+
+**Returns:** True if every scope is present.
+
+#### `hasRole`
+
+```up
+func hasRole(role: str) -> bool
+```
+
+Checks whether `role` is present in the `roles` claim list.
+
+| Parameter | Description |
+| --- | --- |
+| `role` | Role name (for example `admin`). |
+
+**Returns:** True if the role is assigned.
+
+#### `toJson`
+
+```up
+func toJson() -> str
+```
+
+Serializes this claim set into a compact RFC 7519 JSON payload string.
+
+**Returns:** JSON payload string.
+
+### `JwtVerifyResult`
+
+```up
+class JwtVerifyResult
+```
+
+Result returned by JWT signature and claim verification.
+
+#### Fields
+
+| Field | Declaration |
+| --- | --- |
+| `ok` | `ok: bool` |
+| `error` | `error: str` |
+| `claims` | `claims: JwtClaims` |
+
+#### `init`
+
+```up
+func init(ok: bool, error: str, claims: JwtClaims)
+```
+
+Initializes a JwtVerifyResult.
+
+| Parameter | Description |
+| --- | --- |
+| `ok` | True when token signature and claims are valid. |
+| `error` | Error reason when `ok` is false. |
+| `claims` | Decoded claims when `ok` is true. |
+
+### `JwtConfig`
+
+```up
+class JwtConfig
+```
+
+Configuration for HS256 JWT signing and strict verification.
+
+#### Fields
+
+| Field | Declaration |
+| --- | --- |
+| `secret` | `secret: str` |
+| `issuer` | `issuer: str` |
+| `audience` | `audience: str` |
+| `clockSkewSec` | `clockSkewSec: int` |
+| `defaultTtlSec` | `defaultTtlSec: int` |
+
+#### `init`
+
+```up
+func init(secret: str, issuer: str, audience: str)
+```
+
+Initializes JWT configuration.
+
+| Parameter | Description |
+| --- | --- |
+| `secret` | HMAC-SHA256 signing secret key. |
+| `issuer` | Expected and emitted `iss` claim (empty to skip issuer check). |
+| `audience` | Expected and emitted `aud` claim (empty to skip audience check). |
+
+### `JwtService`
+
+```up
+class JwtService
+```
+
+HS256 JWT issuer and constant-time verifier.
+
+#### Fields
+
+| Field | Declaration |
+| --- | --- |
+| `config` | `config: JwtConfig` |
+
+#### `init`
+
+```up
+func init(config: JwtConfig)
+```
+
+Creates a JwtService bound to `config`.
+
+| Parameter | Description |
+| --- | --- |
+| `config` | Signing secret, issuer, audience, and TTL settings. |
+
+#### `sign`
+
+```up
+func sign(claims: JwtClaims) -> str
+```
+
+Signs `claims` into an RFC 7519 HS256 compact JWT string (`header.payload.signature`).
+
+| Parameter | Description |
+| --- | --- |
+| `claims` | Claim set to encode and sign. |
+
+**Returns:** Compact JWT string.
+
+#### `signAt`
+
+```up
+func signAt(claims: JwtClaims, nowSec: int) -> str
+```
+
+Signs `claims` using explicit epoch timestamp `nowSec` for deterministic tests.
+
+| Parameter | Description |
+| --- | --- |
+| `claims` | Claim set to encode and sign. |
+| `nowSec` | Current Unix epoch timestamp in seconds. |
+
+**Returns:** Compact JWT string.
+
+#### `verify`
+
+```up
+func verify(token: str) -> JwtVerifyResult
+```
+
+Verifies compact JWT signature, algorithm header, expiry, not-before, issuer, and audience.
+
+| Parameter | Description |
+| --- | --- |
+| `token` | Compact JWT string. |
+
+**Returns:** JwtVerifyResult containing parsed claims or failure reason.
+
+#### `verifyAt`
+
+```up
+func verifyAt(token: str, nowSec: int) -> JwtVerifyResult
+```
+
+Verifies a compact JWT at explicit Unix epoch timestamp `nowSec`.
+
+| Parameter | Description |
+| --- | --- |
+| `token` | Compact JWT string. |
+| `nowSec` | Evaluation timestamp in seconds. |
+
+**Returns:** JwtVerifyResult containing parsed claims or failure reason.
+
+## Functions
+
+### `base64UrlEncode`
+
+```up
+func base64UrlEncode(raw: str) -> str
+```
+
+Encodes a raw string into unpadded URL-safe Base64 (RFC 4648 Section 5).
+
+| Parameter | Description |
+| --- | --- |
+| `raw` | Input bytes as string. |
+
+**Returns:** Base64url string without trailing `=` padding.
+
+### `base64UrlDecode`
+
+```up
+func base64UrlDecode(b64u: str) -> str
+```
+
+Decodes an unpadded or padded URL-safe Base64 string back to raw bytes.
+
+| Parameter | Description |
+| --- | --- |
+| `b64u` | Base64url encoded string. |
+
+**Returns:** Decoded byte string.
+
+### `jwtClaimsFromJson`
+
+```up
+func jwtClaimsFromJson(rawJson: str) -> JwtClaims?
+```
+
+Parses a JSON payload string into a `JwtClaims` object.
+
+| Parameter | Description |
+| --- | --- |
+| `rawJson` | Decoded JWT payload JSON string. |
+
+**Returns:** Populated `JwtClaims`, or `nil` if the JSON is invalid.
+
+### `extractBearerToken`
+
+```up
+func extractBearerToken(authHeader: str) -> str
+```
+
+Extracts the raw token from an HTTP `Authorization: Bearer <token>` header.
+
+| Parameter | Description |
+| --- | --- |
+| `authHeader` | Raw HTTP Authorization header value. |
+
+**Returns:** Extracted token string, or empty string if absent or not a Bearer scheme.
+
+### `authenticateBearer`
+
+```up
+func authenticateBearer(jwt: JwtService, authHeader: str, requiredScopes: list<str>) -> JwtVerifyResult
+```
+
+Validates an HTTP `Authorization: Bearer <jwt>` header and enforces optional required scopes.
+
+| Parameter | Description |
+| --- | --- |
+| `jwt` | Configured JwtService instance. |
+| `authHeader` | Raw HTTP Authorization header value. |
+| `requiredScopes` | List of scopes required for the endpoint (empty for any valid token). |
+
+**Returns:** JwtVerifyResult indicating authorization outcome.
+
+---
+
+# Module `security.oauth2`
+
+Source: `src/security/oauth2.up`
+
+RFC 6749 OAuth 2.0 authorization server with PKCE (RFC 7636), Refresh Token rotation, Introspection (RFC 7662), Revocation (RFC 7009), and Discovery Metadata (RFC 8414).
+
+## Classes
+
+### `OAuthClient`
+
+```up
+class OAuthClient
+```
+
+Registered OAuth 2.0 client application definition.
+
+#### Fields
+
+| Field | Declaration |
+| --- | --- |
+| `clientId` | `clientId: str` |
+| `clientSecret` | `clientSecret: str` |
+| `redirectUris` | `redirectUris: list<str>` |
+| `allowedScopes` | `allowedScopes: list<str>` |
+| `grantTypes` | `grantTypes: list<str>` |
+| `confidential` | `confidential: bool` |
+
+#### `init`
+
+```up
+func init(clientId: str, clientSecret: str, confidential: bool)
+```
+
+Initializes a registered OAuth 2.0 client.
+
+| Parameter | Description |
+| --- | --- |
+| `clientId` | Public client identifier. |
+| `clientSecret` | Client secret (empty for public PKCE clients). |
+| `confidential` | True for confidential backend clients, false for public clients. |
+
+#### `allowsGrant`
+
+```up
+func allowsGrant(grantType: str) -> bool
+```
+
+Checks if `grantType` is permitted for this client.
+
+| Parameter | Description |
+| --- | --- |
+| `grantType` | OAuth grant type string. |
+
+**Returns:** True if allowed.
+
+#### `allowsRedirect`
+
+```up
+func allowsRedirect(uri: str) -> bool
+```
+
+Checks if `uri` is in this client's registered `redirectUris`.
+
+| Parameter | Description |
+| --- | --- |
+| `uri` | Candidate redirect URI. |
+
+**Returns:** True if registered.
+
+#### `resolveScopes`
+
+```up
+func resolveScopes(requested: str) -> str
+```
+
+Filters and validates requested space-separated scopes against `allowedScopes`.
+
+| Parameter | Description |
+| --- | --- |
+| `requested` | Requested scope string (defaults to all allowed scopes when empty). |
+
+**Returns:** Validated space-separated scope string, or `""` if an unauthorized scope was requested.
+
+### `OAuthAuthCode`
+
+```up
+class OAuthAuthCode
+```
+
+Short-lived single-use OAuth 2.0 authorization code record.
+
+#### Fields
+
+| Field | Declaration |
+| --- | --- |
+| `code` | `code: str` |
+| `clientId` | `clientId: str` |
+| `subject` | `subject: str` |
+| `redirectUri` | `redirectUri: str` |
+| `scope` | `scope: str` |
+| `codeChallenge` | `codeChallenge: str` |
+| `codeChallengeMethod` | `codeChallengeMethod: str` |
+| `expiresAt` | `expiresAt: int` |
+| `used` | `used: bool` |
+
+#### `init`
+
+```up
+func init(code: str, clientId: str, subject: str, redirectUri: str, scope: str, codeChallenge: str, codeChallengeMethod: str, expiresAt: int)
+```
+
+Initializes an authorization code record.
+
+### `OAuthRefreshRecord`
+
+```up
+class OAuthRefreshRecord
+```
+
+Stored OAuth 2.0 refresh token state supporting rotation and revocation.
+
+#### Fields
+
+| Field | Declaration |
+| --- | --- |
+| `token` | `token: str` |
+| `clientId` | `clientId: str` |
+| `subject` | `subject: str` |
+| `scope` | `scope: str` |
+| `expiresAt` | `expiresAt: int` |
+| `revoked` | `revoked: bool` |
+
+#### `init`
+
+```up
+func init(token: str, clientId: str, subject: str, scope: str, expiresAt: int)
+```
+
+Initializes a refresh token record.
+
+### `OAuthAuthorizeResult`
+
+```up
+class OAuthAuthorizeResult
+```
+
+Result returned by `/oauth/authorize`.
+
+#### Fields
+
+| Field | Declaration |
+| --- | --- |
+| `ok` | `ok: bool` |
+| `error` | `error: str` |
+| `errorDescription` | `errorDescription: str` |
+| `code` | `code: str` |
+| `state` | `state: str` |
+| `redirectLocation` | `redirectLocation: str` |
+
+#### `init`
+
+```up
+func init(ok: bool, error: str, errorDescription: str)
+```
+
+Initializes an authorization endpoint result.
+
+### `OAuthTokenResponse`
+
+```up
+class OAuthTokenResponse
+```
+
+Structured RFC 6749 `/oauth/token` response payload.
+
+#### Fields
+
+| Field | Declaration |
+| --- | --- |
+| `ok` | `ok: bool` |
+| `statusCode` | `statusCode: int` |
+| `error` | `error: str` |
+| `errorDescription` | `errorDescription: str` |
+| `accessToken` | `accessToken: str` |
+| `tokenType` | `tokenType: str` |
+| `expiresIn` | `expiresIn: int` |
+| `refreshToken` | `refreshToken: str` |
+| `scope` | `scope: str` |
+
+#### `init`
+
+```up
+func init(ok: bool, statusCode: int, error: str, errorDescription: str)
+```
+
+Initializes an OAuth token response.
+
+#### `toJson`
+
+```up
+func toJson() -> str
+```
+
+Serializes this token or error response as RFC 6749 JSON.
+
+**Returns:** JSON response string.
+
+### `OAuth2Provider`
+
+```up
+class OAuth2Provider
+```
+
+In-process OAuth 2.0 authorization server issuing HS256 JWT access tokens.
+
+#### Fields
+
+| Field | Declaration |
+| --- | --- |
+| `issuer` | `issuer: str` |
+| `jwt` | `jwt: JwtService` |
+| `clients` | `clients: Map<str,OAuthClient>` |
+| `codes` | `codes: Map<str,OAuthAuthCode>` |
+| `refreshTokens` | `refreshTokens: Map<str,OAuthRefreshRecord>` |
+| `revokedJtis` | `revokedJtis: Map<str,int>` |
+| `accessTtlSec` | `accessTtlSec: int` |
+| `refreshTtlSec` | `refreshTtlSec: int` |
+| `codeTtlSec` | `codeTtlSec: int` |
+
+#### `init`
+
+```up
+func init(issuer: str, jwt: JwtService)
+```
+
+Initializes an OAuth2Provider backed by `jwt`.
+
+| Parameter | Description |
+| --- | --- |
+| `issuer` | Authorization server base URL (for example `http://127.0.0.1:8080`). |
+| `jwt` | Configured JwtService used to sign and verify Bearer JWT access tokens. |
+
+#### `registerClient`
+
+```up
+func registerClient(client: OAuthClient)
+```
+
+Registers an OAuth 2.0 client application.
+
+| Parameter | Description |
+| --- | --- |
+| `client` | Configured OAuthClient instance. |
+
+#### `authorize`
+
+```up
+func authorize(clientId: str, redirectUri: str, scope: str, state: str, subject: str, codeChallenge: str, codeChallengeMethod: str) -> OAuthAuthorizeResult
+```
+
+Issues a single-use authorization code for Authorization Code + PKCE flows.
+
+| Parameter | Description |
+| --- | --- |
+| `clientId` | Registered client ID. |
+| `redirectUri` | Callback URI matching client registration. |
+| `scope` | Requested space-separated scopes. |
+| `state` | Opaque client CSRF state echoed back in redirect URL. |
+| `subject` | Authenticated user subject identifier. |
+| `codeChallenge` | Optional PKCE code challenge (required for public clients). |
+| `codeChallengeMethod` | PKCE method (`S256` or `plain`). |
+
+**Returns:** OAuthAuthorizeResult containing the issued code and redirect URL.
+
+#### `exchangeToken`
+
+```up
+func exchangeToken(params: Map<str,str>, authHeader: str) -> OAuthTokenResponse
+```
+
+Handles RFC 6749 `/oauth/token` exchanges for `client_credentials`, `authorization_code`, and `refresh_token`.
+
+| Parameter | Description |
+| --- | --- |
+| `params` | Parsed form or JSON token request parameters. |
+| `authHeader` | Optional HTTP Basic Authorization header. |
+
+**Returns:** OAuthTokenResponse with issued JWT access token or structured RFC 6749 error.
+
+#### `verifyAccessToken`
+
+```up
+func verifyAccessToken(token: str, requiredScopes: list<str>) -> JwtVerifyResult
+```
+
+Verifies a Bearer JWT access token, enforcing signature, claims, revocation list, and scopes.
+
+| Parameter | Description |
+| --- | --- |
+| `token` | Raw JWT string (or full `Bearer <token>` header). |
+| `requiredScopes` | Required scope names. |
+
+**Returns:** JwtVerifyResult indicating whether access is permitted.
+
+#### `introspect`
+
+```up
+func introspect(token: str) -> str
+```
+
+Implements RFC 7662 token introspection (`POST /oauth/introspect`).
+
+| Parameter | Description |
+| --- | --- |
+| `token` | Access JWT or refresh token to inspect. |
+
+**Returns:** JSON introspection object (`{"active": true|false, ...}`).
+
+#### `revoke`
+
+```up
+func revoke(token: str) -> bool
+```
+
+Implements RFC 7009 token revocation (`POST /oauth/revoke`) for both refresh tokens and JWT access tokens.
+
+| Parameter | Description |
+| --- | --- |
+| `token` | Refresh token or JWT access token to revoke. |
+
+**Returns:** True if a valid token was revoked, false otherwise.
+
+#### `discoveryMetadataJson`
+
+```up
+func discoveryMetadataJson() -> str
+```
+
+Returns RFC 8414 OAuth 2.0 Authorization Server Metadata JSON (`/.well-known/oauth-authorization-server`).
+
+**Returns:** Discovery metadata JSON string.
+
+## Functions
+
+### `oauthHexVal`
+
+```up
+func oauthHexVal(b: int) -> int
+```
+
+Converts an ASCII hex digit byte into its integer value (0..15), or `-1` if invalid.
+
+| Parameter | Description |
+| --- | --- |
+| `b` | ASCII byte code. |
+
+**Returns:** Integer 0..15 or `-1`.
+
+### `urlDecodeForm`
+
+```up
+func urlDecodeForm(s: str) -> str
+```
+
+Percent-decodes an `application/x-www-form-urlencoded` component (`+` -> space, `%XX` -> byte).
+
+| Parameter | Description |
+| --- | --- |
+| `s` | Raw URL-encoded component string. |
+
+**Returns:** Decoded UTF-8 string.
+
+### `parseOAuthBody`
+
+```up
+func parseOAuthBody(body: str) -> Map<str,str>
+```
+
+Parses an OAuth 2.0 request body supporting both `application/x-www-form-urlencoded` and `application/json`.
+
+| Parameter | Description |
+| --- | --- |
+| `body` | Raw HTTP request body string. |
+
+**Returns:** Key-value parameter map.
+
+### `parseBasicAuth`
+
+```up
+func parseBasicAuth(authHeader: str) -> list<str>
+```
+
+Decodes HTTP Basic Authentication header (`Authorization: Basic base64(id:secret)`) into `[clientId, clientSecret]`.
+
+| Parameter | Description |
+| --- | --- |
+| `authHeader` | Raw Authorization header value. |
+
+**Returns:** Two-element list `[id, secret]`, or empty list when not Basic auth.
+
+### `pkceComputeS256`
+
+```up
+func pkceComputeS256(codeVerifier: str) -> str
+```
+
+Computes an RFC 7636 PKCE `S256` code challenge (`BASE64URL(SHA256(codeVerifier))`).
+
+| Parameter | Description |
+| --- | --- |
+| `codeVerifier` | Plaintext PKCE code verifier string. |
+
+**Returns:** Base64url-encoded SHA-256 code challenge.
+
+### `pkceVerify`
+
+```up
+func pkceVerify(codeVerifier: str, codeChallenge: str, method: str) -> bool
+```
+
+Verifies a PKCE `code_verifier` against stored `code_challenge` and `method` (`S256` or `plain`).
+
+| Parameter | Description |
+| --- | --- |
+| `codeVerifier` | Client-supplied code verifier. |
+| `codeChallenge` | Stored challenge from `/oauth/authorize`. |
+| `method` | Challenge method (`S256` or `plain`). |
+
+**Returns:** True if the verifier matches in constant time.
+
+### `createDefaultOAuth2Provider`
+
+```up
+func createDefaultOAuth2Provider(issuer: str, secret: str) -> OAuth2Provider
+```
+
+Creates a pre-configured development OAuth2Provider with a demo confidential client (`uplift-demo` / `uplift-secret`) and public PKCE client (`uplift-spa`).
+
+| Parameter | Description |
+| --- | --- |
+| `issuer` | Server base URL (for example `http://127.0.0.1:8080`). |
+| `secret` | Signing secret for HS256 JWT tokens. |
+
+**Returns:** Configured OAuth2Provider instance.
 
 ---
 

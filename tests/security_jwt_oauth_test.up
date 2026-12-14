@@ -1,0 +1,179 @@
+# Comprehensive tests for RFC 7519 HS256 JWT and RFC 6749/7636/7662/7009/8414 OAuth 2.0
+
+import crypto
+import json
+import process
+import base64UrlEncode, base64UrlDecode, JwtClaims, jwtClaimsFromJson, JwtConfig, JwtService, extractBearerToken, authenticateBearer from security.jwt
+import urlDecodeForm, parseOAuthBody, parseBasicAuth, pkceComputeS256, pkceVerify, OAuthClient, OAuth2Provider, createDefaultOAuth2Provider from security.oauth2
+
+test "JWT HS256 signing, constant-time verification, RFC 7519 interop, claims, and failure cases" {
+    assertEq(base64UrlDecode(base64UrlEncode("uplift+jwt/test=")), "uplift+jwt/test=")
+
+    cfg = JwtConfig("super-secret-hs256-key", "https://auth.uplift.local", "uplift-api")
+    cfg.clockSkewSec = 5
+    cfg.defaultTtlSec = 600
+    svc = JwtService(cfg)
+
+    cl = JwtClaims("user-42")
+    cl.scope = "read write mcp"
+    cl.roles.push("admin")
+    cl.custom["tenant"] = "acme"
+
+    tok = svc.signAt(cl, 1700000000)
+    parts = tok.split(".")
+    assertEq(len(parts), 3)
+
+    # Verify independent standard HMAC-SHA256 signature interop with Python hashlib/hmac
+    pyCheck = "python3 -c \"import hmac,hashlib,base64; s='" + parts[0] + "." + parts[1] + "'; sig=base64.urlsafe_b64encode(hmac.new(b'super-secret-hs256-key', s.encode(), hashlib.sha256).digest()).rstrip(b'=').decode(); print('MATCH' if sig=='" + parts[2] + "' else 'DIFF')\""
+    assertEq(process.capture(pyCheck).trim(), "MATCH")
+
+    vr = svc.verifyAt(tok, 1700000100)
+    assertTrue(vr.ok)
+    assertEq(vr.claims.sub, "user-42")
+    assertEq(vr.claims.iss, "https://auth.uplift.local")
+    assertEq(vr.claims.aud, "uplift-api")
+    assertTrue(vr.claims.hasScope("read"))
+    assertTrue(vr.claims.hasScope("mcp"))
+    assertFalse(vr.claims.hasScope("delete"))
+    assertTrue(vr.claims.hasAllScopes(["read", "write"]))
+    assertFalse(vr.claims.hasAllScopes(["read", "delete"]))
+    assertTrue(vr.claims.hasRole("admin"))
+    assertFalse(vr.claims.hasRole("guest"))
+    assertEq(vr.claims.custom["tenant"], "acme")
+
+    # Reject expired, nbf future, tampered signature, alg=none downgrade, wrong issuer/audience, malformed
+    assertFalse(svc.verifyAt(tok, 1700000700).ok)
+    assertEq(svc.verifyAt(tok, 1700000700).error, "token expired")
+
+    clNbf = JwtClaims("u1")
+    clNbf.nbf = 1700000500
+    tokNbf = svc.signAt(clNbf, 1700000000)
+    assertEq(svc.verifyAt(tokNbf, 1700000100).error, "token not yet valid")
+
+    tampered = parts[0] + "." + parts[1] + ".AAAAAAAAAAAAAAAAAAAAAA"
+    assertEq(svc.verifyAt(tampered, 1700000100).error, "invalid jwt signature")
+
+    algNone = base64UrlEncode("{\"alg\":\"none\",\"typ\":\"JWT\"}") + "." + parts[1] + "."
+    assertEq(svc.verifyAt(algNone, 1700000100).error, "unsupported jwt algorithm")
+
+    assertEq(svc.verifyAt("", 1700000100).error, "missing token")
+    assertEq(svc.verifyAt("only.two", 1700000100).error, "malformed jwt format")
+    assertEq(svc.verifyAt(base64UrlEncode("{bad") + "." + parts[1] + ".sig", 1700000100).error, "invalid jwt header")
+
+    wrongIss = JwtService(JwtConfig("super-secret-hs256-key", "other-issuer", "uplift-api"))
+    assertEq(wrongIss.verifyAt(tok, 1700000100).error, "invalid issuer")
+
+    wrongAud = JwtService(JwtConfig("super-secret-hs256-key", "https://auth.uplift.local", "other-aud"))
+    assertEq(wrongAud.verifyAt(tok, 1700000100).error, "invalid audience")
+
+    # Bearer extraction and scope middleware helper
+    assertEq(extractBearerToken("Bearer " + tok), tok)
+    assertEq(extractBearerToken("bearer " + tok), tok)
+    assertEq(extractBearerToken("Basic abc"), "")
+    assertEq(extractBearerToken(""), "")
+
+    liveTok = svc.sign(JwtClaims("live-user"))
+    assertTrue(authenticateBearer(svc, "Bearer " + liveTok, list<str>()).ok)
+    assertFalse(authenticateBearer(svc, "Bearer " + liveTok, ["admin"]).ok)
+    assertFalse(authenticateBearer(svc, "", list<str>()).ok)
+    assertTrue(jwtClaimsFromJson("{invalid").isNil())
+}
+
+test "OAuth 2.0 client_credentials, authorization_code + PKCE S256, refresh rotation, introspection, revocation, and discovery" {
+    assertEq(urlDecodeForm("hello+world%20%2F%3A"), "hello world /:")
+    fMap = parseOAuthBody("grant_type=client_credentials&scope=read+mcp")
+    assertEq(fMap["grant_type"], "client_credentials")
+    assertEq(fMap["scope"], "read mcp")
+
+    jMap = parseOAuthBody("{\"grant_type\":\"client_credentials\",\"client_id\":\"uplift-demo\"}")
+    assertEq(jMap["client_id"], "uplift-demo")
+
+    bAuth = "Basic " + crypto.base64Encode("uplift-demo:uplift-secret")
+    parsedBasic = parseBasicAuth(bAuth)
+    assertEq(len(parsedBasic), 2)
+    assertEq(parsedBasic[0], "uplift-demo")
+    assertEq(parsedBasic[1], "uplift-secret")
+    assertEq(len(parseBasicAuth("Bearer xyz")), 0)
+
+    prov = createDefaultOAuth2Provider("http://127.0.0.1:8080", "oauth-dev-secret-key")
+
+    # 1. Discovery metadata (RFC 8414)
+    meta = json.parse(prov.discoveryMetadataJson())
+    assertEq(meta.get("issuer").asStr(), "http://127.0.0.1:8080")
+    assertEq(meta.get("token_endpoint").asStr(), "http://127.0.0.1:8080/oauth/token")
+
+    # 2. Client Credentials grant via Basic Auth
+    ccRes = prov.exchangeToken(parseOAuthBody("grant_type=client_credentials&scope=read+mcp"), bAuth)
+    assertTrue(ccRes.ok)
+    assertEq(ccRes.statusCode, 200)
+    assertEq(ccRes.scope, "read mcp")
+    assertTrue(prov.verifyAccessToken("Bearer " + ccRes.accessToken, ["read", "mcp"]).ok)
+    assertFalse(prov.verifyAccessToken(ccRes.accessToken, ["write"]).ok)
+
+    # Wrong client secret rejected with 401
+    badSecret = prov.exchangeToken(parseOAuthBody("grant_type=client_credentials&client_id=uplift-demo&client_secret=wrong"), "")
+    assertFalse(badSecret.ok)
+    assertEq(badSecret.statusCode, 401)
+    assertEq(badSecret.error, "invalid_client")
+
+    # Unauthorized scope rejected
+    badScope = prov.exchangeToken(parseOAuthBody("grant_type=client_credentials&scope=superadmin"), bAuth)
+    assertFalse(badScope.ok)
+    assertEq(badScope.error, "invalid_scope")
+
+    # 3. Authorization Code + PKCE S256 (public SPA client without client_secret)
+    verifier = "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk"
+    challenge = pkceComputeS256(verifier)
+    assertTrue(pkceVerify(verifier, challenge, "S256"))
+    assertFalse(pkceVerify("wrong-verifier", challenge, "S256"))
+    assertTrue(pkceVerify("abc", "abc", "plain"))
+
+    # Public client missing PKCE must fail
+    noPkce = prov.authorize("uplift-spa", "http://127.0.0.1:8080/docs", "read", "st1", "alice", "", "")
+    assertFalse(noPkce.ok)
+
+    authRes = prov.authorize("uplift-spa", "http://127.0.0.1:8080/docs", "read mcp", "csrf-123", "alice", challenge, "S256")
+    assertTrue(authRes.ok)
+    assertTrue(authRes.redirectLocation.contains("code=" + authRes.code))
+    assertTrue(authRes.redirectLocation.contains("state=csrf-123"))
+
+    # Bad verifier rejected
+    badPkceEx = prov.exchangeToken(parseOAuthBody("grant_type=authorization_code&client_id=uplift-spa&code=" + authRes.code + "&redirect_uri=http://127.0.0.1:8080/docs&code_verifier=wrong"), "")
+    assertFalse(badPkceEx.ok)
+    assertEq(badPkceEx.error, "invalid_grant")
+
+    # Valid PKCE exchange returns access JWT + refresh token
+    tokEx = prov.exchangeToken(parseOAuthBody("grant_type=authorization_code&client_id=uplift-spa&code=" + authRes.code + "&redirect_uri=http://127.0.0.1:8080/docs&code_verifier=" + verifier), "")
+    assertTrue(tokEx.ok)
+    assertTrue(tokEx.refreshToken != "")
+    vrAlice = prov.verifyAccessToken(tokEx.accessToken, ["read"])
+    assertTrue(vrAlice.ok)
+    assertEq(vrAlice.claims.sub, "alice")
+
+    # Replaying single-use authorization code must fail
+    replay = prov.exchangeToken(parseOAuthBody("grant_type=authorization_code&client_id=uplift-spa&code=" + authRes.code + "&redirect_uri=http://127.0.0.1:8080/docs&code_verifier=" + verifier), "")
+    assertFalse(replay.ok)
+
+    # 4. Refresh token rotation
+    rt1 = tokEx.refreshToken
+    refRes = prov.exchangeToken(parseOAuthBody("grant_type=refresh_token&client_id=uplift-spa&refresh_token=" + rt1), "")
+    assertTrue(refRes.ok)
+    assertTrue(refRes.refreshToken != rt1)
+    # Old rotated refresh token must now be rejected
+    oldRt = prov.exchangeToken(parseOAuthBody("grant_type=refresh_token&client_id=uplift-spa&refresh_token=" + rt1), "")
+    assertFalse(oldRt.ok)
+
+    # 5. Introspection (RFC 7662) and Revocation (RFC 7009)
+    introActive = json.parse(prov.introspect(refRes.accessToken))
+    assertTrue(introActive.get("active").asBool())
+    assertEq(introActive.get("sub").asStr(), "alice")
+
+    assertTrue(prov.revoke(refRes.accessToken))
+    assertFalse(prov.verifyAccessToken(refRes.accessToken, list<str>()).ok)
+    introRevoked = json.parse(prov.introspect(refRes.accessToken))
+    assertFalse(introRevoked.get("active").asBool())
+
+    assertTrue(prov.revoke(refRes.refreshToken))
+    assertFalse(json.parse(prov.introspect(refRes.refreshToken)).get("active").asBool())
+    assertFalse(prov.revoke(""))
+}
