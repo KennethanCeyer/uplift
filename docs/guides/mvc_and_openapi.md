@@ -90,4 +90,26 @@ Every `uplift` HTTP server built with the default router automatically serves:
 - `GET /openapi.json`: Live OpenAPI 3.1.0 JSON generated from compiled `@` annotations.
 - `GET /docs`: Zero-dependency monochrome HTML documentation viewer loading `/openapi.json`.
 
+Start the server locally and open `http://127.0.0.1:8080/docs` in a browser to browse the live specification:
+
+```bash
+./uplift serve --host 127.0.0.1 --port 8080 --workers 1
+```
+
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="../assets/openapi_docs_dark.png">
+    <source media="(prefers-color-scheme: light)" srcset="../assets/openapi_docs_light.png">
+    <img src="../assets/openapi_docs_light.png" alt="uplift live OpenAPI 3.1.0 documentation explorer" width="820">
+  </picture>
+</p>
+
+The browser view above reflects three pieces produced directly from compiled annotations:
+
+- **API header**: Populated from `@ApiInfo` (`title`, `version`, and `description`).
+- **Endpoint list**: Each route card displays the HTTP method badge (`GET`, `POST`, etc.), the converted OpenAPI path template (`/api/users/{id}`), and the `@ApiSummary` text.
+- **Schemas block**: Pretty-printed JSON Schema 2020-12 definitions from `components.schemas`, including property types, descriptions, examples, and `required` arrays derived from `@ApiSchema` and `@SchemaField`.
+
+The viewer uses `@media (prefers-color-scheme: dark)` with zero external JavaScript or CSS dependencies, so it works offline and matches the reader's system theme automatically.
+
 See [docs/guides/routing_and_middleware.md](routing_and_middleware.md) for dynamic routing details and [docs/ARCHITECTURE.md](../ARCHITECTURE.md) for module boundaries.

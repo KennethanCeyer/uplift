@@ -91,6 +91,18 @@ class TasksController {
 
 See [examples/07_mvc_rest_openapi.up](./examples/07_mvc_rest_openapi.up) and [docs/guides/mvc_and_openapi.md](./docs/guides/mvc_and_openapi.md) for the complete runnable CRUD API and OpenAPI walkthrough.
 
+Once the server is running, open `http://127.0.0.1:8080/docs` in a browser to inspect the rendered monochrome API explorer powered by live `/openapi.json` output:
+
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="./docs/assets/openapi_docs_dark.png">
+    <source media="(prefers-color-scheme: light)" srcset="./docs/assets/openapi_docs_light.png">
+    <img src="./docs/assets/openapi_docs_light.png" alt="uplift live OpenAPI 3.1.0 documentation explorer" width="820">
+  </picture>
+</p>
+
+The `/docs` page adapts automatically to browser light and dark mode, listing every compiled controller route with its HTTP method badge, normalized OpenAPI path template (such as `/api/users/{id}`), summary text, and the complete JSON Schema definitions under `Schemas` generated directly from `@SchemaField` and `@ApiSchema` annotations.
+
 ## Benchmarks
 
 Measured against [`nginx`](https://github.com/nginx/nginx), [`actix-web`](https://github.com/actix/actix-web), [`fiber`](https://github.com/gofiber/fiber), [`.NET Minimal API`](https://github.com/dotnet/aspnetcore), [`express`](https://github.com/expressjs/express), [`FastAPI`](https://github.com/fastapi/fastapi), and [`Rails`](https://github.com/rails/rails) (4 workers each, 0 errors across all scenarios) using a 100% pure-`up` toolchain ([bench_driver.up](./benchmarks/bench_driver.up), [run_benchmarks.up](./benchmarks/run_benchmarks.up), [generate_charts.up](./benchmarks/generate_charts.up)). All eight server source implementations are published in [benchmarks/README.md](./benchmarks/README.md).
