@@ -1,0 +1,394 @@
+import { useState } from 'react'
+import { AsciiHeroCanvas } from '../components/AsciiHeroCanvas.upx'
+import { CodeBlock } from '../components/CodeBlock.upx'
+import { BenchmarkChart } from '../components/BenchmarkChart.upx'
+
+const HERO_SNIPPET = `import UpliftApp from uplift.app.app
+import Context from uplift.app.context
+
+@middleware("auth")
+func requireToken(c: Context) -> nil {
+    if c.header("x-api-token") == "" {
+        c.abort(401, "{\\"error\\":\\"unauthorized\\"}")
+        return
+    }
+    c.setLocal("caller", c.header("x-api-token"))
+}
+
+@route.group("/api/v1", tag = "tasks")
+@middleware("auth")
+@intercept("envelope")
+class TasksRoutes {
+    @get("/tasks/:id")
+    @apiSummary("Get task by ID")
+    func getOne(c: Context) -> nil {
+        c.json("{\\"id\\":\\"" + c.param("id") + "\\",\\"caller\\":\\"" + c.local("caller", "") + "\\"}")
+    }
+}
+
+func main() {
+    UpliftApp()
+        .workers(4)
+        .useOpenApi("/openapi.json", "/docs")
+        .listen("127.0.0.1", 8080)
+}`
+
+const SHOWCASE_TABS = [
+    {
+        id: "routing",
+        title: "Route Groups & Interceptors",
+        desc: "Declarative @route.group, unified @middleware guards, and reverse-onion @interceptor error recovery.",
+        file: "api.up",
+        simPreset: "pay_error",
+        code: `@interceptor("envelope")
+class ResponseEnvelope {
+    func after(c: Context) -> nil {
+        if !c.written && !c.aborted && c.statusCode() >= 200 && c.statusCode() < 300 {
+            c.json("{\\"ok\\":true,\\"data\\":" + c.responseBody() + "}")
+        }
+    }
+    func onError(c: Context) -> nil {
+        c.clearError().status(502).json("{\\"ok\\":false,\\"error\\":\\"" + c.error() + "\\"}")
+    }
+}
+
+@route.group("/api/v1", tag = "api")
+@middleware("auth")
+@intercept("envelope")
+class ApiV1Group {}
+
+@route.group("/tasks", parent = ApiV1Group, tag = "tasks")
+class TasksRoutes {
+    @get("/:id")
+    func getOne(c: Context) -> nil {
+        c.json("{\\"id\\":\\"" + c.param("id") + "\\"}")
+    }
+}`
+    },
+    {
+        id: "websocket",
+        title: "WebSockets (WsHub + with)",
+        desc: "Room management, targeted casts, and deterministic with / out {} cleanup so sockets never leak.",
+        file: "chat_ws.up",
+        simPreset: "",
+        code: `import WsHub, wsAccept from uplift.protocol.socket
+
+func handleChat(hub: WsHub, clientFd: int, wsKey: str, userId: str) -> nil {
+    wsOpt = wsAccept(userId, clientFd, wsKey)
+    if wsOpt == nil { return }
+
+    with hub.openSession(wsOpt.expect("ws"), "lobby") as sess {
+        sess.roomcastOthers("lobby", "{\\"event\\":\\"join\\",\\"user\\":\\"" + userId + "\\"}")
+        out {
+            hub.roomcastExceptEvent("lobby", userId, "leave", "{\\"user\\":\\"" + userId + "\\"}")
+        }
+
+        while sess.isOpen() {
+            msg = sess.recv()
+            if msg == nil { break }
+            m = msg.expect("message")
+            sess.roomcastOthers("lobby", m.data)
+        }
+    }
+}`
+    },
+    {
+        id: "sse",
+        title: "SSE Streams (SseBroker)",
+        desc: "Topic pub/sub, structured JSON/Map events, keep-alive heartbeats, and Last-Event-ID replay.",
+        file: "orders_sse.up",
+        simPreset: "",
+        code: `import SseBroker, parseLastEventId from uplift.protocol.sse
+
+with SseBroker(128) as broker {
+    lastId = parseLastEventId(req.header("last-event-id"))
+    broker.joinTopic("orders", clientFd, lastId)
+    out { broker.unsubscribe(clientFd) }
+
+    ev = Map<str, str>()
+    ev["orderId"] = "ord_42"
+    ev["status"] = "shipped"
+    broker.publishTopicMap("orders", "order.updated", ev)
+    broker.broadcastHeartbeat()
+}`
+    },
+    {
+        id: "testing",
+        title: "Zero-Socket TestApp",
+        desc: "Test routes, HS256 JWT guards, and nested JSON paths in memory without binding a TCP port.",
+        file: "app_test.up",
+        simPreset: "",
+        code: `import mock
+import UpliftApp from uplift.app.app
+import JwtConfig, JwtService from uplift.security.jwt
+import TestApp from uplift.testing.testing
+
+test "in-process routes and JWT authentication" {
+    app = UpliftApp()
+    jwt = JwtService(JwtConfig("test-secret-32-bytes-minimum-ok!", "https://api.local", "uplift-api"))
+
+    with mock.fn("app.requests") as spy {
+        ta = TestApp(app).withHeader("X-Caller", "suite-1").withMock(spy)
+        ta.get("/api/secure").assertUnauthorized()
+
+        TestApp(app)
+            .withJwt(jwt, "user:ada", "read write")
+            .get("/api/secure")
+            .assertOk()
+            .assertJsonPathStr("sub", "user:ada")
+    }
+}`
+    }
+]
+
+const FEATURES = [
+    {
+        icon: "ri-cpu-line",
+        title: "4.68 to 11.93 MB Flat RSS",
+        text: "Deterministic lexical-scope memory reclamation eliminates garbage collector pauses and holds 0 KB heap growth across high-concurrency bursts."
+    },
+    {
+        icon: "ri-route-line",
+        title: "Declarative Groups & Interceptors",
+        text: "Compose @route.group hierarchies, unified @middleware guards, and onion-ordered @interceptor / @intercept.error hooks compiled to O(1) jump tables."
+    },
+    {
+        icon: "ri-broadcast-line",
+        title: "WebSockets & SSE Built In",
+        text: "Deliver 115,281 msg/s over RFC 6455 WebSockets with WsHub rooms and targeted casts, plus topic-scoped SseBroker streams with Last-Event-ID replay."
+    },
+    {
+        icon: "ri-file-list-3-line",
+        title: "Live OpenAPI 3.1.0 Explorer",
+        text: "Emit JSON Schema 2020-12 specs at /openapi.json and serve a zero-CDN interactive /docs console with Authorize and live Try-It-Out execution."
+    },
+    {
+        icon: "ri-shield-keyhole-line",
+        title: "Native JWT & OAuth 2.0",
+        text: "Constant-time HS256 JWT verification, Client Credentials, Authorization Code with PKCE S256, refresh token rotation, introspection, and jti revocation."
+    },
+    {
+        icon: "ri-terminal-box-line",
+        title: "Built-In MCP & TestApp",
+        text: "Expose MCP 2025-03-26 tools and resources over Streamable HTTP (POST /mcp) or stdio (uplift mcp), and test routes in-process with zero-socket TestApp."
+    }
+]
+
+const INSTALL_CLI = "curl -fsSL https://raw.githubusercontent.com/KennethanCeyer/uplift/main/install.sh | sh"
+const INSTALL_PKG = "up pkg add uplift github.com/KennethanCeyer/uplift@v0.1.0"
+
+export func HomePage({ navigate, openSimulatorWith, theme }) {
+    const [installMode, setInstallMode] = useState("cli")
+    const [copiedInstall, setCopiedInstall] = useState(false)
+    const [activeShowcaseId, setActiveShowcaseId] = useState("routing")
+
+    const activeCmd = installMode === "cli" ? INSTALL_CLI : INSTALL_PKG
+
+    let activeShowcase = SHOWCASE_TABS[0]
+    for (let i = 0; i < SHOWCASE_TABS.length; i = i + 1) {
+        if SHOWCASE_TABS[i].id === activeShowcaseId {
+            activeShowcase = SHOWCASE_TABS[i]
+            break
+        }
+    }
+
+    const copyInstall = () => {
+        if typeof navigator !== "undefined" && navigator.clipboard {
+            navigator.clipboard.writeText(activeCmd).catch(() => {})
+        }
+        setCopiedInstall(true)
+        setTimeout(() => setCopiedInstall(false), 1600)
+    }
+
+    const go = (e, path) => {
+        e.preventDefault()
+        navigate(path)
+    }
+
+    return <div>
+        <section className="hero-wrap">
+            <AsciiHeroCanvas theme={theme} />
+            <div className="container">
+                <div className="hero-grid">
+                    <div>
+                        <p className="section-eyebrow">Web Framework for up</p>
+                        <h1 className="hero-title">Native web speed.<br />Flat memory.</h1>
+                        <p className="hero-desc">
+                            REST routing, middleware, interceptors, WebSockets, SSE, OpenAPI 3.1.0, HS256 JWT and OAuth 2.0, a built-in MCP server, and zero-socket testing in one native binary.
+                        </p>
+                        <div className="btn-row">
+                            <a href="/install" className="btn-primary" onClick={(e) => go(e, "/install")}>
+                                <i className="ri-download-line" aria-hidden="true" />
+                                <span>Install uplift</span>
+                            </a>
+                            <a href="/playground" className="btn-secondary" onClick={(e) => go(e, "/playground")}>
+                                <i className="ri-git-commit-line" aria-hidden="true" />
+                                <span>Pipeline Simulator</span>
+                            </a>
+                            <a href="/docs" className="btn-secondary" onClick={(e) => go(e, "/docs")}>
+                                <i className="ri-book-open-line" aria-hidden="true" />
+                                <span>Read Docs</span>
+                            </a>
+                        </div>
+
+                        <div className="install-switcher">
+                            <div className="install-mode-row" role="tablist" aria-label="Install method">
+                                <button
+                                    type="button"
+                                    role="tab"
+                                    aria-selected={installMode === "cli"}
+                                    className={installMode === "cli" ? "install-mode-btn is-active" : "install-mode-btn"}
+                                    onClick={() => setInstallMode("cli")}
+                                >
+                                    CLI binary
+                                </button>
+                                <button
+                                    type="button"
+                                    role="tab"
+                                    aria-selected={installMode === "pkg"}
+                                    className={installMode === "pkg" ? "install-mode-btn is-active" : "install-mode-btn"}
+                                    onClick={() => setInstallMode("pkg")}
+                                >
+                                    up pkg
+                                </button>
+                            </div>
+                            <div className="install-bar">
+                                <code className="install-cmd">{activeCmd}</code>
+                                <button type="button" className="code-action-btn" onClick={copyInstall} aria-label="Copy install command">
+                                    <i className={copiedInstall ? "ri-check-line" : "ri-file-copy-line"} aria-hidden="true" />
+                                </button>
+                            </div>
+                        </div>
+                    </div>
+
+                    <div>
+                        <CodeBlock
+                            title="main.up"
+                            lang="up"
+                            code={HERO_SNIPPET}
+                            actionLabel="Simulate"
+                            onAction={() => openSimulatorWith("users_get")}
+                        />
+                    </div>
+                </div>
+            </div>
+        </section>
+
+        <section className="container">
+            <div className="metric-strip">
+                <div className="metric-item">
+                    <span className="metric-value tnum">95,801 req/s</span>
+                    <span className="metric-label">REST JSON Keep-Alive (C=64, 4 workers)</span>
+                </div>
+                <div className="metric-item">
+                    <span className="metric-value tnum">115,281 msg/s</span>
+                    <span className="metric-label">WebSocket echo (183.2 us p99)</span>
+                </div>
+                <div className="metric-item">
+                    <span className="metric-value tnum">4.68–11.93 MB</span>
+                    <span className="metric-label">Flat RSS across all workloads</span>
+                </div>
+                <div className="metric-item">
+                    <span className="metric-value tnum">0 ms</span>
+                    <span className="metric-label">Garbage collection pause time</span>
+                </div>
+            </div>
+        </section>
+
+        <section className="section">
+            <div className="container">
+                <p className="section-eyebrow">Capabilities</p>
+                <h2 className="section-title">Everything a backend needs, compiled to native code</h2>
+                <p className="section-lead">
+                    Built on up and LLVM 18 with dual epoll I/O lanes per worker, deterministic scope cleanup, and batteries-included security and protocol primitives.
+                </p>
+                <div className="feature-grid">
+                    {FEATURES.map((f) => <div key={f.title} className="feature-item">
+                        <i className={f.icon + " feature-icon"} aria-hidden="true" />
+                        <h3 className="feature-title">{f.title}</h3>
+                        <p className="feature-text">{f.text}</p>
+                    </div>)}
+                </div>
+            </div>
+        </section>
+
+        <section className="section section-muted">
+            <div className="container">
+                <p className="section-eyebrow">Code Tour</p>
+                <h2 className="section-title">Expressive APIs with deterministic teardown</h2>
+                <p className="section-lead">
+                    Inspect how uplift handles route groups, onion interceptors, WebSocket rooms, SSE topics, and zero-socket tests in readable up code.
+                </p>
+                <div className="showcase-grid">
+                    <div className="showcase-tabs" role="tablist" aria-label="Code examples">
+                        {SHOWCASE_TABS.map((tab) => <button
+                            key={tab.id}
+                            type="button"
+                            role="tab"
+                            aria-selected={tab.id === activeShowcase.id}
+                            className={tab.id === activeShowcase.id ? "showcase-tab is-active" : "showcase-tab"}
+                            onClick={() => setActiveShowcaseId(tab.id)}
+                        >
+                            <span className="showcase-tab-title">{tab.title}</span>
+                            <span className="showcase-tab-desc">{tab.desc}</span>
+                        </button>)}
+                    </div>
+                    <div>
+                        <CodeBlock
+                            title={activeShowcase.file}
+                            lang="up"
+                            code={activeShowcase.code}
+                            actionLabel={activeShowcase.simPreset !== "" ? "Open in Simulator" : undefined}
+                            onAction={activeShowcase.simPreset !== "" ? () => openSimulatorWith(activeShowcase.simPreset) : undefined}
+                        />
+                    </div>
+                </div>
+            </div>
+        </section>
+
+        <section className="section">
+            <div className="container">
+                <p className="section-eyebrow">Benchmarks</p>
+                <h2 className="section-title">Measured against 7 production servers</h2>
+                <p className="section-lead">
+                    Compare uplift against fiber, .NET Minimal API, nginx, actix, express, Rails, and FastAPI across REST API, File Serving, SSE, and WebSockets with 4 workers each and 0 errors.
+                </p>
+                <BenchmarkChart compact={false} />
+                <div className="btn-row" style={{ marginTop: "24px" }}>
+                    <a href="/benchmarks" className="btn-secondary" onClick={(e) => go(e, "/benchmarks")}>
+                        <span>Explore full benchmark tables</span>
+                        <i className="ri-arrow-right-line" aria-hidden="true" />
+                    </a>
+                    <a href="/playground" className="btn-secondary" onClick={(e) => go(e, "/playground")}>
+                        <span>Launch Pipeline Simulator</span>
+                        <i className="ri-git-commit-line" aria-hidden="true" />
+                    </a>
+                </div>
+            </div>
+        </section>
+
+        <section className="section section-muted">
+            <div className="container">
+                <p className="section-eyebrow">Reference & Tools</p>
+                <h2 className="section-title">Start shipping with uplift</h2>
+                <div className="feature-grid">
+                    <a href="/docs/routing" className="feature-item" onClick={(e) => go(e, "/docs/routing")}>
+                        <i className="ri-book-2-line feature-icon" aria-hidden="true" />
+                        <h3 className="feature-title">Reference Documentation</h3>
+                        <p className="feature-text">Walk through @route.group, unified @middleware, onion @interceptor hooks, WebSockets, SSE, JWT/OAuth 2.0, MCP, and TestApp.</p>
+                    </a>
+                    <a href="/playground" className="feature-item" onClick={(e) => go(e, "/playground")}>
+                        <i className="ri-flow-chart feature-icon" aria-hidden="true" />
+                        <h3 className="feature-title">HTTP Pipeline Simulator</h3>
+                        <p className="feature-text">Trace requests through @before, @middleware, @intercept.before, handlers, @intercept.error recovery, and @after directly in your browser.</p>
+                    </a>
+                    <a href="/install" className="feature-item" onClick={(e) => go(e, "/install")}>
+                        <i className="ri-terminal-line feature-icon" aria-hidden="true" />
+                        <h3 className="feature-title">Install CLI or up Package</h3>
+                        <p className="feature-text">Run a static server immediately with the uplift CLI binary or add uplift to an up project with up pkg add uplift.</p>
+                    </a>
+                </div>
+            </div>
+        </section>
+    </div>
+}

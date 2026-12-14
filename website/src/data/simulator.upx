@@ -1,0 +1,113 @@
+export const SIM_PRESETS = [
+    {
+        id: "users_get",
+        label: "GET /api/users/42",
+        summary: "Full onion pipeline with CORS, timing middleware, response envelope interceptor, and handler dispatch.",
+        method: "GET",
+        path: "/api/users/42?format=compact",
+        authMode: "valid",
+        timingEnabled: true,
+        envelopeEnabled: true,
+        rateLimitExceeded: false,
+        body: "",
+        sourceCode: `@route.group("/api/users", tag = "users")
+@middleware("timing")
+@intercept("envelope")
+class UsersRoutes {
+    @get("/:id")
+    @apiSummary("Get user by ID")
+    func getOne(c: Context) -> nil {
+        id = c.param("id")
+        fmt = c.query("format", "full")
+        c.json("{\\"id\\":" + id + ",\\"name\\":\\"Ada Lovelace\\",\\"format\\":\\"" + fmt + "\\"}")
+    }
+}`
+    },
+    {
+        id: "orders_post",
+        label: "POST /api/orders (JWT)",
+        summary: "Bearer HS256 JWT verification sets caller claims on Context, creates a 201 order, and wraps the JSON envelope.",
+        method: "POST",
+        path: "/api/orders",
+        authMode: "valid",
+        timingEnabled: true,
+        envelopeEnabled: true,
+        rateLimitExceeded: false,
+        body: "{\n  \"sku\": \"up-book-01\",\n  \"qty\": 2\n}",
+        sourceCode: `@middleware("jwt_auth")
+func requireJwt(c: Context) -> nil {
+    res = authenticateBearer(jwt, c.header("authorization"), ["write"])
+    if !res.ok {
+        c.abort(401, "{\\"error\\":\\"invalid_token\\"}")
+        return
+    }
+    c.setLocal("sub", res.claims.sub)
+}
+
+@route.group("/api/orders", tag = "orders")
+@middleware("jwt_auth")
+@intercept("envelope")
+class OrdersRoutes {
+    @post("/")
+    func create(c: Context) -> nil {
+        sku = c.jsonBody().get("sku").asStr()
+        c.status(201).json("{\\"orderId\\":\\"ord_8042\\",\\"sku\\":\\"" + sku + "\\",\\"owner\\":\\"" + c.local("sub", "") + "\\"}")
+    }
+}`
+    },
+    {
+        id: "admin_audit",
+        label: "GET /api/admin/audit (401)",
+        summary: "Missing Bearer JWT triggers c.abort(401) inside @middleware(\"jwt_auth\"), skipping interceptors and handler while @after telemetry still runs.",
+        method: "GET",
+        path: "/api/admin/audit",
+        authMode: "missing",
+        timingEnabled: true,
+        envelopeEnabled: true,
+        rateLimitExceeded: false,
+        body: "",
+        sourceCode: `@route.group("/api/admin", tag = "admin")
+@middleware("jwt_auth")
+@intercept("envelope")
+class AdminRoutes {
+    @get("/audit")
+    @apiSecurity("bearerAuth", scopes = "admin:read")
+    func auditLog(c: Context) -> nil {
+        c.json("{\\"entries\\":[{\\"actor\\":\\"user:42\\",\\"event\\":\\"token.issued\\"}]}")
+    }
+}`
+    },
+    {
+        id: "pay_error",
+        label: "POST /api/pay (Error Recovery)",
+        summary: "Handler raises a payment gateway timeout error. Normal @intercept.after is skipped and @intercept.error recovers cleanly with HTTP 502 JSON.",
+        method: "POST",
+        path: "/api/pay",
+        authMode: "valid",
+        timingEnabled: true,
+        envelopeEnabled: true,
+        rateLimitExceeded: false,
+        body: "{\n  \"orderId\": \"ord_8042\",\n  \"amountCents\": 4900,\n  \"simulateError\": \"gateway_timeout\"\n}",
+        sourceCode: `@interceptor("envelope")
+class ResponseEnvelope {
+    func after(c: Context) -> nil {
+        if !c.written && !c.aborted && c.statusCode() >= 200 && c.statusCode() < 300 {
+            c.json("{\\"ok\\":true,\\"data\\":" + c.responseBody() + "}")
+        }
+    }
+    func onError(c: Context) -> nil {
+        c.clearError().status(502).json("{\\"ok\\":false,\\"error\\":\\"" + c.error() + "\\"}")
+    }
+}
+
+@route.group("/api/pay", tag = "payments")
+@middleware("jwt_auth")
+@intercept("envelope")
+class PaymentRoutes {
+    @post("/")
+    func charge(c: Context) -> nil {
+        c.fail("gateway_timeout")
+    }
+}`
+    }
+]

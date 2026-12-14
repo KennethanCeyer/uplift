@@ -1,0 +1,70 @@
+import { BenchmarkChart } from '../components/BenchmarkChart.upx'
+import { CodeBlock } from '../components/CodeBlock.upx'
+import { BENCH_ENV, BENCH_SUITES } from '../data/benchmarks.upx'
+
+func formatInt(n) {
+    return Math.round(n).toLocaleString("en-US")
+}
+
+export func BenchmarksPage() {
+    return <div className="section">
+        <div className="container">
+            <p className="section-eyebrow">Performance</p>
+            <h1 className="section-title">Web Server Benchmarks</h1>
+            <p className="section-lead">
+                Measured across REST API, File Serving, Server-Sent Events, and WebSocket/TCP echo workloads against 7 production servers with 4 workers each and 0 errors.
+            </p>
+
+            <BenchmarkChart compact={false} />
+
+            <div className="note-box">
+                <strong>Environment & Caveats:</strong> Collected on a shared local development machine ({BENCH_ENV.cpu}, {BENCH_ENV.ram}, {BENCH_ENV.os}), not an isolated bare-metal multi-host runner. All traffic runs over <code>127.0.0.1</code> loopback in plaintext HTTP/1.1, SSE, WebSocket, and raw TCP with no TLS termination or external database I/O. Sub-second scenarios record the fastest zero-error run out of 3 consecutive trials across every server. Because <code>nginx</code> has no application runtime for dynamic JSON, SSE, or WebSocket echo, it serves static fixtures for REST/SSE and uses its TCP <code>stream</code> module for sockets.
+            </div>
+
+            {BENCH_SUITES.map((suite) => <div key={suite.id} style={{ marginTop: "48px" }}>
+                <h2 className="section-title" style={{ fontSize: "21px" }}>{suite.title}</h2>
+                <p style={{ color: "var(--text-secondary)", fontSize: "14px", marginBottom: "16px" }}>{suite.note}</p>
+                <div style={{ overflowX: "auto" }}>
+                    <table className="docs-table tnum">
+                        <thead>
+                            <tr>
+                                <th>Server</th>
+                                <th>Mode</th>
+                                <th>Wall (ms)</th>
+                                <th>Throughput ({suite.unitThroughput})</th>
+                                <th>Avg Lat (us)</th>
+                                <th>{suite.tailLabel}</th>
+                                <th>Base -&gt; Peak -&gt; Post RSS (MB)</th>
+                                <th>Errors</th>
+                            </tr>
+                        </thead>
+                        <tbody>
+                            {suite.rows.map((r) => <tr key={r.server}>
+                                <td>{r.highlight ? <strong>{r.server}</strong> : r.server}</td>
+                                <td><code>{r.mode}</code></td>
+                                <td>{r.wallMs.toFixed(2)}</td>
+                                <td>{r.highlight ? <strong>{formatInt(r.throughput)}</strong> : formatInt(r.throughput)}</td>
+                                <td>{r.avgLat.toFixed(1)}</td>
+                                <td>{r.tailLat.toFixed(1)}</td>
+                                <td>{r.rssBase.toFixed(2)} -&gt; {r.rssPeak.toFixed(2)} -&gt; {r.rssPost.toFixed(2)}</td>
+                                <td>0</td>
+                            </tr>)}
+                        </tbody>
+                    </table>
+                </div>
+            </div>)}
+
+            <div style={{ marginTop: "48px" }}>
+                <h2 className="section-title" style={{ fontSize: "21px" }}>Reproduce Locally</h2>
+                <p className="section-lead" style={{ marginBottom: "16px" }}>
+                    Every competing server source and the pure-up load generator live under <code>benchmarks/</code> in the uplift repository.
+                </p>
+                <CodeBlock
+                    title="shell"
+                    lang="bash"
+                    code={`git clone https://github.com/KennethanCeyer/uplift.git\ncd uplift\nup run benchmarks/run_benchmarks.up`}
+                />
+            </div>
+        </div>
+    </div>
+}

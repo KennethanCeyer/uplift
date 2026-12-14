@@ -1,0 +1,440 @@
+// Pure client-side simulator for uplift's HTTP request & interceptor onion pipeline
+
+const STATUS_TEXT = {
+    200: "OK",
+    201: "Created",
+    400: "Bad Request",
+    401: "Unauthorized",
+    404: "Not Found",
+    429: "Too Many Requests",
+    500: "Internal Server Error",
+    502: "Bad Gateway"
+}
+
+func parsePathAndQuery(rawPath) {
+    const clean = (rawPath || "/").trim()
+    const qIdx = clean.indexOf("?")
+    const pathname = qIdx >= 0 ? clean.slice(0, qIdx) : clean
+    const queryStr = qIdx >= 0 ? clean.slice(qIdx + 1) : ""
+    const query = {}
+    if queryStr !== "" {
+        const parts = queryStr.split("&")
+        for (let i = 0; i < parts.length; i = i + 1) {
+            const kv = parts[i].split("=")
+            if kv[0] {
+                query[decodeURIComponent(kv[0])] = kv.length > 1 ? decodeURIComponent(kv[1]) : ""
+            }
+        }
+    }
+    return { pathname: pathname || "/", query: query }
+}
+
+func matchRoute(method, pathname) {
+    const m = (method || "GET").toUpperCase()
+    if m === "GET" && pathname.startsWith("/api/users/") {
+        const id = pathname.slice(11).split("/")[0] || "42"
+        return { matched: true, route: "UsersRoutes.getOne", pattern: "/api/users/:id", requireJwt: false, params: { id: id } }
+    }
+    if m === "POST" && (pathname === "/api/orders" || pathname === "/api/orders/") {
+        return { matched: true, route: "OrdersRoutes.create", pattern: "/api/orders", requireJwt: true, params: {} }
+    }
+    if m === "GET" && (pathname === "/api/admin/audit" || pathname === "/api/admin/audit/") {
+        return { matched: true, route: "AdminRoutes.auditLog", pattern: "/api/admin/audit", requireJwt: true, params: {} }
+    }
+    if m === "POST" && (pathname === "/api/pay" || pathname === "/api/pay/") {
+        return { matched: true, route: "PaymentRoutes.charge", pattern: "/api/pay", requireJwt: true, params: {} }
+    }
+    if m === "GET" && pathname === "/health" {
+        return { matched: true, route: "health", pattern: "/health", requireJwt: false, params: {} }
+    }
+    return { matched: false, route: "not_found", pattern: pathname, requireJwt: false, params: {} }
+}
+
+export func runPipelineSimulation(config) {
+    const method = (config.method || "GET").toUpperCase()
+    const parsed = parsePathAndQuery(config.path || "/api/users/42")
+    const route = matchRoute(method, parsed.pathname)
+
+    const steps = []
+    const headers = {
+        "Content-Type": "application/json; charset=utf-8",
+        "X-Request-Id": "req_01j9uplift",
+        "X-Content-Type-Options": "nosniff",
+        "Access-Control-Allow-Origin": "*"
+    }
+
+    let statusCode = 200
+    let bodyObj = null
+    let aborted = false
+    let errMsg = ""
+    let totalUs = 0
+
+    const pushStep = (stage, phase, state, detail, mutation, us) => {
+        if state !== "skipped" {
+            totalUs = totalUs + us
+        }
+        steps.push({
+            stage: stage,
+            phase: phase,
+            state: state,
+            detail: detail,
+            mutation: mutation,
+            us: state === "skipped" ? 0 : us
+        })
+    }
+
+    // 1. Global @before hook
+    pushStep(
+        "@before",
+        "global",
+        "executed",
+        "Parsed HTTP/1.1 request, assigned X-Request-Id, and matched route " + (route.matched ? route.pattern : "(unmatched)"),
+        "c.setHeader(\"X-Request-Id\", \"req_01j9uplift\")",
+        14
+    )
+
+    // 2. Rate limit middleware
+    if config.rateLimitExceeded {
+        aborted = true
+        statusCode = 429
+        headers["Retry-After"] = "60"
+        headers["X-RateLimit-Remaining"] = "0"
+        bodyObj = { error: "rate_limit_exceeded", retryAfterSec: 60 }
+        pushStep(
+            "@rateLimit(120)",
+            "middleware",
+            "short-circuit",
+            "Fixed-window counter exceeded 120 req/min. Aborted request before downstream hooks.",
+            "c.abort(429, \"{\\\"error\\\":\\\"rate_limit_exceeded\\\"}\")",
+            9
+        )
+    } else {
+        headers["X-RateLimit-Remaining"] = "119"
+        pushStep(
+            "@rateLimit(120)",
+            "middleware",
+            "executed",
+            "Fixed-window allowance passed (1 / 120 requests in current window).",
+            "c.setHeader(\"X-RateLimit-Remaining\", \"119\")",
+            6
+        )
+    }
+
+    // 3. Optional timing middleware
+    if config.timingEnabled {
+        if aborted {
+            pushStep(
+                "@middleware(\"timing\")",
+                "middleware",
+                "skipped",
+                "Skipped because pipeline was already aborted.",
+                "",
+                0
+            )
+        } else {
+            pushStep(
+                "@middleware(\"timing\")",
+                "middleware",
+                "executed",
+                "Captured monotonic start timestamp on Context locals.",
+                "c.setLocal(\"t0_us\", time.nowUs())",
+                5
+            )
+        }
+    }
+
+    // 4. Auth middleware (for JWT-protected routes)
+    if route.requireJwt {
+        if aborted {
+            pushStep(
+                "@middleware(\"jwt_auth\")",
+                "middleware",
+                "skipped",
+                "Skipped because pipeline was already aborted.",
+                "",
+                0
+            )
+        } else if config.authMode === "valid" {
+            pushStep(
+                "@middleware(\"jwt_auth\")",
+                "middleware",
+                "executed",
+                "Verified HS256 JWT via crypto.constEq; claims valid (sub=\"user:42\", scope=\"read write admin:read\").",
+                "c.setLocal(\"sub\", \"user:42\")",
+                22
+            )
+        } else {
+            aborted = true
+            statusCode = 401
+            headers["WWW-Authenticate"] = "Bearer realm=\"uplift\", error=\"invalid_token\""
+            const reason = config.authMode === "expired" ? "token_expired" : "missing_bearer_token"
+            bodyObj = { error: reason, message: "Valid HS256 Bearer JWT is required" }
+            pushStep(
+                "@middleware(\"jwt_auth\")",
+                "middleware",
+                "short-circuit",
+                config.authMode === "expired"
+                    ? "HS256 JWT exp claim is in the past. Short-circuited with 401."
+                    : "Authorization header missing Bearer token. Short-circuited with 401.",
+                "c.abort(401, \"{\\\"error\\\":\\\"" + reason + "\\\"}\")",
+                11
+            )
+        }
+    }
+
+    // 5. @intercept.before("envelope")
+    if config.envelopeEnabled {
+        if aborted {
+            pushStep(
+                "@intercept.before(\"envelope\")",
+                "interceptor",
+                "skipped",
+                "Skipped because middleware aborted the request.",
+                "",
+                0
+            )
+        } else {
+            headers["X-Request-Handled"] = "uplift"
+            pushStep(
+                "@intercept.before(\"envelope\")",
+                "interceptor",
+                "executed",
+                "Prepared response envelope interceptor and attached framework marker header.",
+                "c.setHeader(\"X-Request-Handled\", \"uplift\")",
+                7
+            )
+        }
+    }
+
+    // 6. Route Handler
+    if aborted {
+        pushStep(
+            "handler: " + route.route,
+            "handler",
+            "skipped",
+            "Handler never executed due to earlier c.abort(" + statusCode + ").",
+            "",
+            0
+        )
+    } else if !route.matched {
+        statusCode = 404
+        bodyObj = { error: "not_found", path: parsed.pathname }
+        pushStep(
+            "router.dispatch",
+            "handler",
+            "error",
+            "No route matched " + method + " " + parsed.pathname + ".",
+            "c.status(404).json(...)",
+            8
+        )
+    } else if route.route === "UsersRoutes.getOne" {
+        statusCode = 200
+        bodyObj = {
+            id: Number(route.params.id) || route.params.id,
+            name: "Ada Lovelace",
+            role: "maintainer",
+            format: parsed.query.format || "full"
+        }
+        pushStep(
+            "handler: UsersRoutes.getOne",
+            "handler",
+            "executed",
+            "Resolved :id=\"" + route.params.id + "\" and serialized JSON user record.",
+            "c.json(userPayload)",
+            19
+        )
+    } else if route.route === "OrdersRoutes.create" {
+        let reqData = {}
+        let parseErr = ""
+        if config.body && config.body.trim() !== "" {
+            try {
+                reqData = JSON.parse(config.body)
+            } catch (e) {
+                parseErr = "invalid_json_body"
+            }
+        }
+        if parseErr !== "" {
+            errMsg = parseErr
+            statusCode = 400
+            bodyObj = { error: parseErr }
+            pushStep(
+                "handler: OrdersRoutes.create",
+                "handler",
+                "error",
+                "c.jsonBody() failed to parse request body JSON.",
+                "c.fail(\"invalid_json_body\")",
+                15
+            )
+        } else {
+            statusCode = 201
+            bodyObj = {
+                orderId: "ord_8042",
+                sku: reqData.sku || "up-book-01",
+                qty: reqData.qty || 1,
+                owner: "user:42",
+                status: "created"
+            }
+            pushStep(
+                "handler: OrdersRoutes.create",
+                "handler",
+                "executed",
+                "Created order ord_8042 for authenticated subject user:42.",
+                "c.status(201).json(orderPayload)",
+                24
+            )
+        }
+    } else if route.route === "AdminRoutes.auditLog" {
+        statusCode = 200
+        bodyObj = {
+            caller: "user:42",
+            entries: [
+                { id: "evt_91", actor: "user:42", action: "oauth.token.issued" },
+                { id: "evt_92", actor: "user:42", action: "mcp.tools.list" }
+            ]
+        }
+        pushStep(
+            "handler: AdminRoutes.auditLog",
+            "handler",
+            "executed",
+            "Authorized caller user:42 read 2 audit events.",
+            "c.json(auditPayload)",
+            21
+        )
+    } else if route.route === "PaymentRoutes.charge" {
+        let reqData = {}
+        try {
+            if config.body && config.body.trim() !== "" { reqData = JSON.parse(config.body) }
+        } catch (e) {}
+        const simErr = reqData.simulateError !== undefined ? String(reqData.simulateError) : "gateway_timeout"
+        if simErr !== "" && simErr !== "none" {
+            errMsg = simErr
+            statusCode = 500
+            bodyObj = { error: errMsg }
+            pushStep(
+                "handler: PaymentRoutes.charge",
+                "handler",
+                "error",
+                "Upstream payment processor timed out; marked error on Context.",
+                "c.fail(\"" + errMsg + "\")",
+                31
+            )
+        } else {
+            statusCode = 200
+            bodyObj = {
+                chargeId: "ch_9012",
+                orderId: reqData.orderId || "ord_8042",
+                amountCents: reqData.amountCents || 4900,
+                captured: true
+            }
+            pushStep(
+                "handler: PaymentRoutes.charge",
+                "handler",
+                "executed",
+                "Captured payment ch_9012 with zero errors.",
+                "c.json(chargePayload)",
+                28
+            )
+        }
+    } else {
+        statusCode = 200
+        bodyObj = { status: "ok", workers: 4 }
+        pushStep(
+            "handler: health",
+            "handler",
+            "executed",
+            "Returned liveness probe payload.",
+            "c.json(\"{\\\"status\\\":\\\"ok\\\"}\")",
+            6
+        )
+    }
+
+    // 7. Reverse-onion @intercept.after or @intercept.error
+    if config.envelopeEnabled {
+        if aborted {
+            pushStep(
+                "@intercept.after(\"envelope\")",
+                "interceptor",
+                "skipped",
+                "Skipped because request never entered interceptor scope.",
+                "",
+                0
+            )
+        } else if errMsg !== "" {
+            pushStep(
+                "@intercept.after(\"envelope\")",
+                "interceptor",
+                "skipped",
+                "Bypassed normal after() because c.hasError() is true.",
+                "",
+                0
+            )
+            statusCode = errMsg === "invalid_json_body" ? 400 : 502
+            bodyObj = {
+                ok: false,
+                error: errMsg,
+                recoveredBy: "ResponseEnvelope.onError"
+            }
+            headers["X-Error-Recovered"] = "true"
+            pushStep(
+                "@intercept.error(\"envelope\")",
+                "interceptor",
+                "recovered",
+                "Caught Context error \"" + errMsg + "\", cleared fault state, and emitted structured error JSON.",
+                "c.clearError().status(" + statusCode + ").json(errorEnvelope)",
+                12
+            )
+        } else if statusCode >= 200 && statusCode < 300 {
+            bodyObj = {
+                ok: true,
+                data: bodyObj
+            }
+            pushStep(
+                "@intercept.after(\"envelope\")",
+                "interceptor",
+                "executed",
+                "Wrapped 2xx response body inside standard { ok: true, data } JSON envelope.",
+                "c.json(\"{\\\"ok\\\":true,\\\"data\\\":\" + body + \"}\")",
+                10
+            )
+        } else {
+            pushStep(
+                "@intercept.after(\"envelope\")",
+                "interceptor",
+                "executed",
+                "Passed through non-2xx response unchanged.",
+                "no-op",
+                4
+            )
+        }
+    }
+
+    // 8. Global @after hook (always runs for telemetry & response write)
+    if config.timingEnabled && !aborted {
+        headers["X-Response-Time-Us"] = String(totalUs + 8)
+    }
+    pushStep(
+        "@after",
+        "global",
+        "executed",
+        "Flushed HTTP/1.1 response via vectored writev2Fd and recorded request telemetry (" + statusCode + ").",
+        config.timingEnabled && !aborted
+            ? "c.setHeader(\"X-Response-Time-Us\", \"" + headers["X-Response-Time-Us"] + "\"); res.writeToFd(fd)"
+            : "res.writeToFd(fd)",
+        8
+    )
+
+    const statusText = STATUS_TEXT[statusCode] || "OK"
+    const bodyJson = JSON.stringify(bodyObj || {}, null, 2)
+
+    return {
+        statusCode: statusCode,
+        statusText: statusText,
+        totalUs: totalUs,
+        headers: headers,
+        bodyJson: bodyJson,
+        steps: steps,
+        matchedRoute: route.route,
+        aborted: aborted,
+        recovered: errMsg !== "" && config.envelopeEnabled
+    }
+}

@@ -1,0 +1,100 @@
+import { CodeBlock } from '../components/CodeBlock.upx'
+
+const FIRST_APP = `import UpliftApp from uplift.app.app
+import Context from uplift.app.context
+
+@get("/health")
+func health(c: Context) -> nil {
+    c.json("{\\"status\\":\\"ok\\"}")
+}
+
+func main() {
+    UpliftApp()
+        .workers(4)
+        .useCors("*")
+        .useOpenApi("/openapi.json", "/docs")
+        .listen("127.0.0.1", 8080)
+}`
+
+export func InstallPage({ navigate }) {
+    const go = (e, path) => {
+        e.preventDefault()
+        navigate(path)
+    }
+
+    return <div className="section">
+        <div className="container" style={{ maxWidth: "820px" }}>
+            <p className="section-eyebrow">Install</p>
+            <h1 className="section-title">Install uplift</h1>
+            <p className="section-lead">
+                Run the standalone uplift CLI binary in one command or add uplift to any up web project via up pkg.
+            </p>
+
+            <h2 style={{ fontSize: "20px", marginTop: "32px" }}>1. Install the uplift CLI (v0.1.0)</h2>
+            <p style={{ color: "var(--text-secondary)" }}>
+                Download the prebuilt native binary onto your <code>PATH</code> using <code>curl</code> or <code>wget</code>:
+            </p>
+            <CodeBlock
+                title="curl"
+                lang="bash"
+                code="curl -fsSL https://raw.githubusercontent.com/KennethanCeyer/uplift/main/install.sh | sh"
+            />
+            <CodeBlock
+                title="wget"
+                lang="bash"
+                code="wget -qO- https://raw.githubusercontent.com/KennethanCeyer/uplift/main/install.sh | sh"
+            />
+            <p style={{ color: "var(--text-secondary)", fontSize: "14px" }}>
+                Set <code>UPLIFT_VERSION</code> (for example <code>UPLIFT_VERSION=v0.1.0</code>) or <code>UPLIFT_INSTALL_DIR</code> to pin a release or pick a custom bin directory. Once installed, start a multi-worker server immediately:
+            </p>
+            <CodeBlock
+                title="shell"
+                lang="bash"
+                code={`uplift serve --host 127.0.0.1 --port 8080 --workers 4 --static ./public\n\n# Or launch the built-in stdio MCP server for local AI agents\nuplift mcp`}
+            />
+
+            <h2 style={{ fontSize: "20px", marginTop: "40px" }}>2. Add uplift to an up Web App</h2>
+            <p style={{ color: "var(--text-secondary)" }}>
+                Inside your <code>up</code> project directory, add and resolve <code>uplift</code> with <code>up pkg</code>:
+            </p>
+            <CodeBlock
+                title="shell"
+                lang="bash"
+                code={`up pkg add uplift github.com/KennethanCeyer/uplift@v0.1.0\nup pkg install`}
+            />
+            <p style={{ color: "var(--text-secondary)", fontSize: "14px" }}>
+                This writes the dependency into <code>upkg.toml</code> and locks the exact revision in <code>up.lock</code>:
+            </p>
+            <CodeBlock
+                title="upkg.toml"
+                lang="toml"
+                code={`[dependencies]\nuplift = "github.com/KennethanCeyer/uplift@v0.1.0"`}
+            />
+
+            <h2 style={{ fontSize: "20px", marginTop: "40px" }}>3. Start Your First Server</h2>
+            <p style={{ color: "var(--text-secondary)" }}>
+                Create <code>main.up</code>, run it with <code>up run main.up</code>, and open <code>http://127.0.0.1:8080/docs</code> for the interactive OpenAPI 3.1.0 explorer:
+            </p>
+            <CodeBlock title="main.up" lang="up" code={FIRST_APP} />
+            <CodeBlock
+                title="shell"
+                lang="bash"
+                code={`up run main.up\ncurl -s http://127.0.0.1:8080/health`}
+            />
+
+            <div className="note-box">
+                <strong>TLS Deployment Note:</strong> <code>uplift</code> does not terminate TLS/HTTPS directly. Place <code>uplift</code> behind a TLS-terminating reverse proxy such as nginx, Caddy, or Envoy whenever serving traffic outside localhost.
+            </div>
+
+            <div className="btn-row" style={{ marginTop: "32px" }}>
+                <a href="/docs/routing" className="btn-primary" onClick={(e) => go(e, "/docs/routing")}>
+                    <span>Read Reference Docs</span>
+                    <i className="ri-arrow-right-line" aria-hidden="true" />
+                </a>
+                <a href="/playground" className="btn-secondary" onClick={(e) => go(e, "/playground")}>
+                    <span>Open Pipeline Simulator</span>
+                </a>
+            </div>
+        </div>
+    </div>
+}

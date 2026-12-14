@@ -1,0 +1,41 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>uplift — Native Web Framework for up</title>
+  <meta name="description" content="A fast, lightweight web framework for up with 4.68 to 11.93 MB flat RSS, 95,801 req/s REST, 115,281 msg/s WebSockets, OpenAPI 3.1.0, JWT/OAuth 2.0, built-in MCP, and zero-socket testing." />
+  <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+  <link rel="canonical" href="https://uplift.uplang.dev/" />
+  <meta name="theme-color" content="#ffffff" media="(prefers-color-scheme: light)" />
+  <meta name="theme-color" content="#000000" media="(prefers-color-scheme: dark)" />
+  <meta property="og:type" content="website" />
+  <meta property="og:site_name" content="uplift" />
+  <meta property="og:title" content="uplift — Native Web Framework for up" />
+  <meta property="og:description" content="REST routing, middleware, interceptors, WebSockets, SSE, OpenAPI 3.1.0, JWT/OAuth 2.0, built-in MCP server, and zero-socket testing in one native binary." />
+  <meta property="og:url" content="https://uplift.uplang.dev/" />
+  <meta name="twitter:card" content="summary" />
+  <meta name="twitter:title" content="uplift — Native Web Framework for up" />
+  <meta name="twitter:description" content="Native web framework for up: 95,801 req/s REST, 115,281 msg/s WebSocket, 4.68 to 11.93 MB flat RSS, zero GC pauses." />
+  <!--SEO_EXTRA-->
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link rel="preconnect" href="https://cdn.jsdelivr.net" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&family=Roboto+Mono:wght@400;500;600;700&display=swap" rel="stylesheet" />
+  <link href="https://cdn.jsdelivr.net/gh/orioncactus/pretendard@v1.3.9/dist/web/variable/pretendardvariable-dynamic-subset.min.css" rel="stylesheet" />
+  <link href="https://cdn.jsdelivr.net/npm/remixicon@4.6.0/fonts/remixicon.css" rel="stylesheet" />
+  <script>
+    (function(){
+      try {
+        var saved = localStorage.getItem("uplift-theme");
+        var dark = window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches;
+        var theme = (saved === "light" || saved === "dark") ? saved : (dark ? "dark" : "light");
+        document.documentElement.setAttribute("data-theme", theme);
+      } catch (e) {}
+    })();
+  </script>
+</head>
+<body>
+  <div id="root"><!--SSR_OUTLET--></div>
+</body>
+</html>

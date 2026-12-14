@@ -1,0 +1,153 @@
+import { useState } from 'react'
+import { BENCH_ENV, BENCH_SUITES } from '../data/benchmarks.upx'
+
+func formatInt(n) {
+    return Math.round(n).toLocaleString("en-US")
+}
+
+func formatMetricValue(row, metric, suite) {
+    if metric === "throughput" {
+        return formatInt(row.throughput) + " " + suite.unitThroughput
+    }
+    if metric === "avg" {
+        return row.avgLat.toFixed(1) + " us"
+    }
+    if metric === "tail" {
+        return row.tailLat.toFixed(1) + " us"
+    }
+    return row.rssPeak.toFixed(2) + " MB"
+}
+
+func metricRaw(row, metric) {
+    if metric === "throughput" { return row.throughput }
+    if metric === "avg" { return row.avgLat }
+    if metric === "tail" { return row.tailLat }
+    return row.rssPeak
+}
+
+export func BenchmarkChart({ compact }) {
+    const [activeId, setActiveId] = useState("rest")
+    const [metric, setMetric] = useState("throughput")
+    const [showEnv, setShowEnv] = useState(false)
+
+    let suite = BENCH_SUITES[0]
+    for (let i = 0; i < BENCH_SUITES.length; i = i + 1) {
+        if BENCH_SUITES[i].id === activeId {
+            suite = BENCH_SUITES[i]
+            break
+        }
+    }
+
+    const higherIsBetter = metric === "throughput"
+
+    const sorted = suite.rows.slice().sort((a, b) => {
+        const av = metricRaw(a, metric)
+        const bv = metricRaw(b, metric)
+        return higherIsBetter ? bv - av : av - bv
+    })
+
+    let maxVal = 1
+    for (let i = 0; i < sorted.length; i = i + 1) {
+        const v = metricRaw(sorted[i], metric)
+        if v > maxVal { maxVal = v }
+    }
+
+    let directionHint = "Lower is better"
+    if higherIsBetter {
+        directionHint = "Higher is better (" + suite.unitThroughput + ")"
+    } else if metric === "avg" {
+        directionHint = "Lower is better (Avg Latency us)"
+    } else if metric === "tail" {
+        directionHint = "Lower is better (" + suite.tailLabel + ")"
+    } else {
+        directionHint = "Lower is better (Peak RSS MB)"
+    }
+
+    return <div>
+        <div className="chart-toolbar">
+            <div className="tab-strip" role="tablist" aria-label="Benchmark workloads">
+                {BENCH_SUITES.map((s) => <button
+                    key={s.id}
+                    type="button"
+                    role="tab"
+                    aria-selected={s.id === suite.id}
+                    className={s.id === suite.id ? "tab-btn is-active" : "tab-btn"}
+                    onClick={() => setActiveId(s.id)}
+                >
+                    {s.label}
+                </button>)}
+            </div>
+
+            <div className="tab-strip" role="group" aria-label="Metric toggle">
+                <button
+                    type="button"
+                    className={metric === "throughput" ? "tab-btn is-active" : "tab-btn"}
+                    onClick={() => setMetric("throughput")}
+                >
+                    Throughput
+                </button>
+                <button
+                    type="button"
+                    className={metric === "avg" ? "tab-btn is-active" : "tab-btn"}
+                    onClick={() => setMetric("avg")}
+                >
+                    Avg Lat
+                </button>
+                <button
+                    type="button"
+                    className={metric === "tail" ? "tab-btn is-active" : "tab-btn"}
+                    onClick={() => setMetric("tail")}
+                >
+                    {suite.tailKey === "p50" ? "p50 Lat" : "p99 Lat"}
+                </button>
+                <button
+                    type="button"
+                    className={metric === "rss" ? "tab-btn is-active" : "tab-btn"}
+                    onClick={() => setMetric("rss")}
+                >
+                    Peak RSS
+                </button>
+            </div>
+        </div>
+
+        <div className="chart-panel">
+            <div className="chart-meta">
+                <h3 className="chart-heading">{suite.title}</h3>
+                <span className="chart-unit tnum">{directionHint}</span>
+            </div>
+
+            <div className="chart-rows">
+                {sorted.map((row) => {
+                    const val = metricRaw(row, metric)
+                    const pct = Math.max(2, Math.round((val / maxVal) * 1000) / 10)
+                    return <div key={row.server} className={row.highlight ? "chart-row is-highlight" : "chart-row"}>
+                        <span className="chart-lang">{row.server}</span>
+                        <div className="chart-track" aria-hidden="true">
+                            <div className="chart-fill" style={{ width: pct + "%" }} />
+                        </div>
+                        <span className="chart-val tnum">
+                            {formatMetricValue(row, metric, suite)}
+                        </span>
+                    </div>
+                })}
+            </div>
+
+            <div className="chart-note">
+                <span>{suite.note}</span>
+                {!compact && <div>
+                    <button type="button" className="code-action-btn" onClick={() => setShowEnv(!showEnv)}>
+                        <i className={showEnv ? "ri-arrow-up-s-line" : "ri-arrow-down-s-line"} aria-hidden="true" />
+                        <span>{showEnv ? "Hide environment & caveats" : "Environment & caveats"}</span>
+                    </button>
+                </div>}
+                {showEnv && !compact && <div>
+                    <div className="tnum">Hardware: {BENCH_ENV.cpu} / {BENCH_ENV.ram} / {BENCH_ENV.os}</div>
+                    <div>Driver: {BENCH_ENV.driver}</div>
+                    <ul>
+                        {BENCH_ENV.caveats.map((c, idx) => <li key={idx}>{c}</li>)}
+                    </ul>
+                </div>}
+            </div>
+        </div>
+    </div>
+}
