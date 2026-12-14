@@ -2,6 +2,7 @@
 
 import net
 import cancel
+import json
 import protocol.http_codec
 
 ## Single WHATWG Server-Sent Event record with optional ID, event type, retry interval, and multi-line data payload.
@@ -58,6 +59,162 @@ func sseResponseHeaders(extraHeaders: str) -> str {
 ## @returns SSE heartbeat frame string.
 func sseHeartbeatFrame() -> str {
     return ": heartbeat\n\n"
+}
+
+## Parses a client `Last-Event-ID` HTTP header value into a positive sequence number, or `0` when absent or invalid.
+## @param headerVal Raw `Last-Event-ID` header value.
+## @returns Parsed positive event ID, or `0`.
+func parseLastEventId(headerVal: str) -> int {
+    trimmed = headerVal.trim()
+    if len(trimmed) == 0 { return 0 }
+    v = trimmed.toInt()
+    if v < 0 { return 0 }
+    return v
+}
+
+## Builds an `SseEvent` whose `data` field is a deterministic JSON object encoded from `fields`.
+## @param id Optional event identifier for `Last-Event-ID` resumption.
+## @param eventType Named SSE event type.
+## @param fields String key-value map serialized as JSON.
+## @returns Populated `SseEvent`.
+func sseJsonEvent(id: str, eventType: str, fields: Map<str, str>) -> SseEvent {
+    obj = json.object()
+    ks = fields.keys()
+    ks.sort()
+    for i in range(len(ks)) {
+        k = ks[i]
+        obj.setStr(k, fields[k])
+    }
+    return SseEvent(id, eventType, obj.stringify(), 0)
+}
+
+## RAII single-client Server-Sent Events stream writer supporting structured JSON/Map events, auto-incrementing IDs, heartbeats, and `with` cleanup.
+class SseStream {
+    fd: int
+    owned: bool
+    closed: bool
+    nextId: int
+
+    ## Initializes an SSE stream over `fd` (prefer `openSseStream` to transmit HTTP 200 SSE headers automatically).
+    ## @param fd Connected client TCP socket descriptor.
+    ## @param owned True when `close()` should close `fd`.
+    func init(fd: int, owned: bool) {
+        this.fd = fd
+        this.owned = owned
+        this.closed = fd < 0
+        this.nextId = 1
+    }
+
+    ## Returns true if the stream is open and the remote peer has not closed the socket.
+    ## @returns True while writable.
+    func isOpen() -> bool {
+        if this.closed || this.fd < 0 { return false }
+        if net.peerClosed(this.fd) {
+            this.closed = true
+            return false
+        }
+        return true
+    }
+
+    ## Sends an SSE event with an explicit ID, event type, and payload string.
+    ## @param id Event ID string (or empty to omit).
+    ## @param eventType Named SSE event type.
+    ## @param data Event payload text.
+    ## @returns True on successful write.
+    func sendWithId(id: str, eventType: str, data: str) -> bool {
+        if !this.isOpen() { return false }
+        frame = SseEvent(id, eventType, data, 0).encode()
+        if net.writeAllFd(this.fd, frame) < 0 {
+            this.closed = true
+            return false
+        }
+        return true
+    }
+
+    ## Sends an SSE event using an auto-incrementing sequence ID.
+    ## @param eventType Named SSE event type.
+    ## @param data Event payload text.
+    ## @returns True on successful write.
+    func send(eventType: str, data: str) -> bool {
+        eid = this.nextId
+        this.nextId += 1
+        return this.sendWithId(str(eid), eventType, data)
+    }
+
+    ## Serializes a `Json` value and writes it as a named SSE event with auto-incrementing ID.
+    ## @param eventType Named SSE event type.
+    ## @param val Structured `Json` payload.
+    ## @returns True on successful write.
+    func sendJson(eventType: str, val: Json) -> bool {
+        return this.send(eventType, val.stringify())
+    }
+
+    ## Encodes a `Map<str, str>` as JSON and writes it as a named SSE event with auto-incrementing ID.
+    ## @param eventType Named SSE event type.
+    ## @param fields String key-value map.
+    ## @returns True on successful write.
+    func sendMap(eventType: str, fields: Map<str, str>) -> bool {
+        eid = this.nextId
+        this.nextId += 1
+        frame = sseJsonEvent(str(eid), eventType, fields).encode()
+        if !this.isOpen() { return false }
+        if net.writeAllFd(this.fd, frame) < 0 {
+            this.closed = true
+            return false
+        }
+        return true
+    }
+
+    ## Sends a reconnection delay directive (`retry: <ms>\n\n`) to the EventSource client.
+    ## @param retryMs Client reconnect interval in milliseconds.
+    ## @returns True on successful write.
+    func sendRetry(retryMs: int) -> bool {
+        if !this.isOpen() || retryMs <= 0 { return false }
+        if net.writeAllFd(this.fd, "retry: " + str(retryMs) + "\n\n") < 0 {
+            this.closed = true
+            return false
+        }
+        return true
+    }
+
+    ## Sends a comment-only `: heartbeat` keep-alive frame to prevent proxy idle timeouts.
+    ## @returns True on successful write.
+    func heartbeat() -> bool {
+        if !this.isOpen() { return false }
+        if net.writeAllFd(this.fd, sseHeartbeatFrame()) < 0 {
+            this.closed = true
+            return false
+        }
+        return true
+    }
+
+    ## Closes this SSE stream (and closes `fd` when `owned` is true) idempotently (enables `with openSseStream(fd, "") as s { ... }`).
+    func close() -> nil {
+        if !this.closed {
+            this.closed = true
+            if this.owned && this.fd >= 0 {
+                net.closeFd(this.fd)
+            }
+            this.fd = -1
+        }
+    }
+
+    ## Deterministic scope-exit destructor ensuring owned SSE descriptors are never leaked.
+    func deinit() {
+        this.close()
+    }
+}
+
+## Writes HTTP/1.1 `text/event-stream` response headers to `fd` and returns an RAII `SseStream` owning `fd`.
+## @param fd Connected client TCP socket descriptor.
+## @param extraHeaders Optional additional response headers terminated with `\r\n`.
+## @returns Open `SseStream` (check `isOpen()` if header write failed).
+func openSseStream(fd: int, extraHeaders: str) -> SseStream {
+    if fd < 0 { return SseStream(-1, false) }
+    if net.writeAllFd(fd, sseResponseHeaders(extraHeaders)) < 0 {
+        return SseStream(-1, false)
+    }
+    return SseStream(fd, true)
 }
 
 ## Cooperative stackful side coroutine yielding a bounded sequence of SSE frames without buffering the stream in memory.
@@ -149,16 +306,19 @@ func pumpSseSideStream(fd: int, gen: side<str>, cancelHandle: int) -> int {
     return sent
 }
 
-## In-memory SSE topic broker supporting multiple subscribers, replay history for `Last-Event-ID`, and automatic dead-peer eviction.
+## In-memory SSE topic broker supporting global and per-topic channels, `Last-Event-ID` replay history, structured JSON/Map events, dead-peer pruning, and RAII `with` lifecycle.
 class SseBroker {
     maxHistory: int
     nextSeq: int
     historyIds: list<int>
     historyFrames: list<str>
     subscriberFds: list<int>
+    topicSubs: Map<str, list<int>>
+    topicHistIds: Map<str, list<int>>
+    topicHistFrames: Map<str, list<str>>
 
     ## Initializes an SSE pub/sub broker with bounded replay history.
-    ## @param maxHistory Maximum number of recent events retained for `Last-Event-ID` catch-up.
+    ## @param maxHistory Maximum number of recent events retained per stream for `Last-Event-ID` catch-up.
     func init(maxHistory: int) {
         mh = maxHistory
         if mh <= 0 { mh = 64 }
@@ -167,12 +327,15 @@ class SseBroker {
         this.historyIds = list<int>()
         this.historyFrames = list<str>()
         this.subscriberFds = list<int>()
+        this.topicSubs = Map<str, list<int>>()
+        this.topicHistIds = Map<str, list<int>>()
+        this.topicHistFrames = Map<str, list<str>>()
     }
 
-    ## Registers a client socket as an active SSE subscriber and replays any missed events after `lastEventId`.
+    ## Registers a client socket as an active global SSE subscriber and replays any missed events after `lastEventId`.
     ## @param fd Client TCP socket file descriptor.
     ## @param lastEventId Last received event ID from `Last-Event-ID` header, or `0` for none.
-    ## @returns Number of replayed historical events delivered immediately.
+    ## @returns Number of replayed historical events delivered immediately, or `-1` on header write error.
     func subscribe(fd: int, lastEventId: int) -> int {
         if net.writeAllFd(fd, sseResponseHeaders("")) < 0 { return -1 }
         this.subscriberFds.push(fd)
@@ -188,7 +351,90 @@ class SseBroker {
         return replayed
     }
 
-    ## Publishes a new SSE event to replay history and broadcasts it to every connected subscriber, pruning closed sockets.
+    ## Registers a client socket on a named topic without writing HTTP headers (for joining additional topics on an already-upgraded SSE stream) and replays missed topic events after `lastEventId`.
+    ## @param topic Logical topic or channel name (e.g. `"orders"`, `"room:general"`).
+    ## @param fd Client TCP socket file descriptor.
+    ## @param lastEventId Last received event ID from `Last-Event-ID`, or `0`.
+    ## @returns Number of replayed historical events delivered immediately.
+    func joinTopicRaw(topic: str, fd: int, lastEventId: int) -> int {
+        if topic == "" || fd < 0 { return -1 }
+        if !this.topicSubs.has(topic) {
+            this.topicSubs[topic] = list<int>()
+        }
+        subs = this.topicSubs[topic]
+        exists = false
+        for i in range(len(subs)) {
+            if subs[i] == fd {
+                exists = true
+                break
+            }
+        }
+        if !exists {
+            subs.push(fd)
+            this.topicSubs[topic] = subs
+        }
+        replayed = 0
+        if lastEventId > 0 && this.topicHistIds.has(topic) {
+            ids = this.topicHistIds[topic]
+            frames = this.topicHistFrames[topic]
+            for i in range(len(ids)) {
+                if ids[i] > lastEventId {
+                    if net.writeAllFd(fd, frames[i]) < 0 { break }
+                    replayed += 1
+                }
+            }
+        }
+        return replayed
+    }
+
+    ## Writes HTTP/1.1 SSE response headers to `fd`, subscribes it to `topic`, and replays missed topic events after `lastEventId`.
+    ## @param topic Logical topic or channel name.
+    ## @param fd Client TCP socket file descriptor.
+    ## @param lastEventId Last received event ID from `Last-Event-ID`, or `0`.
+    ## @returns Number of replayed events delivered, or `-1` on header write error.
+    func joinTopic(topic: str, fd: int, lastEventId: int) -> int {
+        if topic == "" || fd < 0 { return -1 }
+        if net.writeAllFd(fd, sseResponseHeaders("")) < 0 { return -1 }
+        return this.joinTopicRaw(topic, fd, lastEventId)
+    }
+
+    ## Removes `fd` from a specific topic and prunes the topic list when empty.
+    ## @param topic Target topic name.
+    ## @param fd Client socket descriptor.
+    ## @returns True if `fd` was removed from `topic`.
+    func leaveTopic(topic: str, fd: int) -> bool {
+        if !this.topicSubs.has(topic) { return false }
+        subs = this.topicSubs[topic]
+        kept = list<int>()
+        removed = false
+        for i in range(len(subs)) {
+            if subs[i] == fd { removed = true }
+            else { kept.push(subs[i]) }
+        }
+        if !removed { return false }
+        if len(kept) == 0 {
+            this.topicSubs.delete(topic)
+        } else {
+            this.topicSubs[topic] = kept
+        }
+        return true
+    }
+
+    ## Unsubscribes `fd` from both the global stream and every joined topic (safe inside `out { broker.unsubscribe(fd) }`).
+    ## @param fd Client socket descriptor to remove.
+    func unsubscribe(fd: int) -> nil {
+        keptGlobal = list<int>()
+        for i in range(len(this.subscriberFds)) {
+            if this.subscriberFds[i] != fd { keptGlobal.push(this.subscriberFds[i]) }
+        }
+        this.subscriberFds = keptGlobal
+        tks = this.topicSubs.keys()
+        for i in range(len(tks)) {
+            this.leaveTopic(tks[i], fd)
+        }
+    }
+
+    ## Publishes a new SSE event to global replay history and broadcasts it to every global subscriber, pruning closed sockets.
     ## @param eventType Named SSE event type.
     ## @param data Event payload text.
     ## @returns Number of active subscribers that received the broadcast.
@@ -199,7 +445,6 @@ class SseBroker {
         frame = ev.encode()
 
         if len(this.historyIds) >= this.maxHistory {
-            # Evict oldest entry while preserving order
             newIds = list<int>()
             newFrames = list<str>()
             for i in range(1, len(this.historyIds)) {
@@ -226,14 +471,116 @@ class SseBroker {
         return delivered
     }
 
-    ## Returns the current count of connected subscribers.
-    ## @returns Active subscriber count.
+    ## Serializes a `Json` value and broadcasts it to all global SSE subscribers.
+    ## @param eventType Named SSE event type.
+    ## @param val Structured `Json` payload.
+    ## @returns Number of active subscribers delivered.
+    func publishJson(eventType: str, val: Json) -> int {
+        return this.publish(eventType, val.stringify())
+    }
+
+    ## Encodes a `Map<str, str>` as JSON and broadcasts it to all global SSE subscribers.
+    ## @param eventType Named SSE event type.
+    ## @param fields String key-value map.
+    ## @returns Number of active subscribers delivered.
+    func publishMap(eventType: str, fields: Map<str, str>) -> int {
+        obj = json.object()
+        ks = fields.keys()
+        ks.sort()
+        for i in range(len(ks)) { obj.setStr(ks[i], fields[ks[i]]) }
+        return this.publish(eventType, obj.stringify())
+    }
+
+    ## Publishes an SSE event scoped to `topic`, retaining bounded per-topic replay history and pruning disconnected peers.
+    ## @param topic Target topic name.
+    ## @param eventType Named SSE event type.
+    ## @param data Event payload text.
+    ## @returns Number of active topic subscribers delivered.
+    func publishTopic(topic: str, eventType: str, data: str) -> int {
+        if topic == "" { return 0 }
+        eid = this.nextSeq
+        this.nextSeq += 1
+        frame = SseEvent(str(eid), eventType, data, 0).encode()
+
+        if !this.topicHistIds.has(topic) {
+            this.topicHistIds[topic] = list<int>()
+            this.topicHistFrames[topic] = list<str>()
+        }
+        hIds = this.topicHistIds[topic]
+        hFrames = this.topicHistFrames[topic]
+        if len(hIds) >= this.maxHistory {
+            newIds = list<int>()
+            newFrames = list<str>()
+            for i in range(1, len(hIds)) {
+                newIds.push(hIds[i])
+                newFrames.push(hFrames[i])
+            }
+            hIds = newIds
+            hFrames = newFrames
+        }
+        hIds.push(eid)
+        hFrames.push(frame)
+        this.topicHistIds[topic] = hIds
+        this.topicHistFrames[topic] = hFrames
+
+        if !this.topicSubs.has(topic) { return 0 }
+        subs = this.topicSubs[topic]
+        alive = list<int>()
+        delivered = 0
+        for i in range(len(subs)) {
+            sfd = subs[i]
+            if net.peerClosed(sfd) { continue }
+            if net.writeAllFd(sfd, frame) >= 0 {
+                alive.push(sfd)
+                delivered += 1
+            }
+        }
+        if len(alive) == 0 {
+            this.topicSubs.delete(topic)
+        } else {
+            this.topicSubs[topic] = alive
+        }
+        return delivered
+    }
+
+    ## Serializes a `Json` value and publishes it to `topic`.
+    ## @param topic Target topic name.
+    ## @param eventType Named SSE event type.
+    ## @param val Structured `Json` payload.
+    ## @returns Number of active topic subscribers delivered.
+    func publishTopicJson(topic: str, eventType: str, val: Json) -> int {
+        return this.publishTopic(topic, eventType, val.stringify())
+    }
+
+    ## Encodes a `Map<str, str>` as JSON and publishes it to `topic`.
+    ## @param topic Target topic name.
+    ## @param eventType Named SSE event type.
+    ## @param fields String key-value map.
+    ## @returns Number of active topic subscribers delivered.
+    func publishTopicMap(topic: str, eventType: str, fields: Map<str, str>) -> int {
+        obj = json.object()
+        ks = fields.keys()
+        ks.sort()
+        for i in range(len(ks)) { obj.setStr(ks[i], fields[ks[i]]) }
+        return this.publishTopic(topic, eventType, obj.stringify())
+    }
+
+    ## Returns the current count of connected global subscribers.
+    ## @returns Active global subscriber count.
     func subscriberCount() -> int {
         return len(this.subscriberFds)
     }
 
-    ## Sends a keep-alive heartbeat comment to every active subscriber and prunes dead connections.
-    ## @returns Count of subscribers still alive after heartbeat.
+    ## Returns the current count of connected subscribers in `topic`.
+    ## @param topic Topic name.
+    ## @returns Active subscriber count for `topic`.
+    func topicSubscriberCount(topic: str) -> int {
+        if !this.topicSubs.has(topic) { return 0 }
+        return len(this.topicSubs[topic])
+    }
+
+    ## Sends a keep-alive heartbeat comment to every active global and topic subscriber and prunes dead connections.
+    ## @returns Count of global subscribers still alive after heartbeat.
     func broadcastHeartbeat() -> int {
         hb = sseHeartbeatFrame()
         alive = list<int>()
@@ -244,6 +591,36 @@ class SseBroker {
             }
         }
         this.subscriberFds = alive
+        tks = this.topicSubs.keys()
+        for ti in range(len(tks)) {
+            tk = tks[ti]
+            subs = this.topicSubs[tk]
+            tAlive = list<int>()
+            for si in range(len(subs)) {
+                sfd = subs[si]
+                if net.writeAllFd(sfd, hb) >= 0 {
+                    tAlive.push(sfd)
+                }
+            }
+            if len(tAlive) == 0 {
+                this.topicSubs.delete(tk)
+            } else {
+                this.topicSubs[tk] = tAlive
+            }
+        }
         return len(alive)
+    }
+
+    ## Clears all subscriber lists and replay histories idempotently (enables `with SseBroker(64) as broker { ... }`).
+    func close() -> nil {
+        this.subscriberFds = list<int>()
+        this.historyIds = list<int>()
+        this.historyFrames = list<str>()
+        tks = this.topicSubs.keys()
+        for i in range(len(tks)) { this.topicSubs.delete(tks[i]) }
+        hks = this.topicHistIds.keys()
+        for i in range(len(hks)) { this.topicHistIds.delete(hks[i]) }
+        fks = this.topicHistFrames.keys()
+        for i in range(len(fks)) { this.topicHistFrames.delete(fks[i]) }
     }
 }

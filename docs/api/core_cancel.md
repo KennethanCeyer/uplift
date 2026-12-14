@@ -110,13 +110,29 @@ Derives a linked child cancellation context with an additional timeout deadline 
 
 **Returns:** Newly allocated child CancelContext with deadline bound.
 
+#### `close`
+
+```up
+func close()
+```
+
+Releases the underlying native cancellation token idempotently (enables `with ctx as c { ... }`).
+
+#### `deinit`
+
+```up
+func deinit()
+```
+
+Deterministic scope-exit destructor ensuring owned cancellation tokens are never leaked.
+
 #### `release`
 
 ```up
 func release()
 ```
 
-Releases the underlying native cancellation token when owned by this wrapper.
+Alias for `close()` kept for backward compatibility.
 
 ### `GracefulShutdown`
 
@@ -184,13 +200,29 @@ Begins draining new requests and waits up to `graceMs` milliseconds for in-fligh
 
 **Returns:** True if all in-flight requests drained cleanly before the grace deadline.
 
+#### `close`
+
+```up
+func close()
+```
+
+Releases all underlying atomic and cancellation handles idempotently (enables `with GracefulShutdown() as gs { ... }`).
+
+#### `deinit`
+
+```up
+func deinit()
+```
+
+Deterministic scope-exit destructor ensuring native shutdown handles are reclaimed.
+
 #### `release`
 
 ```up
 func release()
 ```
 
-Releases all underlying atomic and cancellation handles.
+Alias for `close()` kept for backward compatibility.
 
 ## Functions
 

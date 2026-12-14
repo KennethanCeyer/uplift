@@ -3,8 +3,11 @@
 import net
 import file
 import cancel
-import SseEvent, sseResponseHeaders, sseHeartbeatFrame, sseEventGenerator, chunkedPayloadGenerator, pumpSseSideStream, SseBroker from protocol.sse
-import WsOpcode, WsFrame, wsComputeAcceptKey, wsHandshakeResponse, wsEncodeFrame, wsDecodeFrame, TcpSocket, UdpSocket from protocol.socket
+import json
+import SseEvent, SseStream, sseResponseHeaders, sseHeartbeatFrame, parseLastEventId, sseJsonEvent, openSseStream, sseEventGenerator, chunkedPayloadGenerator, pumpSseSideStream, SseBroker from protocol.sse
+import WsOpcode, WsMsgKind, WsFrame, WsMessage, WsConn, WsHub, WsSession, wsComputeAcceptKey, wsHandshakeResponse, wsEncodeFrame, wsDecodeFrame, wsEncodeMapJson, wsEncodeListJson, wsEncodeEventJson, wsAccept, TcpSocket, UdpSocket from protocol.socket
+import newCancelContext, GracefulShutdown from core.cancel
+import newHttpServer from runtime.server
 import sanitizeStaticPath, computeStaticEtag, serveStaticFileZeroCopy, StaticFileCache from runtime.static_files
 import parseHttpRequest from protocol.http_parser
 
@@ -308,4 +311,268 @@ test "static file zero-copy sendfile etag 304 range 206 416 and traversal guard"
     net.closeFd(c8)
 
     net.closeFd(lfd)
+}
+
+test "websocket hub casts join leave structured payloads recv loop and with session lifecycle" {
+    # Structured payload encoders and WsMessage accessors
+    fields = Map<str, str>()
+    fields["room"] = "general"
+    fields["user"] = "alice"
+    assertEq(wsEncodeMapJson(fields), "{\"room\":\"general\",\"user\":\"alice\"}")
+    assertEq(wsEncodeListJson(["a", "b"]), "[\"a\",\"b\"]")
+    assertEq(wsEncodeEventJson("chat", "{\"text\":\"hi\"}"), "{\"event\":\"chat\",\"data\":{\"text\":\"hi\"}}")
+    assertEq(wsEncodeEventJson("notice", "welcome"), "{\"event\":\"notice\",\"data\":\"welcome\"}")
+
+    jm = WsMessage(1, "{\"action\":\"join\",\"room\":\"dev\",\"seq\":7,\"ok\":true}", "u1")
+    assertTrue(jm.isText())
+    assertFalse(jm.isBinary())
+    assertFalse(jm.isClose())
+    assertTrue(jm.asJson().isValid())
+    assertEq(jm.jsonStr("action"), "join")
+    assertEq(jm.jsonInt("seq"), 7)
+    assertTrue(jm.jsonBool("ok"))
+    assertEq(jm.jsonStr("missing"), "")
+    assertEq(jm.jsonInt("missing"), 0)
+    assertFalse(jm.jsonBool("missing"))
+
+    bm = WsMessage(2, "raw-bytes", "u1")
+    assertTrue(bm.isBinary())
+    cm = WsMessage(8, "", "u1")
+    assertTrue(cm.isClose())
+
+    # Live loopback sockets testing wsAccept, WsConn, WsHub casts, join/leave, and WsSession with-block RAII
+    lfd = net.listenBlocking("127.0.0.1", 0, 32)
+    out { net.closeFd(lfd) }
+    port = net.port(lfd)
+
+    c1 = net.connect("127.0.0.1", port)
+    s1 = net.accept(lfd)
+    c2 = net.connect("127.0.0.1", port)
+    s2 = net.accept(lfd)
+    c3 = net.connect("127.0.0.1", port)
+    s3 = net.accept(lfd)
+    out {
+        net.closeFd(c1)
+        net.closeFd(c2)
+        net.closeFd(c3)
+    }
+
+    # Verify wsAccept handshake + WsConn structured senders & buffered pollMessages
+    wOpt1 = wsAccept("alice", s1, "dGhlIHNhbXBsZSBub25jZQ==")
+    assertTrue(wOpt1 != nil)
+    hs1 = net.readFd(c1, 1024)
+    assertTrue(hs1.contains("101 Switching Protocols"))
+
+    with WsHub() as hub {
+        with wOpt1.expect("ws1") as ws1 {
+            ws1.setMeta("role", "admin")
+            assertEq(ws1.getMeta("role"), "admin")
+            assertEq(ws1.getMeta("absent"), "")
+
+            with WsConn("bob", s2) as ws2 {
+                with hub.openSession(WsConn("carol", s3), "general") as sess3 {
+                    assertEq(sess3.id(), "carol")
+                    assertTrue(sess3.isOpen())
+                    assertEq(len(sess3.rooms()), 1)
+
+                    hub.connect(ws1)
+                    hub.connect(ws2)
+                    assertEq(hub.connectionCount(), 3)
+                    assertTrue(hub.hasConn("alice"))
+
+                    assertTrue(hub.join("alice", "general"))
+                    assertFalse(hub.join("alice", "general"))
+                    assertTrue(hub.join("bob", "general"))
+                    assertTrue(hub.join("bob", "alerts"))
+                    assertTrue(sess3.join("alerts"))
+                    assertEq(hub.roomCount(), 2)
+                    assertEq(hub.memberCount("general"), 3)
+                    assertTrue(hub.hasMember("alerts", "carol"))
+                    assertEq(len(hub.members("general")), 3)
+                    assertEq(len(hub.roomsOf("bob")), 2)
+
+                    # 1. Unicast (text, binary, json, event)
+                    assertTrue(hub.unicast("alice", "hello-alice"))
+                    assertTrue(hub.unicastBinary("alice", "BIN"))
+                    jo = json.object()
+                    jo.setStr("k", "v")
+                    assertTrue(hub.unicastJson("alice", jo))
+                    assertTrue(hub.unicastEvent("alice", "dm", "{\"from\":\"bob\"}"))
+                    assertFalse(hub.unicast("ghost", "nope"))
+                    rx1 = net.readFd(c1, 4096)
+                    assertTrue(rx1.contains("hello-alice"))
+                    assertTrue(rx1.contains("BIN"))
+                    assertTrue(rx1.contains("\"k\":\"v\""))
+                    assertTrue(rx1.contains("\"event\":\"dm\""))
+
+                    # 2. Broadcast & BroadcastExcept
+                    assertEq(hub.broadcast("global-ping"), 3)
+                    assertEq(hub.broadcastBinary("B2"), 3)
+                    assertEq(hub.broadcastJson(jo), 3)
+                    assertEq(hub.broadcastEvent("sys", "up"), 3)
+                    assertEq(hub.broadcastExcept("alice", "not-for-alice"), 2)
+                    assertEq(hub.broadcastExceptEvent("alice", "ev", "ex"), 2)
+                    rx1b = net.readFd(c1, 4096)
+                    rx2b = net.readFd(c2, 4096)
+                    rx3b = net.readFd(c3, 4096)
+                    assertTrue(rx1b.contains("global-ping"))
+                    assertFalse(rx1b.contains("not-for-alice"))
+                    assertTrue(rx2b.contains("not-for-alice"))
+                    assertTrue(rx3b.contains("not-for-alice"))
+
+                    # 3. Roomcast & RoomcastExcept
+                    assertEq(hub.roomcast("alerts", "alert-1"), 2)
+                    assertEq(hub.roomcastBinary("alerts", "AB"), 2)
+                    assertEq(hub.roomcastJson("alerts", jo), 2)
+                    assertEq(hub.roomcastEvent("alerts", "warn", "cpu"), 2)
+                    assertEq(hub.roomcastExcept("general", "bob", "from-bob"), 2)
+                    assertEq(hub.roomcastExceptEvent("general", "bob", "typing", "bob"), 2)
+                    rx2r = net.readFd(c2, 4096)
+                    rx3r = net.readFd(c3, 4096)
+                    assertTrue(rx2r.contains("alert-1"))
+                    assertFalse(rx2r.contains("from-bob"))
+                    assertTrue(rx3r.contains("from-bob"))
+                    assertTrue(rx3r.contains("alert-1"))
+                    # Drain c1 so buffers stay clean
+                    net.readFd(c1, 4096)
+
+                    # 4. Multicast (explicit list + deduplicated multi-room)
+                    assertEq(hub.multicast(["alice", "bob", "alice"], "multi-2"), 2)
+                    assertEq(hub.multicastEvent(["alice", "carol"], "sync", "ok"), 2)
+                    assertEq(hub.multicastRooms(["general", "alerts"], "carol", "dedup-2"), 2)
+                    rx1m = net.readFd(c1, 4096)
+                    rx2m = net.readFd(c2, 4096)
+                    rx3m = net.readFd(c3, 4096)
+                    assertTrue(rx1m.contains("multi-2") && rx1m.contains("dedup-2"))
+                    assertTrue(rx2m.contains("multi-2") && rx2m.contains("dedup-2"))
+                    assertTrue(rx3m.contains("\"event\":\"sync\"") && !rx3m.contains("dedup-2"))
+
+                    # 5. WsSession convenience methods & WsConn structured send + recv loop (Ping->Pong + coalesced frames)
+                    assertTrue(sess3.reply("ok") > 0)
+                    assertTrue(sess3.replyJson(jo) > 0)
+                    assertTrue(sess3.replyMap(fields) > 0)
+                    assertTrue(sess3.replyEvent("ack", "1") > 0)
+                    assertEq(sess3.roomcast("alerts", "s-room"), 2)
+                    assertEq(sess3.roomcastOthers("alerts", "s-others"), 1)
+                    assertEq(sess3.broadcast("s-all"), 3)
+                    assertEq(sess3.broadcastOthers("s-bothers"), 2)
+                    assertTrue(ws1.sendMap(fields) > 0)
+                    assertTrue(ws1.sendList(["x", "y"]) > 0)
+                    assertTrue(ws1.sendJson(jo) > 0)
+                    assertTrue(ws1.sendEvent("pinged", "ok") > 0)
+                    assertTrue(ws1.sendPing("hb") > 0)
+                    assertTrue(ws1.sendRawFrame(wsEncodeFrame(1, "raw-ok", true)) > 0)
+
+                    # Client sends coalesced Ping + two Text frames -> server drains via pollMessages & auto-Pongs
+                    net.setNonBlocking(ws1.fd, true)
+                    net.writeAllFd(c1, wsEncodeFrame(9, "p1", true) + wsEncodeFrame(1, "m1", true) + wsEncodeFrame(1, "m2", true))
+                    batch = ws1.pollMessages(8)
+                    assertEq(len(batch), 2)
+                    assertEq(batch[0].data, "m1")
+                    assertEq(batch[1].data, "m2")
+
+                    # Leave room & verify pruning
+                    assertTrue(sess3.leave("alerts"))
+                    assertFalse(hub.hasMember("alerts", "carol"))
+                    assertEq(hub.memberCount("alerts"), 1)
+                    leftBob = hub.leaveAll("bob")
+                    assertEq(len(leftBob), 2)
+                    assertEq(hub.roomCount(), 1)
+                }
+                # WsSession exited `with` -> carol automatically disconnected and closed!
+                assertFalse(hub.hasConn("carol"))
+                assertEq(hub.connectionCount(), 2)
+                hub.disconnect("bob")
+            }
+            hub.disconnect("alice")
+        }
+        assertEq(hub.connectionCount(), 0)
+        assertEq(hub.roomCount(), 0)
+    }
+}
+
+test "sse stream and topic broker with last-event-id replay and with RAII lifecycles" {
+    assertEq(parseLastEventId(""), 0)
+    assertEq(parseLastEventId("  42 "), 42)
+    assertEq(parseLastEventId("-5"), 0)
+
+    evFields = Map<str, str>()
+    evFields["status"] = "paid"
+    evFields["order"] = "99"
+    jEv = sseJsonEvent("10", "order.updated", evFields)
+    jEnc = jEv.encode()
+    assertTrue(jEnc.contains("id: 10\n"))
+    assertTrue(jEnc.contains("event: order.updated\n"))
+    assertTrue(jEnc.contains("{\"order\":\"99\",\"status\":\"paid\"}"))
+
+    lfd = net.listenBlocking("127.0.0.1", 0, 16)
+    out { net.closeFd(lfd) }
+    port = net.port(lfd)
+
+    # SseStream with-block RAII lifecycle
+    c1 = net.connect("127.0.0.1", port)
+    s1 = net.accept(lfd)
+    out { net.closeFd(c1) }
+    with openSseStream(s1, "X-Stream: demo\r\n") as stream {
+        assertTrue(stream.isOpen())
+        assertTrue(stream.sendRetry(2500))
+        assertTrue(stream.send("tick", "hello"))
+        jo = json.object()
+        jo.setInt("n", 3)
+        assertTrue(stream.sendJson("metric", jo))
+        assertTrue(stream.sendMap("order", evFields))
+        assertTrue(stream.heartbeat())
+    }
+    rx1 = net.readFd(c1, 8192)
+    assertTrue(rx1.contains("X-Stream: demo"))
+    assertTrue(rx1.contains("retry: 2500"))
+    assertTrue(rx1.contains("event: tick"))
+    assertTrue(rx1.contains("\"n\":3"))
+    assertTrue(rx1.contains("\"status\":\"paid\""))
+    assertTrue(rx1.contains(": heartbeat"))
+
+    # Topic-scoped SseBroker with replay & out-block unsubscribe
+    c2 = net.connect("127.0.0.1", port)
+    s2 = net.accept(lfd)
+    out {
+        net.closeFd(s2)
+        net.closeFd(c2)
+    }
+    with SseBroker(3) as broker {
+        broker.publishTopic("orders", "created", "o1")
+        broker.publishTopic("orders", "created", "o2")
+        broker.publishTopic("orders", "created", "o3")
+        replayed = broker.joinTopic("orders", s2, 1)
+        out { broker.unsubscribe(s2) }
+        assertEq(replayed, 2)
+        assertEq(broker.topicSubscriberCount("orders"), 1)
+        assertEq(broker.publishTopicMap("orders", "paid", evFields), 1)
+        jo2 = json.object()
+        jo2.setStr("k", "v")
+        assertEq(broker.publishTopicJson("orders", "sync", jo2), 1)
+        assertEq(broker.publishJson("global", jo2), 0)
+        assertEq(broker.publishMap("global", evFields), 0)
+        broker.broadcastHeartbeat()
+        assertTrue(broker.leaveTopic("orders", s2))
+        assertEq(broker.topicSubscriberCount("orders"), 0)
+    }
+    rx2 = net.readFd(c2, 8192)
+    assertTrue(rx2.contains("o2") && rx2.contains("o3") && rx2.contains("\"status\":\"paid\""))
+
+    # Verify core resource classes work cleanly with `with` (zero manual release())
+    with newCancelContext() as root {
+        with root.deriveTimeout(500) as req {
+            assertFalse(req.isCancelled())
+            root.triggerWithReason("done")
+            assertTrue(req.isCancelled())
+        }
+    }
+    with GracefulShutdown() as gs {
+        assertTrue(gs.enterRequest())
+        out { gs.leaveRequest() }
+        assertEq(gs.inFlightCount(), 1)
+    }
+    with newHttpServer("127.0.0.1", 0, 1) as srv {
+        assertTrue(srv.bind() > 0)
+    }
 }

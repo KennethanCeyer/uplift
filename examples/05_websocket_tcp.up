@@ -1,34 +1,80 @@
-##! Example 05: Multi-worker raw TCP echo and RFC 6455 WebSocket server using non-blocking asyncio epoll workers.
+##! Example 05: WebSocket room hub (unicast, broadcast, roomcast, multicast, join/leave), raw TCP echo, and `with` / `out` lifecycle safety.
 
 import os
+import net
+import WsConn, WsHub, wsEncodeFrame from protocol.socket
 import newHttpServer, newTcpEchoServer from runtime.server
 
-func main() {
-    mode = "tcp"
-    if len(os.args()) > 1 && os.args()[1] == "--ws" { mode = "ws" }
+func runRoomHubDemo() -> nil {
+    lfd = net.listenBlocking("127.0.0.1", 0, 16)
+    out { net.closeFd(lfd) }
+    port = net.port(lfd)
 
-    if mode == "ws" {
-        srv = newHttpServer("127.0.0.1", 8083, 4)
-        port = srv.bind()
-        if port < 0 {
-            print("Failed to bind 127.0.0.1:8083")
-            os.exit(1)
+    cAlice = net.connect("127.0.0.1", port)
+    sAlice = net.accept(lfd)
+    cBob = net.connect("127.0.0.1", port)
+    sBob = net.accept(lfd)
+    out {
+        net.closeFd(cAlice)
+        net.closeFd(cBob)
+    }
+
+    with WsHub() as hub {
+        with hub.openSession(WsConn("alice", sAlice), "lobby") as alice {
+            with hub.openSession(WsConn("bob", sBob), "lobby") as bob {
+                alice.join("alerts")
+                # Unicast, roomcast-except-sender, and global broadcast
+                hub.unicastEvent("alice", "welcome", "{\"role\":\"host\"}")
+                sentRoom = alice.roomcastOthers("lobby", "{\"from\":\"alice\",\"text\":\"hi lobby\"}")
+                sentAll = hub.broadcastEvent("system.notice", "maintenance at 02:00 UTC")
+                print("WsHub demo: rooms=" + str(hub.roomCount()) + " roomcastOthers=" + str(sentRoom) + " broadcast=" + str(sentAll))
+
+                # Structured receive loop over buffered frames
+                net.setNonBlocking(bob.conn.fd, true)
+                net.writeAllFd(cBob, wsEncodeFrame(1, "{\"action\":\"say\",\"text\":\"hello\"}", true))
+                msgs = bob.pollMessages(16)
+                for i in range(len(msgs)) {
+                    print("Received action=" + msgs[i].jsonStr("action") + " text=" + msgs[i].jsonStr("text"))
+                }
+            }
         }
-        print("uplift WebSocket echo server listening on ws://127.0.0.1:" + str(port) + "/ws")
-        srv.serveBlocking(true)
-        srv.release()
+    }
+}
+
+func main() {
+    mode = "demo"
+    if len(os.args()) > 1 {
+        if os.args()[1] == "--ws" { mode = "ws" }
+        else if os.args()[1] == "--tcp" { mode = "tcp" }
+    }
+
+    if mode == "demo" {
+        runRoomHubDemo()
+        print("Pass --ws for live WebSocket server on :8083 or --tcp for raw TCP echo on :9000.")
         return
     }
 
-    srv = newTcpEchoServer("127.0.0.1", 9000, 4)
-    port = srv.bind()
-    if port < 0 {
-        print("Failed to bind 127.0.0.1:9000")
-        os.exit(1)
+    if mode == "ws" {
+        with newHttpServer("127.0.0.1", 8083, 4) as srv {
+            port = srv.bind()
+            if port < 0 {
+                print("Failed to bind 127.0.0.1:8083")
+                os.exit(1)
+            }
+            print("uplift WebSocket server listening on ws://127.0.0.1:" + str(port) + "/ws")
+            srv.serveBlocking(true)
+        }
+        return
     }
-    print("uplift raw TCP echo server listening on 127.0.0.1:" + str(port))
-    print("Try: echo 'hello uplift' | nc -q 1 127.0.0.1 " + str(port))
-    print("Or pass --ws to run RFC 6455 WebSocket mode on :8083.")
-    srv.serveBlocking(true)
-    srv.release()
+
+    with newTcpEchoServer("127.0.0.1", 9000, 4) as srv {
+        port = srv.bind()
+        if port < 0 {
+            print("Failed to bind 127.0.0.1:9000")
+            os.exit(1)
+        }
+        print("uplift raw TCP echo server listening on 127.0.0.1:" + str(port))
+        print("Try: echo 'hello uplift' | nc -q 1 127.0.0.1 " + str(port))
+        srv.serveBlocking(true)
+    }
 }

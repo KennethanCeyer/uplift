@@ -1,11 +1,12 @@
-##! Example 04: Server-Sent Events (SSE) generator using stackful side coroutines and live HTTP SSE endpoint.
+##! Example 04: Server-Sent Events (SSE) with stackful side coroutines, topic-scoped pub/sub replay, and `with` / `out` safe cleanup.
 
 import os
-import sseEventGenerator from protocol.sse
+import net
+import sseEventGenerator, SseBroker, parseLastEventId from protocol.sse
 import newHttpServer from runtime.server
 
 func main() {
-    # Part 1: Pull SSE frames directly from a stackful side coroutine
+    # Part 1: Pull SSE frames lazily from a stackful side coroutine
     print("Pulling 3 SSE frames from side coroutine:")
     stream = side sseEventGenerator("metrics", 3, 1)
     while !stream.done() {
@@ -15,18 +16,45 @@ func main() {
         }
     }
 
-    # Part 2: Start an HTTP server exposing GET /events?count=5 over SSE
-    if len(os.args()) > 1 && os.args()[1] == "--serve" {
-        srv = newHttpServer("127.0.0.1", 8082, 2)
-        port = srv.bind()
-        if port < 0 {
-            print("Failed to bind 127.0.0.1:8082")
-            os.exit(1)
+    # Part 2: Topic-scoped SSE broker with Last-Event-ID replay and RAII `with` + `out` cleanup
+    lfd = net.listenBlocking("127.0.0.1", 0, 8)
+    out { net.closeFd(lfd) }
+    port = net.port(lfd)
+
+    with SseBroker(32) as broker {
+        broker.publishTopic("orders", "created", "{\"id\":101}")
+        broker.publishTopic("orders", "paid", "{\"id\":101}")
+
+        cliFd = net.connect("127.0.0.1", port)
+        srvFd = net.accept(lfd)
+        out {
+            net.closeFd(srvFd)
+            net.closeFd(cliFd)
         }
-        print("\nSSE server listening on http://127.0.0.1:" + str(port))
-        print("Try: curl -N 'http://127.0.0.1:" + str(port) + "/events?count=5'")
-        srv.serveBlocking(true)
-        srv.release()
+
+        lastId = parseLastEventId("1")
+        replayed = broker.joinTopic("orders", srvFd, lastId)
+        out { broker.unsubscribe(srvFd) }
+
+        payload = Map<str, str>()
+        payload["orderId"] = "101"
+        payload["status"] = "shipped"
+        delivered = broker.publishTopicMap("orders", "shipped", payload)
+        print("\nSSE topic broker: replayed=" + str(replayed) + " delivered=" + str(delivered))
+    }
+
+    # Part 3: Start a live HTTP server exposing GET /events?count=5
+    if len(os.args()) > 1 && os.args()[1] == "--serve" {
+        with newHttpServer("127.0.0.1", 8082, 2) as srv {
+            sPort = srv.bind()
+            if sPort < 0 {
+                print("Failed to bind 127.0.0.1:8082")
+                os.exit(1)
+            }
+            print("\nSSE server listening on http://127.0.0.1:" + str(sPort))
+            print("Try: curl -N 'http://127.0.0.1:" + str(sPort) + "/events?count=5'")
+            srv.serveBlocking(true)
+        }
     } else {
         print("\nPass --serve to start a live SSE HTTP endpoint on :8082.")
     }

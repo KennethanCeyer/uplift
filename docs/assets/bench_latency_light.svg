@@ -28,17 +28,17 @@
     <text x="356.0" y="205.0" text-anchor="middle" class="tick">100k</text>
     <line x1="64" y1="26" x2="64" y2="190.0" stroke="#111111" stroke-width="2" stroke-linecap="round"/>
     <text x="54" y="39.5" text-anchor="end" class="lbl-up">uplift</text>
-    <rect x="64" y="29.0" width="51.8" height="13.5" rx="4.5" ry="4.5" fill="#111111" stroke="#111111" stroke-width="2"/>
-    <text x="123.8" y="39.5" class="val-up">340.4 us</text>
+    <rect x="64" y="29.0" width="78.5" height="13.5" rx="4.5" ry="4.5" fill="#111111" stroke="#111111" stroke-width="2"/>
+    <text x="150.5" y="39.5" class="val-up">641.1 us</text>
     <text x="54" y="60.0" text-anchor="end" class="lbl">nginx</text>
-    <rect x="64" y="49.5" width="80.1" height="13.5" rx="4.5" ry="4.5" fill="#ffffff" stroke="#1f2937" stroke-width="2"/>
-    <text x="152.1" y="60.0" class="val">665.1 us</text>
+    <rect x="64" y="49.5" width="121.4" height="13.5" rx="4.5" ry="4.5" fill="#ffffff" stroke="#1f2937" stroke-width="2"/>
+    <text x="193.4" y="60.0" class="val">1.77 ms</text>
     <text x="54" y="80.5" text-anchor="end" class="lbl">actix</text>
-    <rect x="64" y="70.0" width="73.8" height="13.5" rx="4.5" ry="4.5" fill="#f7f7f8" stroke="#1f2937" stroke-width="2"/>
-    <text x="145.8" y="80.5" class="val">572.6 us</text>
+    <rect x="64" y="70.0" width="133.9" height="13.5" rx="4.5" ry="4.5" fill="#f7f7f8" stroke="#1f2937" stroke-width="2"/>
+    <text x="205.9" y="80.5" class="val">2.37 ms</text>
     <text x="54" y="101.0" text-anchor="end" class="lbl">fiber</text>
-    <rect x="64" y="90.5" width="76.7" height="13.5" rx="4.5" ry="4.5" fill="#ffffff" stroke="#1f2937" stroke-width="2"/>
-    <text x="148.7" y="101.0" class="val">613.1 us</text>
+    <rect x="64" y="90.5" width="98.0" height="13.5" rx="4.5" ry="4.5" fill="#ffffff" stroke="#1f2937" stroke-width="2"/>
+    <text x="170.0" y="101.0" class="val">1.02 ms</text>
     <text x="54" y="121.5" text-anchor="end" class="lbl">minimal</text>
     <rect x="64" y="111.0" width="117.3" height="13.5" rx="4.5" ry="4.5" fill="#f7f7f8" stroke="#1f2937" stroke-width="2"/>
     <text x="189.3" y="121.5" class="val">1.61 ms</text>
@@ -64,17 +64,17 @@
     <text x="356.0" y="205.0" text-anchor="middle" class="tick">100k</text>
     <line x1="64" y1="26" x2="64" y2="190.0" stroke="#111111" stroke-width="2" stroke-linecap="round"/>
     <text x="54" y="39.5" text-anchor="end" class="lbl-up">uplift</text>
-    <rect x="64" y="29.0" width="57.3" height="13.5" rx="4.5" ry="4.5" fill="#111111" stroke="#111111" stroke-width="2"/>
-    <text x="129.3" y="39.5" class="val-up">388.0 us</text>
+    <rect x="64" y="29.0" width="86.3" height="13.5" rx="4.5" ry="4.5" fill="#111111" stroke="#111111" stroke-width="2"/>
+    <text x="158.3" y="39.5" class="val-up">769.8 us</text>
     <text x="54" y="60.0" text-anchor="end" class="lbl">nginx</text>
-    <rect x="64" y="49.5" width="69.1" height="13.5" rx="4.5" ry="4.5" fill="#ffffff" stroke="#1f2937" stroke-width="2"/>
-    <text x="141.1" y="60.0" class="val">512.8 us</text>
+    <rect x="64" y="49.5" width="110.8" height="13.5" rx="4.5" ry="4.5" fill="#ffffff" stroke="#1f2937" stroke-width="2"/>
+    <text x="182.8" y="60.0" class="val">1.38 ms</text>
     <text x="54" y="80.5" text-anchor="end" class="lbl">actix</text>
-    <rect x="64" y="70.0" width="105.2" height="13.5" rx="4.5" ry="4.5" fill="#f7f7f8" stroke="#1f2937" stroke-width="2"/>
-    <text x="177.2" y="80.5" class="val">1.20 ms</text>
+    <rect x="64" y="70.0" width="144.3" height="13.5" rx="4.5" ry="4.5" fill="#f7f7f8" stroke="#1f2937" stroke-width="2"/>
+    <text x="216.3" y="80.5" class="val">3.04 ms</text>
     <text x="54" y="101.0" text-anchor="end" class="lbl">fiber</text>
-    <rect x="64" y="90.5" width="170.7" height="13.5" rx="4.5" ry="4.5" fill="#ffffff" stroke="#1f2937" stroke-width="2"/>
-    <text x="242.7" y="101.0" class="val">5.67 ms</text>
+    <rect x="64" y="90.5" width="161.5" height="13.5" rx="4.5" ry="4.5" fill="#ffffff" stroke="#1f2937" stroke-width="2"/>
+    <text x="233.5" y="101.0" class="val">4.56 ms</text>
     <text x="54" y="121.5" text-anchor="end" class="lbl">minimal</text>
     <rect x="64" y="111.0" width="129.8" height="13.5" rx="4.5" ry="4.5" fill="#f7f7f8" stroke="#1f2937" stroke-width="2"/>
     <text x="201.8" y="121.5" class="val">2.16 ms</text>
@@ -100,17 +100,17 @@
     <text x="356.0" y="205.0" text-anchor="middle" class="tick">100k</text>
     <line x1="64" y1="26" x2="64" y2="190.0" stroke="#111111" stroke-width="2" stroke-linecap="round"/>
     <text x="54" y="39.5" text-anchor="end" class="lbl-up">uplift</text>
-    <rect x="64" y="29.0" width="64.6" height="13.5" rx="4.5" ry="4.5" fill="#111111" stroke="#111111" stroke-width="2"/>
-    <text x="136.6" y="39.5" class="val-up">461.0 us</text>
+    <rect x="64" y="29.0" width="47.0" height="13.5" rx="4.5" ry="4.5" fill="#111111" stroke="#111111" stroke-width="2"/>
+    <text x="119.0" y="39.5" class="val-up">303.7 us</text>
     <text x="54" y="60.0" text-anchor="end" class="lbl">nginx</text>
-    <rect x="64" y="49.5" width="56.0" height="13.5" rx="4.5" ry="4.5" fill="#ffffff" stroke="#1f2937" stroke-width="2"/>
-    <text x="128.0" y="60.0" class="val">376.2 us</text>
+    <rect x="64" y="49.5" width="82.5" height="13.5" rx="4.5" ry="4.5" fill="#ffffff" stroke="#1f2937" stroke-width="2"/>
+    <text x="154.5" y="60.0" class="val">704.0 us</text>
     <text x="54" y="80.5" text-anchor="end" class="lbl">actix</text>
-    <rect x="64" y="70.0" width="66.2" height="13.5" rx="4.5" ry="4.5" fill="#f7f7f8" stroke="#1f2937" stroke-width="2"/>
-    <text x="138.2" y="80.5" class="val">479.0 us</text>
+    <rect x="64" y="70.0" width="100.1" height="13.5" rx="4.5" ry="4.5" fill="#f7f7f8" stroke="#1f2937" stroke-width="2"/>
+    <text x="172.1" y="80.5" class="val">1.07 ms</text>
     <text x="54" y="101.0" text-anchor="end" class="lbl">fiber</text>
-    <rect x="64" y="90.5" width="97.7" height="13.5" rx="4.5" ry="4.5" fill="#ffffff" stroke="#1f2937" stroke-width="2"/>
-    <text x="169.7" y="101.0" class="val">1.01 ms</text>
+    <rect x="64" y="90.5" width="116.1" height="13.5" rx="4.5" ry="4.5" fill="#ffffff" stroke="#1f2937" stroke-width="2"/>
+    <text x="188.1" y="101.0" class="val">1.56 ms</text>
     <text x="54" y="121.5" text-anchor="end" class="lbl">minimal</text>
     <rect x="64" y="111.0" width="135.1" height="13.5" rx="4.5" ry="4.5" fill="#f7f7f8" stroke="#1f2937" stroke-width="2"/>
     <text x="207.1" y="121.5" class="val">2.44 ms</text>
@@ -134,17 +134,17 @@
     <text x="356.0" y="205.0" text-anchor="middle" class="tick">10k</text>
     <line x1="64" y1="26" x2="64" y2="190.0" stroke="#111111" stroke-width="2" stroke-linecap="round"/>
     <text x="54" y="39.5" text-anchor="end" class="lbl-up">uplift</text>
-    <rect x="64" y="29.0" width="45.4" height="13.5" rx="4.5" ry="4.5" fill="#111111" stroke="#111111" stroke-width="2"/>
-    <text x="117.4" y="39.5" class="val-up">204.7 us</text>
+    <rect x="64" y="29.0" width="8.8" height="13.5" rx="4.5" ry="4.5" fill="#111111" stroke="#111111" stroke-width="2"/>
+    <text x="80.8" y="39.5" class="val-up">110.1 us</text>
     <text x="54" y="60.0" text-anchor="end" class="lbl">nginx</text>
-    <rect x="64" y="49.5" width="68.1" height="13.5" rx="4.5" ry="4.5" fill="#ffffff" stroke="#1f2937" stroke-width="2"/>
-    <text x="140.1" y="60.0" class="val">292.9 us</text>
+    <rect x="64" y="49.5" width="161.0" height="13.5" rx="4.5" ry="4.5" fill="#ffffff" stroke="#1f2937" stroke-width="2"/>
+    <text x="233.0" y="60.0" class="val">1.27 ms</text>
     <text x="54" y="80.5" text-anchor="end" class="lbl">actix</text>
-    <rect x="64" y="70.0" width="50.6" height="13.5" rx="4.5" ry="4.5" fill="#f7f7f8" stroke="#1f2937" stroke-width="2"/>
-    <text x="122.6" y="80.5" class="val">222.1 us</text>
+    <rect x="64" y="70.0" width="114.0" height="13.5" rx="4.5" ry="4.5" fill="#f7f7f8" stroke="#1f2937" stroke-width="2"/>
+    <text x="186.0" y="80.5" class="val">604.1 us</text>
     <text x="54" y="101.0" text-anchor="end" class="lbl">fiber</text>
-    <rect x="64" y="90.5" width="53.7" height="13.5" rx="4.5" ry="4.5" fill="#ffffff" stroke="#1f2937" stroke-width="2"/>
-    <text x="125.7" y="101.0" class="val">233.4 us</text>
+    <rect x="64" y="90.5" width="64.9" height="13.5" rx="4.5" ry="4.5" fill="#ffffff" stroke="#1f2937" stroke-width="2"/>
+    <text x="136.9" y="101.0" class="val">278.4 us</text>
     <text x="54" y="121.5" text-anchor="end" class="lbl">minimal</text>
     <rect x="64" y="111.0" width="113.2" height="13.5" rx="4.5" ry="4.5" fill="#f7f7f8" stroke="#1f2937" stroke-width="2"/>
     <text x="185.2" y="121.5" class="val">596.0 us</text>

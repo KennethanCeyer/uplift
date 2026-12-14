@@ -83,18 +83,18 @@ func main() {
 
         cfg = ServerConfig(host, port, workers)
         cfg.staticRoot = staticDir
-        srv = UpliftServer(cfg, mode)
-        bound = srv.bind()
-        if bound < 0 {
-            io.eprintln("error: failed to bind " + host + ":" + str(port))
-            os.exit(1)
+        with UpliftServer(cfg, mode) as srv {
+            bound = srv.bind()
+            if bound < 0 {
+                io.eprintln("error: failed to bind " + host + ":" + str(port))
+                os.exit(1)
+            }
+            modeLabel = "http"
+            if mode == TransportMode.TcpEcho { modeLabel = "tcp" }
+            print("uplift listening on " + host + ":" + str(bound) + " (mode=" + modeLabel + ", workers=" + str(cfg.workers) + ")")
+            io.flush()
+            srv.serveBlocking(true)
         }
-        modeLabel = "http"
-        if mode == TransportMode.TcpEcho { modeLabel = "tcp" }
-        print("uplift listening on " + host + ":" + str(bound) + " (mode=" + modeLabel + ", workers=" + str(cfg.workers) + ")")
-        io.flush()
-        srv.serveBlocking(true)
-        srv.release()
         return
     }
     printCliUsage()

@@ -48,12 +48,12 @@ func main() {
 
     cfg = ServerConfig(host, port, workers)
     cfg.staticRoot = staticDir
-    srv = UpliftServer(cfg, mode)
-    bound = srv.bind()
-    if bound < 0 {
-        io.eprintln("error: failed to bind " + host + ":" + str(port))
-        os.exit(1)
+    with UpliftServer(cfg, mode) as srv {
+        bound = srv.bind()
+        if bound < 0 {
+            io.eprintln("error: failed to bind " + host + ":" + str(port))
+            os.exit(1)
+        }
+        srv.serveBlocking(true)
     }
-    srv.serveBlocking(true)
-    srv.release()
 }

@@ -73,13 +73,23 @@ class CancelContext {
         return CancelContext(cancel.childWithTimeout(this.handle, timeoutMs), this.clientFd, true)
     }
 
-    ## Releases the underlying native cancellation token when owned by this wrapper.
-    func release() -> nil {
+    ## Releases the underlying native cancellation token idempotently (enables `with ctx as c { ... }`).
+    func close() -> nil {
         if this.owned && this.handle != 0 {
             cancel.free(this.handle)
             this.handle = 0
             this.owned = false
         }
+    }
+
+    ## Deterministic scope-exit destructor ensuring owned cancellation tokens are never leaked.
+    func deinit() {
+        this.close()
+    }
+
+    ## Alias for `close()` kept for backward compatibility.
+    func release() -> nil {
+        this.close()
     }
 }
 
@@ -159,8 +169,8 @@ class GracefulShutdown {
         return true
     }
 
-    ## Releases all underlying atomic and cancellation handles.
-    func release() -> nil {
+    ## Releases all underlying atomic and cancellation handles idempotently (enables `with GracefulShutdown() as gs { ... }`).
+    func close() -> nil {
         if this.tokenHandle != 0 {
             cancel.free(this.tokenHandle)
             this.tokenHandle = 0
@@ -173,5 +183,15 @@ class GracefulShutdown {
             atomic.free(this.drainingHandle)
             this.drainingHandle = 0
         }
+    }
+
+    ## Deterministic scope-exit destructor ensuring native shutdown handles are reclaimed.
+    func deinit() {
+        this.close()
+    }
+
+    ## Alias for `close()` kept for backward compatibility.
+    func release() -> nil {
+        this.close()
     }
 }

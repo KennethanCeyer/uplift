@@ -529,7 +529,7 @@ Runs the multi-worker `SO_REUSEPORT` `asyncio` server until cancelled or termina
 func listen(host: str, port: int) -> int
 ```
 
-Convenience method that binds `host:port`, runs until SIGINT/SIGTERM, and releases resources cleanly.
+Convenience method that binds `host:port`, runs until SIGINT/SIGTERM, and closes resources cleanly via `out`.
 
 | Parameter | Description |
 | --- | --- |
@@ -560,13 +560,29 @@ Returns the total number of requests handled across all workers.
 
 **Returns:** Atomic counter value.
 
+#### `close`
+
+```up
+func close()
+```
+
+Closes native listen socket, cancellation token, and atomic counter resources idempotently (enables `with App() as app { ... }`).
+
+#### `deinit`
+
+```up
+func deinit()
+```
+
+Deterministic scope-exit destructor ensuring app handles are reclaimed cleanly.
+
 #### `release`
 
 ```up
 func release()
 ```
 
-Releases native listen socket, cancellation token, and atomic counter resources.
+Alias for `close()` kept for backward compatibility.
 
 ## Functions
 

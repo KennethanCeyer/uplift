@@ -88,13 +88,29 @@ Runs the server across `config.workers` parallel SO_REUSEPORT upflow worker thre
 
 **Returns:** Total requests processed across all worker threads.
 
+#### `close`
+
+```up
+func close()
+```
+
+Closes all listening sockets, wakeup descriptors, and atomic telemetry handles idempotently (enables `with newHttpServer(...) as srv { ... }`).
+
+#### `deinit`
+
+```up
+func deinit()
+```
+
+Deterministic scope-exit destructor ensuring scalar server descriptors and atomic handles are reclaimed safely.
+
 #### `release`
 
 ```up
 func release()
 ```
 
-Releases all listening sockets, wakeup descriptors, and atomic telemetry handles.
+Alias for `close()` kept for backward compatibility.
 
 ## Functions
 

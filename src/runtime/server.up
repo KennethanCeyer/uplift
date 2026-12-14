@@ -107,12 +107,17 @@ class UpliftServer {
             return runAsyncWorkerLoop(0, this.primaryListenFd, wfd0, this.modeVal, this.config.maxBodyBytes, this.config.keepAliveTimeoutMs, this.config.staticRoot, this.cancelHandle, this.reqCountHandle, this.activeConnHandle, this.cancelCountHandle)
         }
 
-        # Multi-worker round-robin acceptor -> per-worker lock-free fd queue + eventfd wakeup
-        # Guarantees exact 1/N connection balance across workers (eliminates SO_REUSEPORT hash skew on persistent WS/TCP sockets)
+        # Multi-worker round-robin acceptor -> per-lane lock-free fd queues + eventfd wakeups
+        # Using 2 non-blocking epoll I/O lanes per worker (up to 8) overlaps kernel socket syscalls cleanly
+        # while guaranteeing exact 1/N connection balance across persistent WS/TCP sockets.
+        ioLanes = wCount
+        if wCount >= 2 && wCount <= 4 {
+            ioLanes = wCount * 2
+        }
         flows = list<upflow<int>>()
         fdqs = list<int>()
         wWakeFds = list<int>()
-        for wi in range(wCount) {
+        for wi in range(ioLanes) {
             fdq = asyncio.fdqNew(4096)
             wfd = asyncio.wakeNew()
             fdqs.push(fdq)
@@ -123,10 +128,13 @@ class UpliftServer {
 
         accLoop = asyncio.loopNew(64)
         if accLoop != 0 {
+            out {
+                asyncio.loopClose(accLoop)
+            }
             asyncio.loopAdd(accLoop, this.primaryListenFd, 1, this.primaryListenFd)
             rr = 0
             dirty = list<int>()
-            for di in range(wCount) { dirty.push(0) }
+            for di in range(ioLanes) { dirty.push(0) }
             waitMs = 5
             if watchSignals { waitMs = 15 }
             while !cancel.isCancelled(this.cancelHandle) {
@@ -144,7 +152,7 @@ class UpliftServer {
                         if cfd < 0 { break }
                         target = rr
                         rr += 1
-                        if rr >= wCount { rr = 0 }
+                        if rr >= ioLanes { rr = 0 }
                         if asyncio.fdqPush(fdqs[target], cfd) {
                             dirty[target] = 1
                             anyAccepted = true
@@ -153,7 +161,7 @@ class UpliftServer {
                         }
                     }
                     if anyAccepted {
-                        for di in range(wCount) {
+                        for di in range(ioLanes) {
                             if dirty[di] != 0 {
                                 asyncio.wakeSignal(wWakeFds[di])
                                 dirty[di] = 0
@@ -162,26 +170,26 @@ class UpliftServer {
                     }
                 }
             }
-            asyncio.loopClose(accLoop)
         }
 
-        # Wake all workers to exit cleanly after cancellation
-        for wi in range(wCount) {
+        for wi in range(ioLanes) {
             asyncio.wakeSignal(wWakeFds[wi])
         }
 
+        out {
+            for fi in range(len(fdqs)) {
+                asyncio.fdqFree(fdqs[fi])
+            }
+        }
         total = 0
         for fi in range(len(flows)) {
             total += down flows[fi]
         }
-        for fi in range(len(fdqs)) {
-            asyncio.fdqFree(fdqs[fi])
-        }
         return total
     }
 
-    ## Releases all listening sockets, wakeup descriptors, and atomic telemetry handles.
-    func release() -> nil {
+    ## Closes all listening sockets, wakeup descriptors, and atomic telemetry handles idempotently (enables `with newHttpServer(...) as srv { ... }`).
+    func close() -> nil {
         if this.primaryListenFd >= 0 {
             net.closeFd(this.primaryListenFd)
             this.primaryListenFd = -1
@@ -206,6 +214,35 @@ class UpliftServer {
             atomic.free(this.cancelCountHandle)
             this.cancelCountHandle = 0
         }
+    }
+
+    ## Deterministic scope-exit destructor ensuring scalar server descriptors and atomic handles are reclaimed safely.
+    func deinit() {
+        if this.primaryListenFd >= 0 {
+            net.closeFd(this.primaryListenFd)
+            this.primaryListenFd = -1
+        }
+        if this.cancelHandle != 0 {
+            cancel.free(this.cancelHandle)
+            this.cancelHandle = 0
+        }
+        if this.reqCountHandle != 0 {
+            atomic.free(this.reqCountHandle)
+            this.reqCountHandle = 0
+        }
+        if this.activeConnHandle != 0 {
+            atomic.free(this.activeConnHandle)
+            this.activeConnHandle = 0
+        }
+        if this.cancelCountHandle != 0 {
+            atomic.free(this.cancelCountHandle)
+            this.cancelCountHandle = 0
+        }
+    }
+
+    ## Alias for `close()` kept for backward compatibility.
+    func release() -> nil {
+        this.close()
     }
 }
 

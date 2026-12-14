@@ -1,47 +1,62 @@
 # Cooperative Cancellation
 
-`uplift` implements a lock-free hierarchical cancellation model (`src/core/cancel.up` backed by `@up_ctok_*` in `up`'s runtime) covering request timeouts, client disconnects, and graceful server shutdown.
+`uplift` provides hierarchical cancellation tokens (`CancelContext`) and request draining (`GracefulShutdown`) backed by lock-free atomics. Use them to enforce request timeouts, stop streaming when a client disconnects, and shut down workers cleanly on `SIGINT` or `SIGTERM`.
 
-## Token Hierarchy
+## Scoped Lifecycles with `with`
 
-Cancellation tokens form a parent-child tree:
-
-- **Root token**: owned by `UpliftServer`; triggered on `SIGINT`/`SIGTERM` or `srv.stop(reason)`.
-- **Request token**: derived from the root token via `deriveChild()` or `deriveTimeout(ms)`.
-- **Sub-task token**: derived from a request token for SSE pumps, downstream calls, or middleware checks.
-
-Cancelling a parent atomically marks all descendants cancelled. Cancelling a child does not affect its parent or sibling tokens.
+`CancelContext` and `GracefulShutdown` implement `close()` and deterministic destructors, so nested `with` blocks clean up every token automatically in LIFO order without manual `release()` calls:
 
 ```up
-import newCancelContext from core.cancel
+import newCancelContext, GracefulShutdown from uplift.core.cancel
 
-root = newCancelContext()
-req = root.deriveTimeout(250)
-sub = req.deriveChild()
-
-if req.isCancelled() {
-    print("aborted: " + req.reason())
+func handleJob() -> nil {
+    with newCancelContext() as root {
+        with root.deriveTimeout(250) as req {
+            with req.deriveChild() as sub {
+                if req.isCancelled() {
+                    print("aborted: " + req.reason())
+                    return
+                }
+            }
+        }
+    }
 }
+```
 
-sub.release()
-req.release()
-root.release()
+Cancelling a parent immediately cancels all child contexts. Cancelling a child leaves its parent and sibling contexts active.
+
+## Tracking In-Flight Work with `out {}`
+
+Combine `with GracefulShutdown()` and `out { gs.leaveRequest() }` so in-flight request counters stay balanced even when a handler returns early:
+
+```up
+import GracefulShutdown from uplift.core.cancel
+
+func handleRequest(gs: GracefulShutdown) -> int {
+    if !gs.enterRequest() {
+        return 503
+    }
+    out {
+        gs.leaveRequest()
+    }
+    return 200
+}
 ```
 
 ## Cancellation Sources
 
 | Source | Reason String | How It Triggers |
 | --- | --- | --- |
-| Explicit cancel | `"cancelled"` or custom string | `ctx.trigger()` / `ctx.triggerWithReason(msg)` |
-| Deadline expiry | `"deadline_exceeded"` | Checked lazily against monotonic nanoseconds on `isCancelled()` |
-| Client disconnect | `"client_disconnected"` | Non-blocking `MSG_PEEK \| MSG_DONTWAIT` probe via `net.peerClosed(fd)` |
-| Graceful shutdown | `"shutdown"` | Signal handler or `srv.stop("shutdown")` triggers root token and wakes `eventfd` |
+| Explicit cancel | `"cancelled"` or custom text | `ctx.trigger()` or `ctx.triggerWithReason(msg)` |
+| Deadline expiry | `"deadline_exceeded"` | Evaluated against monotonic nanoseconds on `isCancelled()` |
+| Client disconnect | `"client_disconnected"` | Non-blocking `MSG_PEEK \| MSG_DONTWAIT` socket probe via `net.peerClosed(fd)` |
+| Graceful shutdown | `"shutdown"` | Signal watcher or `srv.stop("shutdown")` triggers root token and wakes workers |
 
 ## Graceful Shutdown Flow
 
-1. `SIGINT`/`SIGTERM` (or `srv.stop()`) triggers the server root cancellation handle.
-2. Each worker's `eventfd` wakeup descriptor is signalled (`asyncio.wakeSignal`) so idle `epoll_wait` calls unblock immediately rather than waiting for timeout expiry.
-3. Workers stop accepting new sockets, return `503 Service Unavailable` to in-flight cancelled handlers, close active connections cleanly, and join via `down`.
+1. `SIGINT`/`SIGTERM` or `srv.stop()` triggers the server root cancellation token.
+2. Each worker's `eventfd` wakeup descriptor is signaled so idle `epoll_wait` calls unblock immediately.
+3. Workers stop accepting new sockets, return `503 Service Unavailable` for cancelled requests, close active sockets cleanly, and join via `down`.
 
 See the runnable example in [examples/06_cancellation.up](../../examples/06_cancellation.up).
 

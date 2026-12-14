@@ -876,15 +876,16 @@ class UpliftApp {
         return total
     }
 
-    ## Convenience method that binds `host:port`, runs until SIGINT/SIGTERM, and releases resources cleanly.
+    ## Convenience method that binds `host:port`, runs until SIGINT/SIGTERM, and closes resources cleanly via `out`.
     ## @param host IPv4 bind address.
     ## @param port Listen port.
     ## @returns Total requests handled, or `-1` on bind failure.
     func listen(host: str, port: int) -> int {
+        out {
+            this.close()
+        }
         if this.bind(host, port) < 0 { return -1 }
-        n = this.serveBlocking(true)
-        this.release()
-        return n
+        return this.serveBlocking(true)
     }
 
     ## Triggers cooperative shutdown of all running workers.
@@ -899,8 +900,8 @@ class UpliftApp {
         return atomic.load(this.reqCountHandle)
     }
 
-    ## Releases native listen socket, cancellation token, and atomic counter resources.
-    func release() -> nil {
+    ## Closes native listen socket, cancellation token, and atomic counter resources idempotently (enables `with App() as app { ... }`).
+    func close() -> nil {
         if this.primaryListenFd >= 0 {
             net.closeFd(this.primaryListenFd)
             this.primaryListenFd = -1
@@ -913,5 +914,15 @@ class UpliftApp {
             atomic.free(this.reqCountHandle)
             this.reqCountHandle = 0
         }
+    }
+
+    ## Deterministic scope-exit destructor ensuring app handles are reclaimed cleanly.
+    func deinit() {
+        this.close()
+    }
+
+    ## Alias for `close()` kept for backward compatibility.
+    func release() -> nil {
+        this.close()
     }
 }

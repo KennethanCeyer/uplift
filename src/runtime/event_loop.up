@@ -499,8 +499,39 @@ func tryFastHttpGet(clientFd: int, raw: str, fileCache: StaticFileCache, staticR
                 if pc > 0 && pc <= 10000 { cnt = pc }
             }
         }
-        gen = side sseEventGenerator("tick", cnt, 1)
-        pumpSseSideStream(clientFd, gen, cancelHandle)
+        hdrs = "HTTP/1.1 200 OK\r\nServer: uplift/0.1\r\nContent-Type: text/event-stream\r\nCache-Control: no-cache\r\nConnection: close\r\nX-Accel-Buffering: no\r\n\r\n"
+        sbSse = StrBuf()
+        hdrSent = false
+        si = 1
+        while si <= cnt {
+            if cancelHandle != 0 && cancel.isCancelled(cancelHandle) { break }
+            sbSse.append("id: ")
+            sbSse.append(str(si))
+            sbSse.append("\nevent: tick\ndata: {\"seq\":")
+            sbSse.append(str(si))
+            sbSse.append(",\"topic\":\"tick\"}\n\n")
+            if sbSse.len() >= 4096 {
+                chunk = sbSse.str()
+                if !hdrSent {
+                    if net.writev2Fd(clientFd, hdrs, chunk) < 0 { return 2 }
+                    hdrSent = true
+                } else {
+                    if net.writeAllFd(clientFd, chunk) < 0 { return 2 }
+                }
+                sbSse = StrBuf()
+            }
+            si += 1
+        }
+        if sbSse.len() > 0 {
+            tail = sbSse.str()
+            if !hdrSent {
+                net.writev2Fd(clientFd, hdrs, tail)
+            } else {
+                net.writeAllFd(clientFd, tail)
+            }
+        } else if !hdrSent {
+            net.writeAllFd(clientFd, hdrs)
+        }
         return 2
     }
     if staticRoot != "" && pathLen > 8 && pathSp.readN(0, 8).eqStr("/static/") {
@@ -555,6 +586,9 @@ func buildDefaultRouter(hasStatic: bool) -> Router {
 func runWorkerCore(workerId: int, listenFd: int, fdqHandle: int, wakeFd: int, modeVal: int, maxBodyBytes: int, keepAliveMs: int, staticRoot: str, cancelHandle: int, reqCountHandle: int, activeConnHandle: int, cancelCountHandle: int) -> int {
     loopId = asyncio.loopNew(512)
     if loopId == 0 { return 0 }
+    out {
+        asyncio.loopClose(loopId)
+    }
 
     if listenFd >= 0 {
         asyncio.loopAdd(loopId, listenFd, 1, listenFd)
@@ -563,9 +597,15 @@ func runWorkerCore(workerId: int, listenFd: int, fdqHandle: int, wakeFd: int, mo
         asyncio.loopAdd(loopId, wakeFd, 1, wakeFd)
     }
 
-    router = buildDefaultRouter(staticRoot != "")
+    router = Router()
+    if modeVal != 1 {
+        router = buildDefaultRouter(staticRoot != "")
+    }
     services = WorkerServices()
     fileCache = StaticFileCache(staticRoot, 128)
+    out {
+        fileCache.closeAll()
+    }
     fdModes = list<int>()
     fdActiveMs = list<int>()
     activeFds = list<int>()
@@ -576,6 +616,8 @@ func runWorkerCore(workerId: int, listenFd: int, fdqHandle: int, wakeFd: int, mo
     pendingReqs = 0
     hotPolls = 0
     lastSweepMs = time.nowMs()
+    nowMs = lastSweepMs
+    loopTicks = 0
 
     while !cancel.isCancelled(cancelHandle) {
         # Drain any pre-queued fds before entering epoll_wait
@@ -587,7 +629,7 @@ func runWorkerCore(workerId: int, listenFd: int, fdqHandle: int, wakeFd: int, mo
                     registerWorkerClientFd(loopId, qFd0, initConnMode, nowQ0, fdModes, fdActiveMs, activeFds, activeConnHandle)
                     qFd0 = asyncio.fdqPop(fdqHandle)
                 }
-                hotPolls = 64
+                hotPolls = 48
             }
         }
 
@@ -595,7 +637,7 @@ func runWorkerCore(workerId: int, listenFd: int, fdqHandle: int, wakeFd: int, mo
         if hotPolls > 0 { waitTimeout = 0 }
         nEv = asyncio.loopWait(loopId, waitTimeout)
         if nEv > 0 {
-            hotPolls = 64
+            hotPolls = 48
         } else {
             if hotPolls > 0 {
                 hotPolls -= 1
@@ -605,9 +647,13 @@ func runWorkerCore(workerId: int, listenFd: int, fdqHandle: int, wakeFd: int, mo
                 if reqCountHandle != 0 { atomic.add(reqCountHandle, pendingReqs) }
                 pendingReqs = 0
             }
+            if keepAliveMs > 0 {
+                nowMs = time.nowMs()
+            }
+            continue
         }
-        nowMs = lastSweepMs
-        if keepAliveMs > 0 {
+        loopTicks += 1
+        if keepAliveMs > 0 && (loopTicks & 15) == 0 {
             nowMs = time.nowMs()
         }
 
@@ -666,8 +712,8 @@ func runWorkerCore(workerId: int, listenFd: int, fdqHandle: int, wakeFd: int, mo
                 } else if eRc == 0 || eRc == -1 {
                     shouldClose = true
                 }
-            } else if cMode == 3 && !readBufs.has(tagFd) {
-                # Zero-alloc RFC 6455 WebSocket fast echo path (handles single & coalesced multi-frames with 0 heap allocs)
+            } else if cMode == 3 {
+                # Zero-alloc RFC 6455 WebSocket fast echo path (zero Map lookups, zero heap allocs)
                 wRc = net.wsEchoFd(tagFd, 16384)
                 if wRc > 0 {
                     localReqs += wRc
@@ -688,6 +734,7 @@ func runWorkerCore(workerId: int, listenFd: int, fdqHandle: int, wakeFd: int, mo
                                 }
                                 if !wf.complete {
                                     readBufs[tagFd] = curBuf
+                                    fdModes[tagFd] = 4
                                     break
                                 }
                                 if wf.consumedBytes >= len(curBuf) {
@@ -716,7 +763,7 @@ func runWorkerCore(workerId: int, listenFd: int, fdqHandle: int, wakeFd: int, mo
                     }
                 }
             } else {
-                # HTTP/1.1 Keep-Alive & WebSocket upgrade + buffered WebSocket partial-frame continuation
+                # HTTP/1.1 Keep-Alive & WebSocket upgrade + buffered WebSocket partial-frame continuation (mode 4)
                 {
                     chunk = net.readFd(tagFd, 16384)
                     rc = net.lastStatus()
@@ -724,7 +771,7 @@ func runWorkerCore(workerId: int, listenFd: int, fdqHandle: int, wakeFd: int, mo
                     if rc == 0 || rc == -1 {
                         shouldClose = true
                     } else if rc > 0 {
-                        if cMode == 3 {
+                        if cMode == 4 {
                             prevWs = ""
                             if readBufs.has(tagFd) { prevWs = readBufs[tagFd] }
                             curWs = prevWs + chunk
@@ -759,6 +806,7 @@ func runWorkerCore(workerId: int, listenFd: int, fdqHandle: int, wakeFd: int, mo
                             }
                             if shouldClose || len(curWs) == 0 {
                                 if readBufs.has(tagFd) { readBufs.delete(tagFd) }
+                                if !shouldClose { fdModes[tagFd] = 3 }
                             } else {
                                 readBufs[tagFd] = curWs
                             }
@@ -857,7 +905,7 @@ func runWorkerCore(workerId: int, listenFd: int, fdqHandle: int, wakeFd: int, mo
         }
     }
 
-    # Graceful teardown of remaining worker sockets, queued fds, and cached static fds
+    # Graceful teardown of remaining worker sockets and queued fds (fileCache & loopId cleaned via out blocks)
     if pendingReqs > 0 && reqCountHandle != 0 {
         atomic.add(reqCountHandle, pendingReqs)
     }
@@ -868,7 +916,6 @@ func runWorkerCore(workerId: int, listenFd: int, fdqHandle: int, wakeFd: int, mo
             net.closeFd(remQ)
         }
     }
-    fileCache.closeAll()
     for ki in range(len(activeFds)) {
         kfd = activeFds[ki]
         if kfd >= 0 && kfd < len(fdModes) && fdModes[kfd] != 0 {
@@ -878,7 +925,6 @@ func runWorkerCore(workerId: int, listenFd: int, fdqHandle: int, wakeFd: int, mo
             if activeConnHandle != 0 { atomic.sub(activeConnHandle, 1) }
         }
     }
-    asyncio.loopClose(loopId)
     return localReqs
 }
 
@@ -934,7 +980,8 @@ func runQueuedWorkerLoop(workerId: int, fdqHandle: int, wakeFd: int, modeVal: in
 func runReusePortWorker(workerId: int, host: str, port: int, backlog: int, modeVal: int, maxBodyBytes: int, keepAliveMs: int, staticRoot: str, cancelHandle: int, reqCountHandle: int, activeConnHandle: int, cancelCountHandle: int, wakeFd: int) -> int {
     lfd = net.listenReuse(host, port, backlog)
     if lfd < 0 { return 0 }
-    handled = runAsyncWorkerLoop(workerId, lfd, wakeFd, modeVal, maxBodyBytes, keepAliveMs, staticRoot, cancelHandle, reqCountHandle, activeConnHandle, cancelCountHandle)
-    net.closeFd(lfd)
-    return handled
+    out {
+        net.closeFd(lfd)
+    }
+    return runAsyncWorkerLoop(workerId, lfd, wakeFd, modeVal, maxBodyBytes, keepAliveMs, staticRoot, cancelHandle, reqCountHandle, activeConnHandle, cancelCountHandle)
 }
