@@ -1,19 +1,23 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 380 116" width="380" height="116" role="img" aria-label="uplift logo">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 660 144" width="660" height="144" role="img" aria-label="uplift logo">
   <style>
     @import url('https://fonts.googleapis.com/css2?family=Roboto+Mono:wght@400;500;700&amp;display=swap');
-    .s { font-family: 'Roboto Mono', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 15px; font-weight: 500; white-space: pre; }
-    .p { font-family: 'Roboto Mono', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 15px; font-weight: 700; white-space: pre; }
-    .w { font-family: 'Roboto Mono', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 34px; font-weight: 700; letter-spacing: -0.6px; }
+    .m { font-family: 'Roboto Mono', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 14px; font-weight: 500; white-space: pre; }
   </style>
-  <rect x="0.75" y="0.75" width="378.5" height="114.5" rx="18" ry="18" fill="#000000" stroke="#27272a" stroke-width="1.5"/>
-  <g id="lockup" transform="translate(56.8, -0.2)">
-    <text x="0" y="64.2" class="s" fill="#8b949e" xml:space="preserve">    ┏━━━┓    </text>
-    <text x="0" y="79.0" class="s" fill="#8b949e" xml:space="preserve">  ▪ ┃   ┃ ▪  </text>
-    <text x="0" y="34.6" class="p" fill="#ffffff" xml:space="preserve">    ┏━━━┓    </text>
-    <text x="0" y="49.4" class="p" fill="#ffffff" xml:space="preserve">  ┏━┛ ▲ ┗━┓  </text>
-    <text x="0" y="64.2" class="p" fill="#ffffff" xml:space="preserve">┏━┛       ┗━┓</text>
-    <text x="0" y="79.0" class="p" fill="#ffffff" xml:space="preserve">┃     ▲     ┃</text>
-    <text x="0" y="93.8" class="p" fill="#ffffff" xml:space="preserve">┗━━━┻━━━┻━━━┛</text>
-    <text x="150" y="70.0" class="w" fill="#ffffff">uplift</text>
-  </g>
+  <rect x="1" y="1" width="658" height="142" rx="20" ry="20" fill="#000000" stroke="#27272a" stroke-width="1.5"/>
+  <text x="330.0" y="42.5" class="m" fill="#6e7681" text-anchor="middle" xml:space="preserve">                      ╗     ╗       ╗    ╗        ╗        ╗         ╗</text>
+  <text x="330.0" y="42.5" class="m" fill="#ffffff" text-anchor="middle" xml:space="preserve">      ▄██▄          ██    ██  ██████   ██       ██  ███████  ████████ </text>
+  <text x="330.0" y="56.3" class="m" fill="#6e7681" text-anchor="middle" xml:space="preserve">                      ║     ║   ╔══  ╗   ║        ║   ╔════╝ ╚══  ╔══╝</text>
+  <text x="330.0" y="56.3" class="m" fill="#ffffff" text-anchor="middle" xml:space="preserve">    ▄██▀▀██▄        ██    ██  ██   ██  ██       ██  ██          ██    </text>
+  <text x="330.0" y="70.1" class="m" fill="#8c8c8c" text-anchor="middle" xml:space="preserve">       ▄▄                                                             </text>
+  <text x="330.0" y="70.1" class="m" fill="#6e7681" text-anchor="middle" xml:space="preserve">                      ║     ║       ╔╝   ║        ║      ╗        ║   </text>
+  <text x="330.0" y="70.1" class="m" fill="#ffffff" text-anchor="middle" xml:space="preserve">  ▄██▀    ▀██▄      ██    ██  ██████   ██       ██  █████       ██    </text>
+  <text x="330.0" y="83.9" class="m" fill="#8c8c8c" text-anchor="middle" xml:space="preserve">     ▄█▀▀█▄                                                           </text>
+  <text x="330.0" y="83.9" class="m" fill="#6e7681" text-anchor="middle" xml:space="preserve">                      ║     ║   ╔═══╝    ║        ║   ╔══╝        ║   </text>
+  <text x="330.0" y="83.9" class="m" fill="#ffffff" text-anchor="middle" xml:space="preserve">▄██▀        ▀██▄    ██    ██  ██       ██       ██  ██          ██    </text>
+  <text x="330.0" y="97.7" class="m" fill="#8c8c8c" text-anchor="middle" xml:space="preserve">   ▄█▀    ▀█▄                                                         </text>
+  <text x="330.0" y="97.7" class="m" fill="#6e7681" text-anchor="middle" xml:space="preserve">                    ╚      ╔╝   ║             ╗   ║   ║           ║   </text>
+  <text x="330.0" y="97.7" class="m" fill="#ffffff" text-anchor="middle" xml:space="preserve">       ██            ██████   ██       ███████  ██  ██          ██    </text>
+  <text x="330.0" y="111.5" class="m" fill="#8c8c8c" text-anchor="middle" xml:space="preserve">  ▀▀        ▀▀                                                        </text>
+  <text x="330.0" y="111.5" class="m" fill="#6e7681" text-anchor="middle" xml:space="preserve">                     ╚═════╝  ╚═╝      ╚══════╝ ╚═╝ ╚═╝         ╚═╝   </text>
+  <text x="330.0" y="111.5" class="m" fill="#ffffff" text-anchor="middle" xml:space="preserve">       ██                                                             </text>
 </svg>
