@@ -55,12 +55,21 @@ wget -qO- https://raw.githubusercontent.com/KennethanCeyer/uplift/main/install.s
 
 To customize the install directory or pin a release tag, set `UPLIFT_INSTALL_DIR` or `UPLIFT_REF` (for example `curl -fsSL https://raw.githubusercontent.com/KennethanCeyer/uplift/main/install.sh | UPLIFT_REF=v0.1.0 sh`).
 
-To use `uplift` as a library from another `up` project, clone `uplift` beside your repository and declare it in `upkg.toml`:
+To use `uplift` as a library in an `up` project, add it with `up pkg` and fetch dependencies into `~/.up/pkg`:
+
+```bash
+up pkg add uplift github.com/KennethanCeyer/uplift
+up pkg install
+```
+
+This adds `uplift` to `upkg.toml` (you can also pin a release tag with `@v0.1.0`) and writes resolved commit hashes to `up.lock`:
 
 ```toml
 [dependencies]
-uplift = "../uplift"
+uplift = "github.com/KennethanCeyer/uplift"
 ```
+
+Then import modules under the `uplift.` prefix (for example `import UpliftApp from uplift.app.app` and `import Context from uplift.app.context`).
 
 ## Quick Start
 
