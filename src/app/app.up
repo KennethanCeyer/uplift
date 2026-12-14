@@ -1,0 +1,917 @@
+##! High-level ergonomic `UpliftApp` and fluent nested `AppGroup` powered by compile-time `@RouteGroup`, `@Controller`, `@Get`..`@Options`, `@MiddlewareDef`, and `reflect.invokeId`.
+
+import net
+import asyncio
+import cancel
+import atomic
+import time
+import signal
+import file
+import json
+import reflect
+import mimeTypeForPath from core.types
+import HttpRequest, parseHttpRequest from protocol.http_parser
+import HttpResponse from protocol.http_codec
+import Router from routing.router
+import RateLimiter from middleware.middleware
+import sanitizeStaticPath, computeStaticEtag, serveStaticFileZeroCopy from runtime.static_files
+import MvcRegistry, MvcRouteSpec, normalizeMvcPath from mvc.mvc
+import OpenApiGenerator from mvc.openapi
+import Context from app.context
+
+## Serialized runtime configuration passed across `upflow` worker threads (100% Sendable `str`).
+func encodeAppWorkerConfig(
+    corsOrigin: str,
+    securityHeaders: bool,
+    rateLimitMax: int,
+    rateLimitWindowMs: int,
+    maxBodyBytes: int,
+    openApiPath: str,
+    docsPath: str,
+    apiTitle: str,
+    apiVersion: str,
+    apiDesc: str,
+    apiServer: str,
+    staticPrefix: str,
+    staticDir: str,
+    spaDir: str,
+    spaFallbackDir: str,
+    appConfig: Map<str, str>,
+    extraRoutes: list<MvcRouteSpec>
+) -> str {
+    root = json.object()
+    root.setStr("corsOrigin", corsOrigin)
+    root.setBool("securityHeaders", securityHeaders)
+    root.setInt("rateLimitMax", rateLimitMax)
+    root.setInt("rateLimitWindowMs", rateLimitWindowMs)
+    root.setInt("maxBodyBytes", maxBodyBytes)
+    root.setStr("openApiPath", openApiPath)
+    root.setStr("docsPath", docsPath)
+    root.setStr("apiTitle", apiTitle)
+    root.setStr("apiVersion", apiVersion)
+    root.setStr("apiDesc", apiDesc)
+    root.setStr("apiServer", apiServer)
+    root.setStr("staticPrefix", staticPrefix)
+    root.setStr("staticDir", staticDir)
+    root.setStr("spaDir", spaDir)
+    root.setStr("spaFallbackDir", spaFallbackDir)
+
+    cfgObj = json.object()
+    ks = appConfig.keys()
+    for i in range(len(ks)) {
+        cfgObj.setStr(ks[i], appConfig[ks[i]])
+    }
+    root.set("appConfig", cfgObj)
+
+    exArr = json.array()
+    for i in range(len(extraRoutes)) {
+        rt = extraRoutes[i]
+        ro = json.object()
+        ro.setStr("method", rt.method)
+        ro.setStr("path", rt.path)
+        ro.setInt("callableId", rt.callableId)
+        ro.setStr("tag", rt.tag)
+        ro.setStr("action", rt.action)
+        ro.setInt("rateLimitRpm", rt.rateLimitRpm)
+        mws = json.array()
+        for mi in range(len(rt.middlewares)) { mws.pushStr(rt.middlewares[mi]) }
+        ro.set("middlewares", mws)
+        exArr.push(ro)
+    }
+    root.set("extraRoutes", exArr)
+    return root.stringify()
+}
+
+## Resolves MIME types including web manifest and web fonts for SPA static delivery.
+## @param fullPath Resolved file path on disk.
+## @returns MIME media type string.
+func appStaticMime(fullPath: str) -> str {
+    lp = fullPath.toLower()
+    if lp.endsWith(".webmanifest") { return "application/manifest+json" }
+    if lp.endsWith(".woff2") { return "font/woff2" }
+    if lp.endsWith(".woff") { return "font/woff" }
+    if lp.endsWith(".ttf") { return "font/ttf" }
+    return mimeTypeForPath(fullPath)
+}
+
+## Attempts to serve an SPA file or `index.html` fallback from `rootDir` with ETag 304 and `sendfile(2)`.
+## @param clientFd Connected client socket descriptor.
+## @param req Parsed HTTP request.
+## @param rootDir Candidate SPA directory.
+## @param securityHeaders True to attach hardened security headers.
+## @returns True if served (`200` or `304`), false if `rootDir` lacks both target and `index.html`.
+func appTryServeSpaFromRoot(clientFd: int, req: HttpRequest, rootDir: str, securityHeaders: bool) -> bool {
+    if rootDir == "" || !file.isDir(rootDir) { return false }
+    safe = sanitizeStaticPath(rootDir, req.path)
+    if safe == "" { return false }
+    target = safe
+    if !file.exists(target) || file.isDir(target) {
+        idx = sanitizeStaticPath(rootDir, "/index.html")
+        if idx == "" || !file.exists(idx) { return false }
+        target = idx
+    }
+    ffd = net.openReadFd(target)
+    if ffd < 0 { return false }
+    fsize = net.fileSizeFd(ffd)
+    etagVal = computeStaticEtag(target, fsize)
+    lp = target.toLower()
+    cc = "public, max-age=31536000, immutable"
+    if lp.endsWith(".html") || req.path == "/milo-push.js" || lp.endsWith(".webmanifest") {
+        cc = "no-cache"
+    }
+    inm = req.headerOr("if-none-match", "").trim()
+    if inm != "" && inm == etagVal {
+        net.closeFd(ffd)
+        r304 = HttpResponse().status(304).etag(etagVal).header("Cache-Control", cc).setKeepAlive(req.keepAlive)
+        if securityHeaders {
+            r304.header("Strict-Transport-Security", "max-age=63072000; includeSubDomains")
+            r304.header("X-Content-Type-Options", "nosniff")
+            r304.header("X-Frame-Options", "DENY")
+            r304.header("Referrer-Policy", "no-referrer")
+            r304.header("Permissions-Policy", "camera=(), microphone=(), geolocation=()")
+        }
+        r304.writeToFd(clientFd)
+        return true
+    }
+    res = HttpResponse().status(200).contentType(appStaticMime(target)).etag(etagVal).header("Cache-Control", cc).setKeepAlive(req.keepAlive)
+    if securityHeaders {
+        res.header("Strict-Transport-Security", "max-age=63072000; includeSubDomains")
+        res.header("X-Content-Type-Options", "nosniff")
+        res.header("X-Frame-Options", "DENY")
+        res.header("Referrer-Policy", "no-referrer")
+        res.header("Permissions-Policy", "camera=(), microphone=(), geolocation=()")
+    }
+    hdrStr = res.formatHeaderBlock(fsize)
+    if req.method == "HEAD" || fsize == 0 {
+        net.writeAllFd(clientFd, hdrStr)
+        net.closeFd(ffd)
+        return true
+    }
+    net.sendFileRespFd(clientFd, hdrStr, ffd, 0, fsize)
+    net.closeFd(ffd)
+    return true
+}
+
+## Compiled worker-local runtime engine executing routes, middleware, OpenAPI, and static/SPA delivery.
+class AppEngine {
+    registry: MvcRegistry
+    router: Router
+    specByHandlerId: Map<int, MvcRouteSpec>
+    routeLimiters: Map<int, RateLimiter>
+    globalLimiter: RateLimiter
+    hasGlobalLimit: bool
+    corsOrigin: str
+    securityHeaders: bool
+    maxBodyBytes: int
+    openApiPath: str
+    docsPath: str
+    openApiJson: str
+    docsHtml: str
+    staticPrefix: str
+    staticDir: str
+    spaDir: str
+    spaFallbackDir: str
+    appConfig: Map<str, str>
+
+    ## Builds a worker-local `AppEngine` from serialized configuration JSON and compile-time `reflect` annotations.
+    ## @param cfgJson Serialized configuration JSON produced by `encodeAppWorkerConfig`.
+    func init(cfgJson: str) {
+        this.registry = MvcRegistry()
+        this.registry.registerFromReflect(1000)
+        this.router = Router()
+        this.specByHandlerId = Map<int, MvcRouteSpec>()
+        this.routeLimiters = Map<int, RateLimiter>()
+        this.globalLimiter = RateLimiter(1000, 60000)
+        this.hasGlobalLimit = false
+        this.corsOrigin = ""
+        this.securityHeaders = false
+        this.maxBodyBytes = 1048576
+        this.openApiPath = ""
+        this.docsPath = ""
+        this.openApiJson = ""
+        this.docsHtml = ""
+        this.staticPrefix = ""
+        this.staticDir = ""
+        this.spaDir = ""
+        this.spaFallbackDir = ""
+        this.appConfig = Map<str, str>()
+
+        j = json.parse(cfgJson)
+        if j.isValid() && j.kind() == "object" {
+            this.corsOrigin = j.get("corsOrigin").asStr()
+            this.securityHeaders = j.get("securityHeaders").asBool()
+            rlMax = j.get("rateLimitMax").asInt()
+            rlWin = j.get("rateLimitWindowMs").asInt()
+            if rlMax > 0 && rlWin > 0 {
+                this.hasGlobalLimit = true
+                this.globalLimiter = RateLimiter(rlMax, rlWin)
+            }
+            mb = j.get("maxBodyBytes").asInt()
+            if mb > 0 { this.maxBodyBytes = mb }
+            this.openApiPath = j.get("openApiPath").asStr()
+            this.docsPath = j.get("docsPath").asStr()
+            this.staticPrefix = j.get("staticPrefix").asStr()
+            this.staticDir = j.get("staticDir").asStr()
+            this.spaDir = j.get("spaDir").asStr()
+            this.spaFallbackDir = j.get("spaFallbackDir").asStr()
+
+            cObj = j.get("appConfig")
+            if cObj.isValid() && cObj.kind() == "object" {
+                cks = cObj.keys()
+                for ci in range(len(cks)) {
+                    this.appConfig[cks[ci]] = cObj.get(cks[ci]).asStr()
+                }
+            }
+
+            exArr = j.get("extraRoutes")
+            if exArr.isValid() && exArr.kind() == "array" {
+                for ei in range(exArr.len()) {
+                    ro = exArr.at(ei)
+                    hid = this.registry.nextHandlerId
+                    this.registry.nextHandlerId += 1
+                    sp = MvcRouteSpec("", ro.get("action").asStr(), ro.get("method").asStr(), ro.get("path").asStr(), hid, ro.get("tag").asStr(), "nil")
+                    sp.callableId = ro.get("callableId").asInt()
+                    sp.rateLimitRpm = ro.get("rateLimitRpm").asInt()
+                    mws = ro.get("middlewares")
+                    if mws.isValid() && mws.kind() == "array" {
+                        for mi in range(mws.len()) {
+                            mn = mws.at(mi).asStr()
+                            sp.middlewares.push(mn)
+                            if this.registry.namedMiddlewares.has(mn) {
+                                sp.middlewareIds.push(this.registry.namedMiddlewares[mn])
+                            }
+                        }
+                    }
+                    this.registry.routes.push(sp)
+                }
+            }
+
+            if this.openApiPath != "" {
+                oa = OpenApiGenerator(
+                    j.get("apiTitle").asStr(),
+                    j.get("apiVersion").asStr(),
+                    j.get("apiDesc").asStr(),
+                    j.get("apiServer").asStr()
+                )
+                this.openApiJson = oa.generateFromReflect(this.registry)
+                if this.docsPath != "" {
+                    this.docsHtml = oa.renderDocsHtml(this.openApiPath)
+                }
+            }
+        }
+
+        # Mount every discovered & programmatic route into the O(1)/radix Router
+        this.registry.mountIntoRouter(this.router)
+        for ri in range(len(this.registry.routes)) {
+            sp = this.registry.routes[ri]
+            this.specByHandlerId[sp.handlerId] = sp
+            if sp.rateLimitRpm > 0 {
+                this.routeLimiters[sp.handlerId] = RateLimiter(sp.rateLimitRpm, 60000)
+            }
+        }
+    }
+
+    ## Applies configured CORS and security headers to `res`.
+    ## @param res Target `HttpResponse`.
+    func applyBaseHeaders(res: HttpResponse) -> nil {
+        if this.securityHeaders {
+            res.header("Strict-Transport-Security", "max-age=63072000; includeSubDomains")
+            res.header("X-Content-Type-Options", "nosniff")
+            res.header("X-Frame-Options", "DENY")
+            res.header("Referrer-Policy", "no-referrer")
+            res.header("Permissions-Policy", "camera=(), microphone=(), geolocation=()")
+        }
+        if this.corsOrigin != "" {
+            res.cors(this.corsOrigin)
+        }
+    }
+
+    ## Executes one HTTP request through global `@Before` hooks, router matching, route `@Middleware` stack, `@RateLimit`, route handler, and `@After` hooks.
+    ## @param clientFd Connected client socket fd, or `-1` for zero-socket in-process execution.
+    ## @param req Parsed HTTP/1.1 request.
+    ## @param cancelHandle Cancellation token handle, or `0`.
+    ## @returns Executed `Context` containing final `HttpResponse` and Keep-Alive decision.
+    func execute(clientFd: int, req: HttpRequest, cancelHandle: int) -> Context {
+        res = HttpResponse().setKeepAlive(req.keepAlive)
+        this.applyBaseHeaders(res)
+        ctx = Context(req, res, clientFd, cancelHandle, this.appConfig)
+
+        if this.corsOrigin != "" && req.method == "OPTIONS" {
+            ctx.noContent()
+            return ctx
+        }
+
+        # Run global @Before lifecycle hooks
+        for bi in range(len(this.registry.beforeIds)) {
+            reflect.invokeId(this.registry.beforeIds[bi], ctx)
+            if ctx.aborted || ctx.written { return ctx }
+        }
+
+        # Global rate limiter (keyed by client identity local or fallback "default")
+        if this.hasGlobalLimit {
+            gKey = ctx.local("client.key", ctx.headerOr("x-client-cert-fingerprint", "default"))
+            if !this.globalLimiter.allow(gKey) {
+                ctx.abort(429, "{\"error\":\"Rate limit exceeded\"}")
+                return ctx
+            }
+        }
+
+        # Built-in OpenAPI 3.1.0 & /docs routes when enabled
+        if this.openApiPath != "" && req.method == "GET" && req.path == this.openApiPath {
+            ctx.status(200).json(this.openApiJson)
+            this.runAfterHooks(ctx)
+            return ctx
+        }
+        if this.docsPath != "" && req.method == "GET" && req.path == this.docsPath {
+            ctx.status(200).html(this.docsHtml)
+            this.runAfterHooks(ctx)
+            return ctx
+        }
+
+        # Match route table
+        rm = this.router.matchRoute(req.method, req.path)
+        if rm.matched {
+            req.params = rm.params
+            if this.specByHandlerId.has(rm.handlerId) {
+                spec = this.specByHandlerId[rm.handlerId]
+                # Route/group @Middleware stack (outer parent -> child -> method)
+                for mi in range(len(spec.middlewareIds)) {
+                    reflect.invokeId(spec.middlewareIds[mi], ctx)
+                    if ctx.aborted || ctx.written {
+                        this.runAfterHooks(ctx)
+                        return ctx
+                    }
+                }
+                # Route/group @RateLimit enforcement
+                if this.routeLimiters.has(rm.handlerId) {
+                    rKey = ctx.local("client.key", ctx.headerOr("x-client-cert-fingerprint", "default"))
+                    if !this.routeLimiters[rm.handlerId].allow(rKey) {
+                        ctx.abort(429, "{\"error\":\"Rate limit exceeded\"}")
+                        this.runAfterHooks(ctx)
+                        return ctx
+                    }
+                }
+                # Dispatch directly via O(1) LLVM switch jump table
+                if spec.callableId > 0 {
+                    reflect.invokeId(spec.callableId, ctx)
+                }
+            }
+            this.runAfterHooks(ctx)
+            return ctx
+        }
+
+        if rm.methodNotAllowed {
+            ctx.status(405).setHeader("Allow", rm.allowedMethods).json("{\"error\":\"Method not allowed\"}")
+            this.runAfterHooks(ctx)
+            return ctx
+        }
+
+        # Prefix static directory serving
+        if this.staticDir != "" && this.staticPrefix != "" && (req.method == "GET" || req.method == "HEAD") {
+            pfx = this.staticPrefix
+            if !pfx.endsWith("/") { pfx = pfx + "/" }
+            if req.path.startsWith(pfx) {
+                rel = req.path.readN(len(pfx) - 1, len(req.path) - (len(pfx) - 1)).toStr()
+                if clientFd >= 0 {
+                    serveStaticFileZeroCopy(clientFd, req, this.staticDir, rel)
+                    ctx.markWritten(req.keepAlive)
+                } else {
+                    ctx.file(this.staticDir + rel)
+                }
+                this.runAfterHooks(ctx)
+                return ctx
+            }
+        }
+
+        # SPA static serving (primary -> fallback self-healing) for non-/api/ GET/HEAD requests
+        if (this.spaDir != "" || this.spaFallbackDir != "") && (req.method == "GET" || req.method == "HEAD") && !req.path.startsWith("/api/") {
+            if clientFd >= 0 {
+                if appTryServeSpaFromRoot(clientFd, req, this.spaDir, this.securityHeaders) || appTryServeSpaFromRoot(clientFd, req, this.spaFallbackDir, this.securityHeaders) {
+                    ctx.markWritten(req.keepAlive)
+                    this.runAfterHooks(ctx)
+                    return ctx
+                }
+            }
+        }
+
+        ctx.status(404).json("{\"error\":\"Not found\",\"path\":\"" + req.path + "\"}")
+        this.runAfterHooks(ctx)
+        return ctx
+    }
+
+    ## Runs all global `@After` lifecycle hooks on `ctx`.
+    ## @param ctx Active request context.
+    func runAfterHooks(ctx: Context) -> nil {
+        for ai in range(len(this.registry.afterIds)) {
+            reflect.invokeId(this.registry.afterIds[ai], ctx)
+        }
+    }
+}
+
+## Worker event loop executing an `AppEngine` on a non-blocking `asyncio` (`epoll`) reactor.
+## @param listenFd Listening TCP socket descriptor.
+## @param cfgJson Serialized `UpliftApp` configuration JSON.
+## @param cancelHandle Shared server cancellation token handle.
+## @param reqCountHandle Shared atomic handled-request counter handle.
+## @returns Total requests handled by this worker.
+func runAppWorkerLoop(listenFd: int, cfgJson: str, cancelHandle: int, reqCountHandle: int) -> int {
+    engine = AppEngine(cfgJson)
+    loopId = asyncio.loopNew(1024)
+    if loopId == 0 { return 0 }
+    asyncio.loopAdd(loopId, listenFd, 1, listenFd)
+
+    bufs = Map<int, str>()
+    handled = 0
+
+    while !cancel.isCancelled(cancelHandle) {
+        nEv = asyncio.loopWait(loopId, 20)
+        for i in range(nEv) {
+            tagFd = asyncio.loopEventTag(loopId, i)
+            flags = asyncio.loopEventFlags(loopId, i)
+
+            if tagFd == listenFd {
+                while true {
+                    cfd = net.acceptNb(listenFd)
+                    if cfd < 0 { break }
+                    net.setNoDelay(cfd, true)
+                    bufs[cfd] = ""
+                    asyncio.loopAdd(loopId, cfd, 1, cfd)
+                }
+                continue
+            }
+
+            if !bufs.has(tagFd) { continue }
+            if (flags & 4) != 0 && (flags & 1) == 0 {
+                asyncio.loopDel(loopId, tagFd)
+                net.closeFd(tagFd)
+                bufs.delete(tagFd)
+                continue
+            }
+
+            shouldClose = false
+            {
+                chunk = net.readFd(tagFd, 65536)
+                rc = net.lastStatus()
+                if rc <= 0 {
+                    shouldClose = true
+                } else {
+                    cur = bufs[tagFd]
+                    if len(cur) == 0 { cur = chunk }
+                    else { cur = cur + chunk }
+
+                    while len(cur) > 0 {
+                        req = parseHttpRequest(cur, engine.maxBodyBytes)
+                        if !req.valid {
+                            res400 = HttpResponse().status(400).setKeepAlive(false).json("{\"error\":\"Malformed HTTP request\"}")
+                            engine.applyBaseHeaders(res400)
+                            res400.writeToFd(tagFd)
+                            shouldClose = true
+                            break
+                        }
+                        if !req.complete { break }
+                        if req.consumedBytes >= len(cur) {
+                            cur = ""
+                        } else {
+                            cur = cur.readN(req.consumedBytes, len(cur) - req.consumedBytes).toStr()
+                        }
+                        ctx = engine.execute(tagFd, req, cancelHandle)
+                        if !ctx.written {
+                            ctx.res.setKeepAlive(ctx.keepAlive)
+                            ctx.res.writeToFd(tagFd)
+                        }
+                        handled += 1
+                        if reqCountHandle != 0 { atomic.add(reqCountHandle, 1) }
+                        if !ctx.keepAlive {
+                            shouldClose = true
+                            break
+                        }
+                    }
+                    bufs[tagFd] = cur
+                }
+            }
+
+            if shouldClose {
+                asyncio.loopDel(loopId, tagFd)
+                net.closeFd(tagFd)
+                bufs.delete(tagFd)
+            }
+        }
+    }
+
+    ks = bufs.keys()
+    for ki in range(len(ks)) {
+        kfd = ks[ki]
+        asyncio.loopDel(loopId, kfd)
+        net.closeFd(kfd)
+    }
+    asyncio.loopDel(loopId, listenFd)
+    asyncio.loopClose(loopId)
+    return handled
+}
+
+## Worker wrapper opening its own `SO_REUSEPORT` listener for multi-core scaling.
+## @param host Bind address.
+## @param port Bound port.
+## @param cfgJson Serialized `UpliftApp` configuration JSON.
+## @param cancelHandle Shared cancellation handle.
+## @param reqCountHandle Shared atomic request counter.
+## @returns Requests handled by this worker.
+func runAppReusePortWorker(host: str, port: int, cfgJson: str, cancelHandle: int, reqCountHandle: int) -> int {
+    lfd = net.listenReuse(host, port, 2048)
+    if lfd < 0 { return 0 }
+    n = runAppWorkerLoop(lfd, cfgJson, cancelHandle, reqCountHandle)
+    net.closeFd(lfd)
+    return n
+}
+
+## Fluent, nestable route group for programmatic route registration on `UpliftApp` without magic handler IDs.
+class AppGroup {
+    app: UpliftApp
+    prefix: str
+    groupTag: str
+    middlewares: list<str>
+    rateLimitRpm: int
+
+    ## Initializes a scoped route group bound to `app`.
+    ## @param app Parent `UpliftApp` instance.
+    ## @param prefix Normalized path prefix such as `/api/v1`.
+    ## @param groupTag Logical tag for OpenAPI grouping.
+    func init(app: UpliftApp, prefix: str, groupTag: str) {
+        this.app = app
+        this.prefix = prefix
+        this.groupTag = groupTag
+        this.middlewares = list<str>()
+        this.rateLimitRpm = 0
+    }
+
+    ## Sets the OpenAPI / telemetry tag for routes registered on this group.
+    ## @param t Tag name.
+    ## @returns This `AppGroup` for fluent chaining.
+    func tag(t: str) -> AppGroup {
+        this.groupTag = t
+        return this
+    }
+
+    ## Attaches a named `@MiddlewareDef` middleware to every route in this group and its nested child groups.
+    ## @param name Middleware name declared with `@MiddlewareDef("name")`.
+    ## @returns This `AppGroup` for fluent chaining.
+    func useMiddleware(name: str) -> AppGroup {
+        this.middlewares.push(name)
+        return this
+    }
+
+    ## Attaches a per-minute rate limit to every route in this group and its nested child groups.
+    ## @param rpm Requests per minute.
+    ## @returns This `AppGroup` for fluent chaining.
+    func rateLimit(rpm: int) -> AppGroup {
+        this.rateLimitRpm = rpm
+        return this
+    }
+
+    ## Creates a nested child `AppGroup` inheriting this group's prefix, tag, middlewares, and rate limit.
+    ## @param subPrefix Child path prefix such as `/users`.
+    ## @returns New nested `AppGroup`.
+    func group(subPrefix: str) -> AppGroup {
+        child = AppGroup(this.app, normalizeMvcPath(this.prefix, subPrefix), this.groupTag)
+        for i in range(len(this.middlewares)) {
+            child.middlewares.push(this.middlewares[i])
+        }
+        child.rateLimitRpm = this.rateLimitRpm
+        return child
+    }
+
+    ## Registers a route bound to an annotated handler name (`"funcName"` or `"Controller.method"`).
+    ## @param method HTTP verb.
+    ## @param subPath Sub-path appended to this group's prefix.
+    ## @param handlerKey Annotated callable key resolved via `reflect.callableId`.
+    ## @returns This `AppGroup` for fluent chaining.
+    func route(method: str, subPath: str, handlerKey: str) -> AppGroup {
+        full = normalizeMvcPath(this.prefix, subPath)
+        cid = reflect.callableId(handlerKey)
+        sp = MvcRouteSpec("", handlerKey, method.toUpper(), full, 0, this.groupTag, "nil")
+        sp.callableId = cid
+        sp.rateLimitRpm = this.rateLimitRpm
+        for i in range(len(this.middlewares)) {
+            sp.middlewares.push(this.middlewares[i])
+        }
+        this.app.extraRoutes.push(sp)
+        return this
+    }
+
+    ## Registers a `GET` route on this group.
+    ## @param subPath Sub-path pattern.
+    ## @param handlerKey Annotated handler key.
+    ## @returns This `AppGroup`.
+    func get(subPath: str, handlerKey: str) -> AppGroup { return this.route("GET", subPath, handlerKey) }
+
+    ## Registers a `POST` route on this group.
+    ## @param subPath Sub-path pattern.
+    ## @param handlerKey Annotated handler key.
+    ## @returns This `AppGroup`.
+    func post(subPath: str, handlerKey: str) -> AppGroup { return this.route("POST", subPath, handlerKey) }
+
+    ## Registers a `PUT` route on this group.
+    ## @param subPath Sub-path pattern.
+    ## @param handlerKey Annotated handler key.
+    ## @returns This `AppGroup`.
+    func put(subPath: str, handlerKey: str) -> AppGroup { return this.route("PUT", subPath, handlerKey) }
+
+    ## Registers a `PATCH` route on this group.
+    ## @param subPath Sub-path pattern.
+    ## @param handlerKey Annotated handler key.
+    ## @returns This `AppGroup`.
+    func patch(subPath: str, handlerKey: str) -> AppGroup { return this.route("PATCH", subPath, handlerKey) }
+
+    ## Registers a `DELETE` route on this group.
+    ## @param subPath Sub-path pattern.
+    ## @param handlerKey Annotated handler key.
+    ## @returns This `AppGroup`.
+    func delete(subPath: str, handlerKey: str) -> AppGroup { return this.route("DELETE", subPath, handlerKey) }
+}
+
+## High-level uplift web application combining `@RouteGroup` / `@Get` decorators, fluent `AppGroup`, OpenAPI 3.1.0, SPA static serving, and multi-worker `SO_REUSEPORT` `asyncio`.
+class UpliftApp {
+    workerCount: int
+    corsOrigin: str
+    securityHeaders: bool
+    rateLimitMax: int
+    rateLimitWindowMs: int
+    maxBodyBytes: int
+    openApiPath: str
+    docsPath: str
+    apiTitle: str
+    apiVersion: str
+    apiDesc: str
+    apiServer: str
+    staticPrefix: str
+    staticDir: str
+    spaDir: str
+    spaFallbackDir: str
+    appConfig: Map<str, str>
+    extraRoutes: list<MvcRouteSpec>
+    boundHost: str
+    boundPort: int
+    primaryListenFd: int
+    cancelHandle: int
+    reqCountHandle: int
+
+    ## Creates a new `UpliftApp` with sensible defaults (1 worker, 1 MiB body limit).
+    func init() {
+        this.workerCount = 1
+        this.corsOrigin = ""
+        this.securityHeaders = false
+        this.rateLimitMax = 0
+        this.rateLimitWindowMs = 60000
+        this.maxBodyBytes = 1048576
+        this.openApiPath = ""
+        this.docsPath = ""
+        this.apiTitle = "uplift API"
+        this.apiVersion = "0.1.0"
+        this.apiDesc = ""
+        this.apiServer = "http://127.0.0.1:8080"
+        this.staticPrefix = ""
+        this.staticDir = ""
+        this.spaDir = ""
+        this.spaFallbackDir = ""
+        this.appConfig = Map<str, str>()
+        this.extraRoutes = list<MvcRouteSpec>()
+        this.boundHost = "127.0.0.1"
+        this.boundPort = 0
+        this.primaryListenFd = -1
+        this.cancelHandle = cancel.new()
+        this.reqCountHandle = atomic.new(0)
+    }
+
+    ## Sets the number of parallel `SO_REUSEPORT` `upflow` worker loops.
+    ## @param count Worker count (`>= 1`).
+    ## @returns This `UpliftApp` for fluent chaining.
+    func workers(count: int) -> UpliftApp {
+        if count > 0 { this.workerCount = count }
+        return this
+    }
+
+    ## Stores an application-level key-value setting accessible from handlers via `c.config(key, fallback)`.
+    ## @param key Configuration key.
+    ## @param val Configuration value.
+    ## @returns This `UpliftApp` for fluent chaining.
+    func set(key: str, val: str) -> UpliftApp {
+        this.appConfig[key] = val
+        return this
+    }
+
+    ## Sets the maximum request body size in bytes.
+    ## @param bytes Maximum accepted payload size.
+    ## @returns This `UpliftApp` for fluent chaining.
+    func maxBody(bytes: int) -> UpliftApp {
+        if bytes > 0 { this.maxBodyBytes = bytes }
+        return this
+    }
+
+    ## Enables CORS headers and automatic `OPTIONS` preflight responses for `origin`.
+    ## @param origin Allowed origin such as `*`.
+    ## @returns This `UpliftApp` for fluent chaining.
+    func useCors(origin: str) -> UpliftApp {
+        this.corsOrigin = origin
+        return this
+    }
+
+    ## Enables hardened security response headers (`HSTS`, `nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy`, `Permissions-Policy`).
+    ## @returns This `UpliftApp` for fluent chaining.
+    func useSecurityHeaders() -> UpliftApp {
+        this.securityHeaders = true
+        return this
+    }
+
+    ## Enables a global fixed-window rate limiter across clients.
+    ## @param maxReqs Maximum requests allowed per window.
+    ## @param windowMs Window duration in milliseconds.
+    ## @returns This `UpliftApp` for fluent chaining.
+    func useRateLimit(maxReqs: int, windowMs: int) -> UpliftApp {
+        this.rateLimitMax = maxReqs
+        this.rateLimitWindowMs = windowMs
+        return this
+    }
+
+    ## Mounts live OpenAPI 3.1.0 JSON at `specPath` and an interactive monochrome HTML viewer at `docsPath`.
+    ## @param specPath Path for OpenAPI JSON (for example `/openapi.json`).
+    ## @param docsPath Path for HTML docs viewer (for example `/docs`), or empty string to omit.
+    ## @returns This `UpliftApp` for fluent chaining.
+    func useOpenApi(specPath: str, docsPath: str) -> UpliftApp {
+        this.openApiPath = specPath
+        this.docsPath = docsPath
+        return this
+    }
+
+    ## Sets fallback OpenAPI info metadata (overridden by `@ApiInfo` when declared).
+    ## @param title API title.
+    ## @param version Semantic version.
+    ## @param description High-level summary.
+    ## @param serverUrl Server base URL.
+    ## @returns This `UpliftApp` for fluent chaining.
+    func openApiInfo(title: str, version: str, description: str, serverUrl: str) -> UpliftApp {
+        this.apiTitle = title
+        this.apiVersion = version
+        this.apiDesc = description
+        this.apiServer = serverUrl
+        return this
+    }
+
+    ## Mounts zero-copy `sendfile(2)` static file serving under URL `prefix` from filesystem directory `dir`.
+    ## @param prefix URL prefix such as `/static`.
+    ## @param dir Root directory on disk.
+    ## @returns This `UpliftApp` for fluent chaining.
+    func useStatic(prefix: str, dir: str) -> UpliftApp {
+        this.staticPrefix = prefix
+        this.staticDir = dir
+        return this
+    }
+
+    ## Mounts zero-copy SPA static bundle serving with automatic primary-to-fallback failover and ETag `304`.
+    ## @param primaryDir Primary SPA bundle directory.
+    ## @param fallbackDir Optional read-only fallback bundle directory.
+    ## @returns This `UpliftApp` for fluent chaining.
+    func useStaticSpa(primaryDir: str, fallbackDir: str) -> UpliftApp {
+        this.spaDir = primaryDir
+        this.spaFallbackDir = fallbackDir
+        return this
+    }
+
+    ## Creates a fluent `AppGroup` rooted at `prefix` for programmatic route registration and nesting.
+    ## @param prefix Path prefix such as `/api/v1`.
+    ## @returns New `AppGroup`.
+    func group(prefix: str) -> AppGroup {
+        return AppGroup(this, normalizeMvcPath("", prefix), "default")
+    }
+
+    ## Builds the serialized worker configuration JSON string.
+    ## @returns Serialized config JSON string.
+    func buildConfigJson() -> str {
+        return encodeAppWorkerConfig(
+            this.corsOrigin,
+            this.securityHeaders,
+            this.rateLimitMax,
+            this.rateLimitWindowMs,
+            this.maxBodyBytes,
+            this.openApiPath,
+            this.docsPath,
+            this.apiTitle,
+            this.apiVersion,
+            this.apiDesc,
+            this.apiServer,
+            this.staticPrefix,
+            this.staticDir,
+            this.spaDir,
+            this.spaFallbackDir,
+            this.appConfig,
+            this.extraRoutes
+        )
+    }
+
+    ## Executes a single `HttpRequest` in-process without opening any TCP socket (ideal for fast unit tests).
+    ## @param req Parsed HTTP/1.1 request.
+    ## @returns Resulting `HttpResponse`.
+    func handle(req: HttpRequest) -> HttpResponse {
+        eng = AppEngine(this.buildConfigJson())
+        ctx = eng.execute(-1, req, 0)
+        return ctx.res
+    }
+
+    ## Binds the TCP listen socket on `host:port` (pass `0` for an OS-assigned ephemeral port).
+    ## @param host IPv4 bind address.
+    ## @param port Port number, or `0`.
+    ## @returns Bound port number, or `-1` on bind failure.
+    func bind(host: str, port: int) -> int {
+        if host == "" || port < 0 || port > 65535 { return -1 }
+        lfd = net.listenReuse(host, port, 2048)
+        if lfd < 0 { return -1 }
+        this.boundHost = host
+        this.primaryListenFd = lfd
+        this.boundPort = net.port(lfd)
+        return this.boundPort
+    }
+
+    ## Runs the multi-worker `SO_REUSEPORT` `asyncio` server until cancelled or terminated by SIGINT/SIGTERM.
+    ## @param watchSignals True to install OS signal watchers.
+    ## @returns Cumulative requests handled across all workers.
+    func serveBlocking(watchSignals: bool) -> int {
+        if this.primaryListenFd < 0 { return -1 }
+        if watchSignals {
+            signal.watch(signal.sigInt())
+            signal.watch(signal.sigTerm())
+        }
+        cfgJson = this.buildConfigJson()
+        if this.workerCount <= 1 {
+            if watchSignals {
+                wf = up runAppWorkerLoop(this.primaryListenFd, cfgJson, this.cancelHandle, this.reqCountHandle)
+                while !cancel.isCancelled(this.cancelHandle) {
+                    if signal.received(signal.sigInt()) || signal.received(signal.sigTerm()) {
+                        cancel.triggerReason(this.cancelHandle, "signal")
+                        break
+                    }
+                    time.sleepMs(10)
+                }
+                return down wf
+            }
+            return runAppWorkerLoop(this.primaryListenFd, cfgJson, this.cancelHandle, this.reqCountHandle)
+        }
+
+        flows = list<upflow<int>>()
+        flows.push(up runAppWorkerLoop(this.primaryListenFd, cfgJson, this.cancelHandle, this.reqCountHandle))
+        for wi in range(1, this.workerCount) {
+            flows.push(up runAppReusePortWorker(this.boundHost, this.boundPort, cfgJson, this.cancelHandle, this.reqCountHandle))
+        }
+        if watchSignals {
+            while !cancel.isCancelled(this.cancelHandle) {
+                if signal.received(signal.sigInt()) || signal.received(signal.sigTerm()) {
+                    cancel.triggerReason(this.cancelHandle, "signal")
+                    break
+                }
+                time.sleepMs(15)
+            }
+        }
+        total = 0
+        for fi in range(len(flows)) {
+            total += down flows[fi]
+        }
+        return total
+    }
+
+    ## Convenience method that binds `host:port`, runs until SIGINT/SIGTERM, and releases resources cleanly.
+    ## @param host IPv4 bind address.
+    ## @param port Listen port.
+    ## @returns Total requests handled, or `-1` on bind failure.
+    func listen(host: str, port: int) -> int {
+        if this.bind(host, port) < 0 { return -1 }
+        n = this.serveBlocking(true)
+        this.release()
+        return n
+    }
+
+    ## Triggers cooperative shutdown of all running workers.
+    ## @param reason Shutdown reason string.
+    func stop(reason: str) -> nil {
+        cancel.triggerReason(this.cancelHandle, reason)
+    }
+
+    ## Returns the total number of requests handled across all workers.
+    ## @returns Atomic counter value.
+    func totalRequests() -> int {
+        return atomic.load(this.reqCountHandle)
+    }
+
+    ## Releases native listen socket, cancellation token, and atomic counter resources.
+    func release() -> nil {
+        if this.primaryListenFd >= 0 {
+            net.closeFd(this.primaryListenFd)
+            this.primaryListenFd = -1
+        }
+        if this.cancelHandle != 0 {
+            cancel.free(this.cancelHandle)
+            this.cancelHandle = 0
+        }
+        if this.reqCountHandle != 0 {
+            atomic.free(this.reqCountHandle)
+            this.reqCountHandle = 0
+        }
+    }
+}

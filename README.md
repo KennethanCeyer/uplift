@@ -77,26 +77,46 @@ curl -s http://127.0.0.1:8080/openapi.json
 curl -N "http://127.0.0.1:8080/events?count=5"
 ```
 
-### Declarative MVC and OpenAPI 3.1.0
+### Declarative Route Groups, Middleware, and OpenAPI 3.1.0
 
-`uplift` discovers `@Controller`, `@Get`/`@Post`/`@Put`/`@Delete`/`@Patch`, `@Middleware`, `@RateLimit`, `@ApiParam`, `@ApiResponse`, and `@SchemaField` annotations at compile time via `up`'s `reflect` module and exposes live `/openapi.json` and `/docs` endpoints:
+`uplift` discovers `@RouteGroup` (including nested `parent = ...` inheritance), `@Get`..`@Delete`, `@MiddlewareDef`, `@Middleware`, `@RateLimit`, and `@SchemaField` annotations at compile time and dispatches handlers through an O(1) LLVM jump table with zero manual router wiring:
 
 ```up
-@ApiInfo(title = "Tasks API", version = "1.0.0", server = "http://127.0.0.1:8080")
-@Controller("/api/v1/tasks")
-@ApiTag("tasks", description = "Task CRUD operations")
-class TasksController {
+import UpliftApp from app.app
+import Context from app.context
+
+@MiddlewareDef("auth")
+func requireToken(c: Context) -> nil {
+    if c.header("x-api-token") == "" {
+        c.abort(401, "{\"error\":\"unauthorized\"}")
+        return
+    }
+    c.setLocal("caller", c.header("x-api-token"))
+}
+
+@RouteGroup("/api/v1", tag = "api")
+@Middleware("auth")
+class ApiV1Group {}
+
+@RouteGroup("/tasks", parent = ApiV1Group, tag = "tasks")
+class TasksRoutes {
     @Get("/:id")
     @ApiSummary("Get task by ID")
-    @ApiParam(name = "id", in = "path", type = "string", required = true)
-    @ApiResponse(status = 200, schema = TaskDto, description = "Task found")
-    func getTask(id: str) -> HttpResponse {
-        return HttpResponse().status(200).json("{\"id\":\"" + id + "\"}")
+    func getOne(c: Context) -> nil {
+        c.json("{\"id\":\"" + c.param("id") + "\",\"caller\":\"" + c.local("caller", "") + "\"}")
     }
+}
+
+func main() {
+    UpliftApp()
+        .workers(4)
+        .useCors("*")
+        .useOpenApi("/openapi.json", "/docs")
+        .listen("127.0.0.1", 8080)
 }
 ```
 
-See [examples/07_mvc_rest_openapi.up](./examples/07_mvc_rest_openapi.up) and [docs/guides/mvc_and_openapi.md](./docs/guides/mvc_and_openapi.md) for the complete runnable CRUD API and OpenAPI walkthrough.
+See [examples/07_mvc_rest_openapi.up](./examples/07_mvc_rest_openapi.up) and [docs/guides/mvc_and_openapi.md](./docs/guides/mvc_and_openapi.md) for the complete runnable guide.
 
 Once the server is running, open `http://127.0.0.1:8080/docs` in a browser to inspect the rendered monochrome API explorer powered by live `/openapi.json` output:
 

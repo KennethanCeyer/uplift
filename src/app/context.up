@@ -1,0 +1,264 @@
+##! Request/response Context abstraction for uplift's ergonomic `@RouteGroup`, `@Get`/`@Post`, and `@MiddlewareDef` handlers.
+
+import json
+import net
+import HttpRequest from protocol.http_parser
+import HttpResponse from protocol.http_codec
+import sseEventGenerator, pumpSseSideStream from protocol.sse
+import serveStaticFileZeroCopy from runtime.static_files
+
+## Unified request and response context passed to every uplift route handler and middleware function.
+class Context {
+    req: HttpRequest
+    res: HttpResponse
+    clientFd: int
+    cancelHandle: int
+    appConfig: Map<str, str>
+    locals: Map<str, str>
+    aborted: bool
+    written: bool
+    keepAlive: bool
+
+    ## Initializes a request context for either live socket execution (`clientFd >= 0`) or in-process testing (`clientFd == -1`).
+    ## @param req Parsed HTTP/1.1 request.
+    ## @param res Outbound fluent HTTP response builder.
+    ## @param clientFd Connected client socket descriptor, or `-1` in zero-socket test mode.
+    ## @param cancelHandle Native cancellation token handle, or `0`.
+    ## @param appConfig Shared key-value configuration map attached to `UpliftApp`.
+    func init(req: HttpRequest, res: HttpResponse, clientFd: int, cancelHandle: int, appConfig: Map<str, str>) {
+        this.req = req
+        this.res = res
+        this.clientFd = clientFd
+        this.cancelHandle = cancelHandle
+        this.appConfig = appConfig
+        this.locals = Map<str, str>()
+        this.aborted = false
+        this.written = false
+        this.keepAlive = req.keepAlive
+        this.res.setKeepAlive(req.keepAlive)
+    }
+
+    ## Returns the uppercase HTTP request verb (`GET`, `POST`, etc.).
+    ## @returns HTTP method string.
+    func method() -> str {
+        return this.req.method
+    }
+
+    ## Returns the normalized request path without query string.
+    ## @returns URL path string.
+    func path() -> str {
+        return this.req.path
+    }
+
+    ## Returns the raw URL query string without leading `?`.
+    ## @returns Raw query string.
+    func rawQuery() -> str {
+        return this.req.rawQuery
+    }
+
+    ## Returns matched dynamic path parameter `name` (e.g. `:id` or `*filepath`), or empty string when absent.
+    ## @param name Parameter name without leading `:` or `*`.
+    ## @returns Matched parameter value.
+    func param(name: str) -> str {
+        return this.req.paramOr(name, "")
+    }
+
+    ## Returns matched dynamic path parameter `name`, or `fallback` when absent.
+    ## @param name Parameter name.
+    ## @param fallback Fallback value.
+    ## @returns Matched parameter value or `fallback`.
+    func paramOr(name: str, fallback: str) -> str {
+        return this.req.paramOr(name, fallback)
+    }
+
+    ## Returns query string parameter `name`, or `fallback` when absent.
+    ## @param name Query parameter key.
+    ## @param fallback Default string value.
+    ## @returns Decoded query value or `fallback`.
+    func query(name: str, fallback: str) -> str {
+        return this.req.queryOr(name, fallback)
+    }
+
+    ## Returns request header `name` case-insensitively, or empty string when absent.
+    ## @param name Header field name.
+    ## @returns Header value string.
+    func header(name: str) -> str {
+        return this.req.headerOr(name, "")
+    }
+
+    ## Returns request header `name` case-insensitively, or `fallback` when absent.
+    ## @param name Header field name.
+    ## @param fallback Default string value.
+    ## @returns Header value string or `fallback`.
+    func headerOr(name: str, fallback: str) -> str {
+        return this.req.headerOr(name, fallback)
+    }
+
+    ## Returns the raw HTTP request payload body.
+    ## @returns Request body string.
+    func body() -> str {
+        return this.req.body
+    }
+
+    ## Parses the request body as a `Json` value tree.
+    ## @returns Parsed `Json` value.
+    func jsonBody() -> Json {
+        return json.parse(this.req.body)
+    }
+
+    ## Reads an application-level configuration value set via `UpliftApp.set(key, val)`.
+    ## @param key Configuration key.
+    ## @param fallback Fallback string when unset.
+    ## @returns Configuration value or `fallback`.
+    func config(key: str, fallback: str) -> str {
+        if this.appConfig.has(key) { return this.appConfig[key] }
+        return fallback
+    }
+
+    ## Stores a request-scoped local value (e.g. authenticated user identity from middleware).
+    ## @param key Local key name.
+    ## @param val Local string value.
+    ## @returns This `Context` for fluent chaining.
+    func setLocal(key: str, val: str) -> Context {
+        this.locals[key] = val
+        return this
+    }
+
+    ## Retrieves a request-scoped local value set by earlier middleware, or `fallback` when absent.
+    ## @param key Local key name.
+    ## @param fallback Default string value.
+    ## @returns Local value or `fallback`.
+    func local(key: str, fallback: str) -> str {
+        if this.locals.has(key) { return this.locals[key] }
+        return fallback
+    }
+
+    ## Sets the HTTP response status code.
+    ## @param code Standard HTTP status code.
+    ## @returns This `Context` for fluent chaining.
+    func status(code: int) -> Context {
+        this.res.status(code)
+        return this
+    }
+
+    ## Appends a custom HTTP response header.
+    ## @param key Header field name.
+    ## @param val Header field value.
+    ## @returns This `Context` for fluent chaining.
+    func setHeader(key: str, val: str) -> Context {
+        this.res.header(key, val)
+        return this
+    }
+
+    ## Sets an `application/json` response payload.
+    ## @param payload Serialized JSON string.
+    ## @returns This `Context` for fluent chaining.
+    func json(payload: str) -> Context {
+        this.res.json(payload)
+        return this
+    }
+
+    ## Sets a `text/plain` response payload.
+    ## @param payload Plain text string.
+    ## @returns This `Context` for fluent chaining.
+    func text(payload: str) -> Context {
+        this.res.text(payload)
+        return this
+    }
+
+    ## Sets a `text/html` response payload.
+    ## @param payload HTML document string.
+    ## @returns This `Context` for fluent chaining.
+    func html(payload: str) -> Context {
+        this.res.html(payload)
+        return this
+    }
+
+    ## Configures a `204 No Content` empty response.
+    ## @returns This `Context` for fluent chaining.
+    func noContent() -> Context {
+        this.res.noContent()
+        return this
+    }
+
+    ## Configures an HTTP redirect response (`301`, `302`, `307`, `308`).
+    ## @param location Destination URL or path.
+    ## @param code Redirect status code.
+    ## @returns This `Context` for fluent chaining.
+    func redirect(location: str, code: int) -> Context {
+        this.res.redirect(location, code)
+        return this
+    }
+
+    ## Configures a zero-copy file download response backed by `sendfile(2)`.
+    ## @param filePath Readable filesystem path.
+    ## @returns This `Context` for fluent chaining.
+    func file(filePath: str) -> Context {
+        this.res.file(filePath, -1)
+        return this
+    }
+
+    ## Streams a static file safely under `rootDir` directly to `clientFd` using zero-copy `sendfile(2)`.
+    ## @param rootDir Canonical static root directory.
+    ## @param relPath Relative path inside `rootDir`.
+    ## @returns This `Context` for fluent chaining.
+    func sendFile(rootDir: str, relPath: str) -> Context {
+        if this.clientFd >= 0 {
+            serveStaticFileZeroCopy(this.clientFd, this.req, rootDir, relPath)
+            this.written = true
+        } else {
+            this.res.file(rootDir + relPath, -1)
+        }
+        return this
+    }
+
+    ## Streams `count` Server-Sent Events using a stackful `side` coroutine directly to `clientFd`.
+    ## @param topic Event topic name.
+    ## @param count Number of events to stream.
+    ## @returns This `Context` for fluent chaining.
+    func sse(topic: str, count: int) -> Context {
+        if this.clientFd >= 0 {
+            gen = side sseEventGenerator(topic, count, 1)
+            pumpSseSideStream(this.clientFd, gen, this.cancelHandle)
+            this.written = true
+            this.keepAlive = false
+        } else {
+            this.res.status(200).contentType("text/event-stream").text("event: " + topic + "\n\n")
+        }
+        return this
+    }
+
+    ## Marks the response as already streamed directly to `clientFd` (e.g. from a streaming proxy or custom writer).
+    ## @param keepOpen True if the socket may remain open for HTTP/1.1 Keep-Alive.
+    ## @returns This `Context` for fluent chaining.
+    func markWritten(keepOpen: bool) -> Context {
+        this.written = true
+        this.keepAlive = keepOpen
+        return this
+    }
+
+    ## Writes raw wire bytes directly to `clientFd` and marks the response as written.
+    ## @param wireBytes Complete HTTP response bytes.
+    ## @returns This `Context` for fluent chaining.
+    func writeRaw(wireBytes: str) -> Context {
+        if this.clientFd >= 0 {
+            net.writeAllFd(this.clientFd, wireBytes)
+            this.written = true
+            this.keepAlive = false
+        } else {
+            this.res.text(wireBytes)
+        }
+        return this
+    }
+
+    ## Aborts remaining middleware and route handlers and writes a JSON error response with `statusCode`.
+    ## @param statusCode HTTP error status code (`400`, `401`, `403`, `429`, etc.).
+    ## @param jsonBody Serialized JSON error body.
+    ## @returns This `Context` for fluent chaining.
+    func abort(statusCode: int, jsonBody: str) -> Context {
+        this.aborted = true
+        this.keepAlive = false
+        this.res.status(statusCode).setKeepAlive(false).json(jsonBody)
+        return this
+    }
+}

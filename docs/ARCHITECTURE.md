@@ -25,7 +25,8 @@ flowchart TD
 | Core | `src/core/` | `types.up`, `extensions.up`, `cancel.up` | Configuration models, telemetry records, `str`/`int` receiver extensions, lock-free hierarchical cancellation |
 | Protocol | `src/protocol/` | `http_parser.up`, `http_codec.up`, `sse.up`, `socket.up` | Zero-copy `StrSpan` HTTP/1.1 parser, `writev2` response builder, `side` SSE generator, RFC 6455 WebSocket + UDP codecs |
 | Routing | `src/routing/` | `router.up` | O(1) static route map, `:param` / `*wildcard` segment matcher, 405 detection, `RouteGroup`, `upquery` introspection |
-| MVC & OpenAPI | `src/mvc/` | `mvc.up`, `openapi.up`, `builtin_api.up` | Compile-time `@` annotation `reflect` discovery (`@Controller`, `@Get`..`@Patch`, `@SchemaField`), automatic router mounting, live OpenAPI 3.1.0 JSON & `/docs` explorer |
+| MVC & OpenAPI | `src/mvc/` | `mvc.up`, `openapi.up`, `builtin_api.up` | Compile-time `@RouteGroup` / `@Controller` (with nested `parent = ...` inheritance), `@MiddlewareDef`, `@Before`/`@After`, `@Get`..`@Options`, and `@SchemaField` discovery plus OpenAPI 3.1.0 JSON & `/docs` |
+| Application | `src/app/` | `context.up`, `app.up` | High-level `UpliftApp`, fluent nested `AppGroup`, ergonomic `Context`, O(1) `reflect.invokeId` decorator dispatch, in-process `app.handle(req)`, and multi-worker `SO_REUSEPORT` `asyncio` runtime |
 | Middleware | `src/middleware/` | `middleware.up` | CORS, security headers, request IDs, body limits, fixed-window `RateLimiter`, `upquery` request telemetry |
 | Runtime | `src/runtime/` | `static_files.up`, `event_loop.up`, `server.up` | Worker-local `StaticFileCache` (`writev2` + kernel `sendfile(2)`), `asyncio` (`epoll`/`WSAPoll`) worker loop, `SO_REUSEPORT` `upflow` server orchestrator |
 | Testing | `src/testing/` | `testing.up` | Fluent `TestRequest`/`TestResponse`/`TestClient` (HTTP/SSE/WebSocket), in-process `TestRouterHarness`, and `up` `mock` spy/stub integration |

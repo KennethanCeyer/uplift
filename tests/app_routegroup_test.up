@@ -1,0 +1,293 @@
+##! Unit and live multi-worker integration tests for `UpliftApp`, `Context`, nested `@RouteGroup`, `@MiddlewareDef`, `@Before`/`@After`, and fluent `AppGroup`.
+
+import mock
+import json
+import file
+import time
+import cancel
+import UpliftApp from app.app
+import Context from app.context
+import TestRequest, TestClient from testing.testing
+
+## Global `@Before` lifecycle hook recording every request path.
+@Before
+func traceBefore(c: Context) -> nil {
+    mock.record("app.before", c.method() + " " + c.path())
+    c.setHeader("X-Trace", "ok")
+}
+
+## Global `@After` lifecycle hook recording final status.
+@After
+func traceAfter(c: Context) -> nil {
+    mock.record("app.after", str(c.res.statusCode))
+}
+
+## Reusable auth middleware declared via `@MiddlewareDef`.
+@MiddlewareDef("require-token")
+func mwRequireToken(c: Context) -> nil {
+    tok = c.header("x-token")
+    if tok != c.config("expectedToken", "secret") {
+        c.abort(401, "{\"error\":\"unauthorized\"}")
+        return
+    }
+    c.setLocal("user", tok)
+}
+
+## Secondary middleware demonstrating outer-to-inner group execution order.
+@MiddlewareDef("audit-tag")
+func mwAuditTag(c: Context) -> nil {
+    c.setHeader("X-Group-Audit", "applied")
+    mock.record("app.mw.order", "audit:" + c.local("user", "none"))
+}
+
+## Parent route group defining `/api/v1` prefix, auth middleware, and rate limit.
+@ApiInfo(title = "UpliftApp Test API", version = "1.2.0", description = "Decorator route groups", server = "http://127.0.0.1:8080")
+@RouteGroup("/api/v1", tag = "v1")
+@Middleware("require-token")
+@RateLimit(100)
+class AppTestV1Group {}
+
+## Nested child route group inheriting `/api/v1` prefix, `require-token` middleware, and rate limit.
+@RouteGroup("/users", parent = AppTestV1Group, tag = "users")
+@Middleware("audit-tag")
+class AppTestUsersRoutes {
+    ## Lists users.
+    @Get("/")
+    @ApiSummary("List users")
+    func list(c: Context) -> nil {
+        c.json("{\"users\":[\"ada\"],\"caller\":\"" + c.local("user", "") + "\"}")
+    }
+
+    ## Fetches user by path param and query param.
+    @Get("/:id")
+    @ApiSummary("Get user")
+    func getOne(c: Context) -> nil {
+        c.json("{\"id\":\"" + c.param("id") + "\",\"q\":\"" + c.query("fmt", "full") + "\"}")
+    }
+
+    ## Creates a user from JSON body.
+    @Post("/")
+    @RateLimit(2)
+    func create(c: Context) -> nil {
+        jb = c.jsonBody()
+        c.status(201).json("{\"created\":\"" + jb.get("name").asStr() + "\"}")
+    }
+}
+
+## Standalone top-level route attached to a group via `group = AppTestV1Group`.
+@Get("/ping", group = AppTestV1Group)
+@ApiSummary("Grouped top-level ping")
+func groupedTopPing(c: Context) -> nil {
+    c.text("pong:" + c.local("user", ""))
+}
+
+## Standalone public top-level route outside any auth group.
+@Get("/public/health")
+func publicHealth(c: Context) -> nil {
+    c.json("{\"status\":\"ok\",\"env\":\"" + c.config("env", "dev") + "\"}")
+}
+
+## Standalone SSE route using `c.sse(...)`.
+@Get("/public/stream")
+func publicStream(c: Context) -> nil {
+    c.sse("tick", 2)
+}
+
+## Standalone route testing `Context` response helpers (redirect, html, noContent, writeRaw).
+@Get("/public/helpers")
+func publicHelpers(c: Context) -> nil {
+    kind = c.query("kind", "html")
+    if kind == "redirect" {
+        c.redirect("/public/health", 302)
+    } else if kind == "empty" {
+        c.noContent()
+    } else if kind == "raw" {
+        c.writeRaw("HTTP/1.1 200 OK\r\nContent-Length: 3\r\nConnection: close\r\n\r\nRAW")
+    } else {
+        c.html("<h1>ok</h1>")
+    }
+}
+
+## Annotated handler mounted imperatively via fluent `app.group(...).group(...).get(...)`.
+@Handler
+func fluentItemShow(c: Context) -> nil {
+    c.json("{\"fluentId\":\"" + c.paramOr("id", "0") + "\",\"rawQ\":\"" + c.rawQuery() + "\"}")
+}
+
+## Background client exercising live multi-worker `UpliftApp` over TCP.
+## @param port Bound ephemeral port.
+## @param cancelHandle App cancellation token.
+## @returns `1` when all live assertions succeed.
+func driveAppLiveClient(port: int, cancelHandle: int) -> int {
+    time.sleepMs(25)
+    cli = TestClient("127.0.0.1", port)
+
+    # Public route + security & CORS headers
+    cli.get("/public/health")
+        .assertOk()
+        .assertHeader("X-Trace", "ok")
+        .assertHeader("X-Frame-Options", "DENY")
+        .assertHeader("Access-Control-Allow-Origin", "*")
+        .assertJsonStr("status", "ok")
+        .assertJsonStr("env", "prod")
+
+    # CORS OPTIONS preflight
+    cli.send(TestRequest("OPTIONS", "/api/v1/users")).assertStatus(204)
+
+    # Nested @RouteGroup inherits parent @Middleware("require-token")
+    cli.get("/api/v1/users").assertStatus(401).assertJsonStr("error", "unauthorized")
+
+    authCli = TestClient("127.0.0.1", port).withHeader("X-Token", "top-secret")
+    authCli.get("/api/v1/users")
+        .assertOk()
+        .assertHeader("X-Group-Audit", "applied")
+        .assertJsonStr("caller", "top-secret")
+
+    authCli.get("/api/v1/users/99?fmt=short")
+        .assertOk()
+        .assertJsonStr("id", "99")
+        .assertJsonStr("q", "short")
+
+    authCli.get("/api/v1/ping").assertOk().assertBody("pong:top-secret")
+
+    # Method-level @RateLimit(2) overrides parent @RateLimit(100) across 2 workers (pigeonhole: <= 5 hits 429)
+    authCli.postJson("/api/v1/users", "{\"name\":\"a\"}").assertStatus(201).assertJsonStr("created", "a")
+    saw429 = false
+    for ri in range(5) {
+        rp = authCli.postJson("/api/v1/users", "{\"name\":\"b\"}")
+        if rp.statusCode == 429 {
+            saw429 = true
+            break
+        }
+        assertEq(rp.statusCode, 201)
+    }
+    assertTrue(saw429)
+
+    # Fluent nested AppGroup route
+    authCli.get("/v2/items/77?x=1")
+        .assertOk()
+        .assertJsonStr("fluentId", "77")
+        .assertJsonStr("rawQ", "x=1")
+
+    # Live OpenAPI 3.1.0 & /docs
+    authCli.get("/openapi.json")
+        .assertOk()
+        .assertJsonStr("openapi", "3.1.0")
+        .assertBodyContains("/api/v1/users/{id}")
+    authCli.get("/docs").assertOk().assertBodyContains("/openapi.json")
+
+    # Static prefix + SPA fallback + ETag 304
+    authCli.get("/static/hello.txt").assertOk().assertBody("STATIC_APP_OK")
+    spaRes = authCli.get("/dashboard/view").assertOk().assertBodyContains("APP_SPA_INDEX")
+    etag = spaRes.headerOr("etag", "")
+    assertTrue(etag != "")
+    authCli.send(TestRequest("GET", "/dashboard/view").header("If-None-Match", etag)).assertStatus(304)
+
+    # SSE via Context.sse()
+    frames = cli.readSseFrames("/public/stream", 2)
+    assertEq(len(frames), 2)
+
+    # 405 & 404
+    authCli.delete("/public/health").assertStatus(405)
+    authCli.get("/api/v1/unknown").assertStatus(404)
+
+    # Context helpers (redirect, html, empty, raw)
+    cli.get("/public/helpers?kind=html").assertOk().assertBody("<h1>ok</h1>")
+    cli.get("/public/helpers?kind=redirect").assertStatus(302).assertHeader("Location", "/public/health")
+    cli.get("/public/helpers?kind=empty").assertStatus(204)
+    cli.get("/public/helpers?kind=raw").assertOk().assertBody("RAW")
+
+    cancel.triggerReason(cancelHandle, "app_e2e_done")
+    return 1
+}
+
+test "in-process UpliftApp nested @RouteGroup middleware inheritance and fluent AppGroup" {
+    mock.resetAll()
+    app = UpliftApp()
+        .set("expectedToken", "k-123")
+        .set("env", "test")
+        .maxBody(65536)
+        .useCors("*")
+        .useSecurityHeaders()
+        .useOpenApi("/openapi.json", "/docs")
+        .openApiInfo("Fallback", "0.1.0", "Desc", "http://localhost")
+        .useStatic("/static", "/tmp")
+
+    v2 = app.group("/v2").tag("v2").useMiddleware("require-token").rateLimit(50)
+    items = v2.group("/items")
+    items.get("/:id", "fluentItemShow")
+    items.post("/", "fluentItemShow")
+    items.put("/:id", "fluentItemShow")
+    items.patch("/:id", "fluentItemShow")
+    items.delete("/:id", "fluentItemShow")
+
+    # In-process zero-socket execution
+    rPub = app.handle(TestRequest("GET", "/public/health").toHttpRequest())
+    assertEq(rPub.statusCode, 200)
+    assertTrue(rPub.body.contains("\"env\":\"test\""))
+
+    rNoAuth = app.handle(TestRequest("GET", "/api/v1/users/42").toHttpRequest())
+    assertEq(rNoAuth.statusCode, 401)
+
+    rAuth = app.handle(TestRequest("GET", "/api/v1/users/42?fmt=min").header("X-Token", "k-123").toHttpRequest())
+    assertEq(rAuth.statusCode, 200)
+    assertTrue(rAuth.body.contains("\"id\":\"42\""))
+    assertTrue(rAuth.body.contains("\"q\":\"min\""))
+
+    # Verify outer -> inner middleware order: require-token ran BEFORE audit-tag!
+    mock.verifyCalledWith("app.mw.order", "audit:k-123")
+    mock.verifyCalledWith("app.before", "GET /api/v1/users/42")
+    mock.verifyCalled("app.after")
+
+    # Fluent group route
+    rFl = app.handle(TestRequest("GET", "/v2/items/55?mode=fast").header("X-Token", "k-123").toHttpRequest())
+    assertEq(rFl.statusCode, 200)
+    assertTrue(rFl.body.contains("\"fluentId\":\"55\""))
+
+    # In-process SSE & static & OpenAPI & global rate limit
+    assertEq(app.handle(TestRequest("GET", "/public/stream").toHttpRequest()).statusCode, 200)
+    assertEq(app.handle(TestRequest("GET", "/static/file.txt").toHttpRequest()).statusCode, 200)
+    assertEq(app.handle(TestRequest("GET", "/openapi.json").toHttpRequest()).statusCode, 200)
+    assertEq(app.handle(TestRequest("GET", "/docs").toHttpRequest()).statusCode, 200)
+
+    # Bad bind guard
+    assertEq(app.bind("", 8080), -1)
+    app.stop("done")
+    app.release()
+    mock.resetAll()
+}
+
+test "live multi-worker UpliftApp server with nested @RouteGroup, SPA, SSE, and OpenAPI" {
+    mock.resetAll()
+    stDir = "/tmp/uplift_app_static_test"
+    spaDir = "/tmp/uplift_app_spa_test"
+    file.mkdirAll(stDir)
+    file.mkdirAll(spaDir)
+    file.writeAll(stDir + "/hello.txt", "STATIC_APP_OK")
+    file.writeAll(spaDir + "/index.html", "<html>APP_SPA_INDEX</html>")
+
+    app = UpliftApp()
+        .workers(2)
+        .set("expectedToken", "top-secret")
+        .set("env", "prod")
+        .useCors("*")
+        .useSecurityHeaders()
+        .useRateLimit(200, 60000)
+        .useOpenApi("/openapi.json", "/docs")
+        .useStatic("/static", stDir)
+        .useStaticSpa(spaDir, "")
+
+    v2 = app.group("/v2").useMiddleware("require-token")
+    v2.group("/items").get("/:id", "fluentItemShow")
+
+    port = app.bind("127.0.0.1", 0)
+    assertTrue(port > 0)
+
+    cliFlow = up driveAppLiveClient(port, app.cancelHandle)
+    handled = app.serveBlocking(false)
+    assertEq(down cliFlow, 1)
+    assertTrue(handled >= 15)
+    assertTrue(app.totalRequests() >= 15)
+    app.release()
+    mock.resetAll()
+}

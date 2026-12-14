@@ -25,6 +25,7 @@ Structured compile-time annotation record loaded from `reflect.annotationsJson()
 | `meta` | `meta: str` |
 | `file` | `file: str` |
 | `line` | `line: int` |
+| `callableId` | `callableId: int` |
 | `args` | `args: list<str>` |
 | `named` | `named: Map<str,str>` |
 | `namedTypes` | `namedTypes: Map<str,str>` |
@@ -113,7 +114,7 @@ Returns a named argument parsed as a boolean, or `fallback` when absent.
 class MvcRouteSpec
 ```
 
-Compiled MVC route entry discovered from `@Controller` and HTTP verb annotations.
+Compiled MVC route entry discovered from `@RouteGroup`, `@Controller`, and HTTP verb annotations.
 
 #### Fields
 
@@ -124,10 +125,12 @@ Compiled MVC route entry discovered from `@Controller` and HTTP verb annotations
 | `method` | `method: str` |
 | `path` | `path: str` |
 | `handlerId` | `handlerId: int` |
+| `callableId` | `callableId: int` |
 | `tag` | `tag: str` |
 | `summary` | `summary: str` |
 | `description` | `description: str` |
 | `middlewares` | `middlewares: list<str>` |
+| `middlewareIds` | `middlewareIds: list<int>` |
 | `rateLimitRpm` | `rateLimitRpm: int` |
 | `returnType` | `returnType: str` |
 
@@ -141,8 +144,8 @@ Initializes a discovered MVC route entry.
 
 | Parameter | Description |
 | --- | --- |
-| `controller` | Controller class name. |
-| `action` | Controller method name. |
+| `controller` | Controller or route group class name (empty string for top-level route functions). |
+| `action` | Method or function name. |
 | `method` | Uppercase HTTP verb (`GET`, `POST`, `PUT`, `DELETE`, `PATCH`). |
 | `path` | Normalized uplift route path. |
 | `handlerId` | Assigned integer handler ID for radix router dispatch. |
@@ -155,15 +158,20 @@ Initializes a discovered MVC route entry.
 class MvcRegistry
 ```
 
-Registry that scans `@Controller` classes and method annotations to mount MVC routes into an uplift `Router`.
+Registry that scans `@RouteGroup`, `@Controller`, `@MiddlewareDef`, `@Before`, `@After`, and HTTP verb annotations to mount routes into an uplift `Router`.
 
 #### Fields
 
 | Field | Declaration |
 | --- | --- |
 | `controllers` | `controllers: Map<str,str>` |
+| `controllerParents` | `controllerParents: Map<str,str>` |
 | `controllerTags` | `controllerTags: Map<str,str>` |
 | `controllerMiddlewares` | `controllerMiddlewares: Map<str,list<str>>` |
+| `controllerRateLimits` | `controllerRateLimits: Map<str,int>` |
+| `namedMiddlewares` | `namedMiddlewares: Map<str,int>` |
+| `beforeIds` | `beforeIds: list<int>` |
+| `afterIds` | `afterIds: list<int>` |
 | `routes` | `routes: list<MvcRouteSpec>` |
 | `nextHandlerId` | `nextHandlerId: int` |
 
@@ -175,13 +183,55 @@ func init()
 
 Creates an empty MVC registry.
 
+#### `resolveGroupPrefix`
+
+```up
+func resolveGroupPrefix(clsName: str) -> str
+```
+
+Resolves the full joined path prefix for a `@RouteGroup` or `@Controller` class across any `parent = ...` hierarchy.
+
+| Parameter | Description |
+| --- | --- |
+| `clsName` | Route group or controller class name. |
+
+**Returns:** Canonical inherited prefix string.
+
+#### `resolveGroupMiddlewares`
+
+```up
+func resolveGroupMiddlewares(clsName: str) -> list<str>
+```
+
+Collects inherited middleware names in outer-to-inner parent group order for `clsName`.
+
+| Parameter | Description |
+| --- | --- |
+| `clsName` | Route group or controller class name. |
+
+**Returns:** Ordered list of middleware names.
+
+#### `resolveGroupRateLimit`
+
+```up
+func resolveGroupRateLimit(clsName: str) -> int
+```
+
+Resolves the effective rate limit (RPM) for `clsName`, falling back to parent groups when unset.
+
+| Parameter | Description |
+| --- | --- |
+| `clsName` | Route group or controller class name. |
+
+**Returns:** Requests-per-minute limit, or `0` if unlimited.
+
 #### `registerFromRecords`
 
 ```up
 func registerFromRecords(records: list<AnnotationRecord>, baseHandlerId: int) -> int
 ```
 
-Discovers `@Controller`, `@ApiTag`, `@Middleware`, `@RateLimit`, `@ApiSummary`, and HTTP verb annotations from `records`.
+Discovers `@RouteGroup`, `@Controller`, `@MiddlewareDef`, `@Before`, `@After`, `@ApiTag`, `@Middleware`, `@RateLimit`, `@ApiSummary`, and HTTP verb annotations from `records`.
 
 | Parameter | Description |
 | --- | --- |

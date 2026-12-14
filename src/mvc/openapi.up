@@ -165,8 +165,9 @@ class OpenApiGenerator {
                     tagDescs[tName] = r.namedStr("description", "")
                     tagOrder.push(tName)
                 }
-            } else if r.kind == "method" {
-                mk = r.owner + "." + r.target
+            } else if r.kind == "method" || r.kind == "func" {
+                mk = r.target
+                if r.kind == "method" { mk = r.owner + "." + r.target }
                 if r.name == "ApiParam" {
                     if !paramsByMethod.has(mk) { paramsByMethod[mk] = list<AnnotationRecord>() }
                     paramsByMethod[mk].push(r)
@@ -219,7 +220,9 @@ class OpenApiGenerator {
             }
             pItem = pathItems[oaPath]
             op = json.object()
-            op.setStr("operationId", rt.controller + "_" + rt.action)
+            opId = rt.action
+            if rt.controller != "" { opId = rt.controller + "_" + rt.action }
+            op.setStr("operationId", opId)
             if rt.summary != "" {
                 op.setStr("summary", rt.summary)
             } else {
@@ -240,7 +243,8 @@ class OpenApiGenerator {
                 op.setInt("x-uplift-rate-limit-rpm", rt.rateLimitRpm)
             }
 
-            mk = rt.controller + "." + rt.action
+            mk = rt.action
+            if rt.controller != "" { mk = rt.controller + "." + rt.action }
             paramsArr = json.array()
             paramCount = 0
             declaredParams = Map<str, int>()

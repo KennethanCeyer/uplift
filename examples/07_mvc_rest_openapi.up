@@ -1,202 +1,113 @@
-##! Example 07: Declarative MVC REST API with `@` annotations and automatic OpenAPI 3.1.0 generation.
+##! Example 07: Ergonomic decorator-driven REST API with nested `@RouteGroup`, `@MiddlewareDef`, `UpliftApp`, and live OpenAPI 3.1.0.
 
 import json
-import Router from routing.router
-import HttpResponse from protocol.http_codec
-import MvcRegistry from mvc.mvc
-import OpenApiGenerator from mvc.openapi
+import UpliftApp from app.app
+import Context from app.context
+import TestRequest from testing.testing
 
 ## Task resource DTO annotated for automatic OpenAPI 3.1.0 schema generation.
 @ApiSchema(description = "A tracked task item managed by the REST API")
 class TaskDto {
     @SchemaField(type = "string", required = true, example = "t-1", description = "Unique task identifier")
     id: str
-    @SchemaField(type = "string", required = true, example = "Ship OpenAPI 3.1", description = "Task title")
+    @SchemaField(type = "string", required = true, example = "Ship nested @RouteGroup", description = "Task title")
     title: str
     @SchemaField(type = "boolean", required = true, example = false, description = "Completion flag")
     done: bool
-    @SchemaField(type = "integer", minimum = 1, maximum = 5, example = 1, description = "Priority level (1-5)")
-    priority: int
 
     ## Initializes a task DTO.
     ## @param id Task identifier.
     ## @param title Task title.
-    ## @param done Completion status.
-    ## @param priority Priority rank.
-    func init(id: str, title: str, done: bool, priority: int) {
+    ## @param done Completion flag.
+    func init(id: str, title: str, done: bool) {
         this.id = id
         this.title = title
         this.done = done
-        this.priority = priority
-    }
-
-    ## Serializes this task into a JSON string.
-    ## @returns JSON representation of the task.
-    func toJson() -> str {
-        obj = json.object()
-        obj.setStr("id", this.id)
-        obj.setStr("title", this.title)
-        obj.setBool("done", this.done)
-        obj.setInt("priority", this.priority)
-        return obj.stringify()
     }
 }
 
-## Request body DTO for creating or updating a task.
-@ApiSchema(description = "Payload for creating or replacing a task")
-class CreateTaskDto {
-    @SchemaField(type = "string", required = true, example = "Write MVC benchmarks", description = "Task title")
-    title: str
-    @SchemaField(type = "integer", minimum = 1, maximum = 5, example = 2, description = "Priority level")
-    priority: int
-
-    ## Initializes a CreateTaskDto.
-    ## @param title Task title.
-    ## @param priority Priority rank.
-    func init(title: str, priority: int) {
-        this.title = title
-        this.priority = priority
+## Reusable named middleware verifying an API token and attaching request locals.
+@MiddlewareDef("auth")
+func requireToken(c: Context) -> nil {
+    tok = c.header("x-api-token")
+    if tok == "" {
+        c.abort(401, "{\"error\":\"missing x-api-token\"}")
+        return
     }
+    c.setLocal("caller", tok)
 }
 
-## Error DTO returned on validation or missing-resource failures.
-@ApiSchema(description = "API error response")
-class TaskErrorDto {
-    @SchemaField(type = "string", required = true, example = "task not found", description = "Error reason")
-    error: str
+## Parent route group sharing `/api/v1` prefix, `auth` middleware, and rate limit with child groups.
+@ApiInfo(title = "Tasks REST API", version = "1.0.0", description = "Nested @RouteGroup API with automatic OpenAPI 3.1.0", server = "http://127.0.0.1:8080")
+@RouteGroup("/api/v1", tag = "api")
+@Middleware("auth")
+@RateLimit(120)
+class ApiV1Group {}
 
-    ## Initializes a TaskErrorDto.
-    ## @param error Error reason.
-    func init(error: str) {
-        this.error = error
-    }
-}
-
-## Declarative MVC controller exposing full CRUD REST endpoints under `/api/v1/tasks`.
-@ApiInfo(title = "Tasks MVC REST API", version = "1.0.0", description = "Declarative @Controller REST API with live OpenAPI 3.1.0 schema generation", server = "http://127.0.0.1:8080")
-@Controller("/api/v1/tasks")
-@ApiTag("tasks", description = "Task CRUD operations")
-@Middleware("request-id")
-class TasksController {
-    items: Map<str, TaskDto>
-    nextId: int
-
-    ## Initializes the in-memory task store with two seed records.
-    func init() {
-        this.items = Map<str, TaskDto>()
-        this.items["t-1"] = TaskDto("t-1", "Implement @ annotations in up", true, 1)
-        this.items["t-2"] = TaskDto("t-2", "Generate OpenAPI 3.1.0 spec", false, 2)
-        this.nextId = 3
-    }
-
-    ## Lists all tasks.
+## Nested child route group automatically inheriting `/api/v1` prefix, `auth` middleware, and rate limit.
+@RouteGroup("/tasks", parent = ApiV1Group, tag = "tasks")
+class TasksRoutes {
+    ## Lists tasks for the authenticated caller.
     @Get("/")
-    @ApiSummary("List all tasks")
-    @ApiParam(name = "done", in = "query", type = "boolean", required = false, description = "Optional completion filter")
-    @ApiResponse(status = 200, schema = "TaskDto[]", description = "List of tasks")
-    func listTasks() -> HttpResponse {
-        sb = StrBuf()
-        sb.append("[")
-        ks = this.items.keys()
-        for i in range(len(ks)) {
-            if i > 0 { sb.append(",") }
-            sb.append(this.items[ks[i]].toJson())
-        }
-        sb.append("]")
-        return HttpResponse().status(200).json(sb.str())
+    @ApiSummary("List tasks")
+    @ApiResponse(status = 200, schema = "TaskDto[]", description = "Task list")
+    func list(c: Context) -> nil {
+        caller = c.local("caller", "anon")
+        c.json("{\"caller\":\"" + caller + "\",\"items\":[{\"id\":\"t-1\",\"title\":\"Ship @RouteGroup\",\"done\":true}]}")
     }
 
-    ## Fetches a single task by ID.
+    ## Fetches a single task by path parameter `:id`.
     @Get("/:id")
     @ApiSummary("Get task by ID")
-    @ApiParam(name = "id", in = "path", type = "string", required = true, example = "t-1", description = "Task identifier")
-    @ApiResponse(status = 200, schema = TaskDto, description = "Task found")
-    @ApiResponse(status = 404, schema = TaskErrorDto, description = "Task not found")
-    func getTask(id: str) -> HttpResponse {
-        if !this.items.has(id) {
-            return HttpResponse().status(404).json("{\"error\":\"task not found\"}")
-        }
-        return HttpResponse().status(200).json(this.items[id].toJson())
-    }
-
-    ## Creates a new task resource.
-    @Post("/")
-    @RateLimit(120)
-    @Middleware("auth-bearer")
-    @ApiSummary("Create a task")
-    @ApiRequestBody(schema = CreateTaskDto, required = true, description = "Task creation payload")
-    @ApiResponse(status = 201, schema = TaskDto, description = "Task created")
-    func createTask(title: str, priority: int) -> HttpResponse {
-        id = "t-" + str(this.nextId)
-        this.nextId += 1
-        t = TaskDto(id, title, false, priority)
-        this.items[id] = t
-        return HttpResponse().status(201).json(t.toJson())
-    }
-
-    ## Marks an existing task as completed.
-    @Put("/:id")
-    @ApiSummary("Mark task completed")
-    @ApiParam(name = "id", in = "path", type = "string", required = true, example = "t-2")
-    @ApiResponse(status = 200, schema = TaskDto, description = "Task updated")
-    @ApiResponse(status = 404, schema = TaskErrorDto, description = "Task not found")
-    func completeTask(id: str) -> HttpResponse {
-        if !this.items.has(id) {
-            return HttpResponse().status(404).json("{\"error\":\"task not found\"}")
-        }
-        t = this.items[id]
-        t.done = true
-        return HttpResponse().status(200).json(t.toJson())
-    }
-
-    ## Deletes a task by ID.
-    @Delete("/:id")
-    @ApiSummary("Delete task")
     @ApiParam(name = "id", in = "path", type = "string", required = true, example = "t-1")
-    @ApiResponse(status = 204, description = "Task deleted")
-    @ApiResponse(status = 404, schema = TaskErrorDto, description = "Task not found")
-    func deleteTask(id: str) -> HttpResponse {
-        if !this.items.has(id) {
-            return HttpResponse().status(404).json("{\"error\":\"task not found\"}")
-        }
-        this.items.delete(id)
-        return HttpResponse().status(204).text("")
+    @ApiResponse(status = 200, schema = TaskDto, description = "Task found")
+    func getOne(c: Context) -> nil {
+        id = c.param("id")
+        fmt = c.query("format", "full")
+        c.json("{\"id\":\"" + id + "\",\"format\":\"" + fmt + "\",\"caller\":\"" + c.local("caller", "") + "\"}")
     }
+
+    ## Creates a new task from the JSON body.
+    @Post("/")
+    @ApiSummary("Create a task")
+    @ApiResponse(status = 201, schema = TaskDto, description = "Task created")
+    func create(c: Context) -> nil {
+        body = c.jsonBody()
+        title = body.get("title").asStr()
+        c.status(201).json("{\"id\":\"t-2\",\"title\":\"" + title + "\",\"done\":false}")
+    }
+}
+
+## Standalone top-level route outside `/api/v1` (no auth middleware required).
+@Get("/health")
+@ApiSummary("Health check")
+func health(c: Context) -> nil {
+    c.json("{\"status\":\"ok\",\"engine\":\"uplift\"}")
 }
 
 func main() {
-    # 1. Discover @Controller routes automatically via compile-time reflect
-    registry = MvcRegistry()
-    discovered = registry.registerFromReflect(1000)
+    # Zero manual Router or MvcRegistry wiring: UpliftApp discovers every @RouteGroup, @Get, @Post, and @MiddlewareDef automatically.
+    app = UpliftApp()
+        .useCors("*")
+        .useOpenApi("/openapi.json", "/docs")
 
-    # 2. Mount discovered MVC routes into uplift's radix Router
-    router = Router()
-    mounted = registry.mountIntoRouter(router)
-    print("MVC routes discovered:", discovered, "mounted:", mounted)
+    # Exercise requests in-process (or call `app.listen("127.0.0.1", 8080)` to run a live server).
+    rHealth = app.handle(TestRequest("GET", "/health").toHttpRequest())
+    print("GET /health ->", rHealth.statusCode, rHealth.body)
 
-    # 3. Dispatch requests through Router -> TasksController
-    ctrl = TasksController()
-    mList = router.matchRoute("GET", "/api/v1/tasks")
-    specList = registry.findByHandlerId(mList.handlerId)
-    if specList != nil {
-        print("Matched:", specList.method, specList.path, "->", specList.controller + "." + specList.action)
-    }
-    resList = ctrl.listTasks()
-    print("GET /api/v1/tasks ->", resList.statusCode, resList.body)
+    rUnauth = app.handle(TestRequest("GET", "/api/v1/tasks").toHttpRequest())
+    print("GET /api/v1/tasks (no token) ->", rUnauth.statusCode, rUnauth.body)
 
-    mOne = router.matchRoute("GET", "/api/v1/tasks/t-2")
-    resOne = ctrl.getTask(mOne.params["id"])
-    print("GET /api/v1/tasks/t-2 ->", resOne.statusCode, resOne.body)
+    rList = app.handle(TestRequest("GET", "/api/v1/tasks").header("X-Api-Token", "ada").toHttpRequest())
+    print("GET /api/v1/tasks (auth) ->", rList.statusCode, rList.body)
 
-    resCreate = ctrl.createTask("Benchmark MVC routing", 1)
-    print("POST /api/v1/tasks ->", resCreate.statusCode, resCreate.body)
+    rOne = app.handle(TestRequest("GET", "/api/v1/tasks/t-42?format=compact").header("X-Api-Token", "ada").toHttpRequest())
+    print("GET /api/v1/tasks/t-42 ->", rOne.statusCode, rOne.body)
 
-    # 4. Generate live OpenAPI 3.1.0 specification from @ annotations
-    oa = OpenApiGenerator("Tasks MVC REST API", "1.0.0", "", "http://127.0.0.1:8080")
-    specJson = oa.generateFromReflect(registry)
-    parsed = json.parse(specJson)
-    print("OpenAPI version:", parsed.get("openapi").asStr())
-    print("OpenAPI title  :", parsed.get("info").get("title").asStr())
-    print("OpenAPI paths  :", str(len(parsed.get("paths").keys())))
-    print("OpenAPI schemas:", str(len(parsed.get("components").get("schemas").keys())))
+    rCreate = app.handle(TestRequest("POST", "/api/v1/tasks").header("X-Api-Token", "ada").jsonBody("{\"title\":\"Write docs\"}").toHttpRequest())
+    print("POST /api/v1/tasks ->", rCreate.statusCode, rCreate.body)
+
+    rSpec = app.handle(TestRequest("GET", "/openapi.json").toHttpRequest())
+    spec = json.parse(rSpec.body)
+    print("OpenAPI:", spec.get("openapi").asStr(), "paths:", len(spec.get("paths").keys()), "schemas:", len(spec.get("components").get("schemas").keys()))
 }

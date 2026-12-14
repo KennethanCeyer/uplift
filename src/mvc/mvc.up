@@ -13,6 +13,7 @@ class AnnotationRecord {
     meta: str
     file: str
     line: int
+    callableId: int
     args: list<str>
     named: Map<str, str>
     namedTypes: Map<str, str>
@@ -33,6 +34,7 @@ class AnnotationRecord {
         this.meta = meta
         this.file = file
         this.line = line
+        this.callableId = 0
         this.args = list<str>()
         this.named = Map<str, str>()
         this.namedTypes = Map<str, str>()
@@ -116,6 +118,9 @@ func parseAnnotationsJson(rawJson: str) -> list<AnnotationRecord> {
             item.get("file").asStr(),
             item.get("line").asInt()
         )
+        if item.has("callableId") {
+            rec.callableId = item.get("callableId").asInt()
+        }
         argsNode = item.get("args")
         if argsNode.isValid() && argsNode.kind() == "array" {
             for ai in range(argsNode.len()) {
@@ -206,23 +211,25 @@ func mvcHttpVerbForAnnotation(annName: str) -> str {
     }
 }
 
-## Compiled MVC route entry discovered from `@Controller` and HTTP verb annotations.
+## Compiled MVC route entry discovered from `@RouteGroup`, `@Controller`, and HTTP verb annotations.
 class MvcRouteSpec {
     controller: str
     action: str
     method: str
     path: str
     handlerId: int
+    callableId: int
     tag: str
     summary: str
     description: str
     middlewares: list<str>
+    middlewareIds: list<int>
     rateLimitRpm: int
     returnType: str
 
     ## Initializes a discovered MVC route entry.
-    ## @param controller Controller class name.
-    ## @param action Controller method name.
+    ## @param controller Controller or route group class name (empty string for top-level route functions).
+    ## @param action Method or function name.
     ## @param method Uppercase HTTP verb (`GET`, `POST`, `PUT`, `DELETE`, `PATCH`).
     ## @param path Normalized uplift route path.
     ## @param handlerId Assigned integer handler ID for radix router dispatch.
@@ -234,45 +241,137 @@ class MvcRouteSpec {
         this.method = method
         this.path = path
         this.handlerId = handlerId
+        this.callableId = 0
         this.tag = tag
         this.summary = ""
         this.description = ""
         this.middlewares = list<str>()
+        this.middlewareIds = list<int>()
         this.rateLimitRpm = 0
         this.returnType = returnType
     }
 }
 
-## Registry that scans `@Controller` classes and method annotations to mount MVC routes into an uplift `Router`.
+## Registry that scans `@RouteGroup`, `@Controller`, `@MiddlewareDef`, `@Before`, `@After`, and HTTP verb annotations to mount routes into an uplift `Router`.
 class MvcRegistry {
     controllers: Map<str, str>
+    controllerParents: Map<str, str>
     controllerTags: Map<str, str>
     controllerMiddlewares: Map<str, list<str>>
+    controllerRateLimits: Map<str, int>
+    namedMiddlewares: Map<str, int>
+    beforeIds: list<int>
+    afterIds: list<int>
     routes: list<MvcRouteSpec>
     nextHandlerId: int
 
     ## Creates an empty MVC registry.
     func init() {
         this.controllers = Map<str, str>()
+        this.controllerParents = Map<str, str>()
         this.controllerTags = Map<str, str>()
         this.controllerMiddlewares = Map<str, list<str>>()
+        this.controllerRateLimits = Map<str, int>()
+        this.namedMiddlewares = Map<str, int>()
+        this.beforeIds = list<int>()
+        this.afterIds = list<int>()
         this.routes = list<MvcRouteSpec>()
         this.nextHandlerId = 1000
     }
 
-    ## Discovers `@Controller`, `@ApiTag`, `@Middleware`, `@RateLimit`, `@ApiSummary`, and HTTP verb annotations from `records`.
+    ## Resolves the full joined path prefix for a `@RouteGroup` or `@Controller` class across any `parent = ...` hierarchy.
+    ## @param clsName Route group or controller class name.
+    ## @returns Canonical inherited prefix string.
+    func resolveGroupPrefix(clsName: str) -> str {
+        chain = list<str>()
+        cur = clsName
+        steps = 0
+        while cur != "" && this.controllers.has(cur) && steps < 16 {
+            chain.push(this.controllers[cur])
+            if this.controllerParents.has(cur) { cur = this.controllerParents[cur] }
+            else { cur = "" }
+            steps += 1
+        }
+        full = ""
+        i = len(chain) - 1
+        while i >= 0 {
+            if chain[i] != "" {
+                full = normalizeMvcPath(full, chain[i])
+            }
+            i -= 1
+        }
+        return full
+    }
+
+    ## Collects inherited middleware names in outer-to-inner parent group order for `clsName`.
+    ## @param clsName Route group or controller class name.
+    ## @returns Ordered list of middleware names.
+    func resolveGroupMiddlewares(clsName: str) -> list<str> {
+        chain = list<str>()
+        cur = clsName
+        steps = 0
+        while cur != "" && this.controllers.has(cur) && steps < 16 {
+            chain.push(cur)
+            if this.controllerParents.has(cur) { cur = this.controllerParents[cur] }
+            else { cur = "" }
+            steps += 1
+        }
+        out = list<str>()
+        i = len(chain) - 1
+        while i >= 0 {
+            cn = chain[i]
+            if this.controllerMiddlewares.has(cn) {
+                ms = this.controllerMiddlewares[cn]
+                for mi in range(len(ms)) { out.push(ms[mi]) }
+            }
+            i -= 1
+        }
+        return out
+    }
+
+    ## Resolves the effective rate limit (RPM) for `clsName`, falling back to parent groups when unset.
+    ## @param clsName Route group or controller class name.
+    ## @returns Requests-per-minute limit, or `0` if unlimited.
+    func resolveGroupRateLimit(clsName: str) -> int {
+        cur = clsName
+        steps = 0
+        while cur != "" && this.controllers.has(cur) && steps < 16 {
+            if this.controllerRateLimits.has(cur) && this.controllerRateLimits[cur] > 0 {
+                return this.controllerRateLimits[cur]
+            }
+            if this.controllerParents.has(cur) { cur = this.controllerParents[cur] }
+            else { cur = "" }
+            steps += 1
+        }
+        return 0
+    }
+
+    ## Discovers `@RouteGroup`, `@Controller`, `@MiddlewareDef`, `@Before`, `@After`, `@ApiTag`, `@Middleware`, `@RateLimit`, `@ApiSummary`, and HTTP verb annotations from `records`.
     ## @param records Parsed `AnnotationRecord` list.
     ## @param baseHandlerId Starting handler ID assigned to discovered routes.
     ## @returns Number of MVC routes discovered and registered.
     func registerFromRecords(records: list<AnnotationRecord>, baseHandlerId: int) -> int {
         if baseHandlerId > 0 { this.nextHandlerId = baseHandlerId }
-        # Pass 1: discover @Controller classes, class-level @ApiTag and @Middleware
+        # Pass 1: discover @RouteGroup / @Controller classes, parent chains, @MiddlewareDef, @Before, @After
         for i in range(len(records)) {
             r = records[i]
+            if r.kind == "func" {
+                if r.name == "MiddlewareDef" && r.callableId > 0 {
+                    mwName = r.argAt(0, r.namedStr("name", r.target))
+                    if mwName != "" { this.namedMiddlewares[mwName] = r.callableId }
+                } else if r.name == "Before" && r.callableId > 0 {
+                    this.beforeIds.push(r.callableId)
+                } else if r.name == "After" && r.callableId > 0 {
+                    this.afterIds.push(r.callableId)
+                }
+                continue
+            }
             if r.kind != "class" { continue }
-            if r.name == "Controller" {
+            if r.name == "Controller" || r.name == "RouteGroup" {
                 pfx = r.argAt(0, r.namedStr("prefix", ""))
                 this.controllers[r.target] = pfx
+                par = r.namedStr("parent", "")
+                if par != "" { this.controllerParents[r.target] = par }
                 if !this.controllerTags.has(r.target) {
                     this.controllerTags[r.target] = r.namedStr("tag", r.target.toLower())
                 }
@@ -287,10 +386,14 @@ class MvcRegistry {
                     }
                     this.controllerMiddlewares[r.target].push(mw)
                 }
+            } else if r.name == "RateLimit" {
+                rpmC = r.namedInt("rpm", 0)
+                if rpmC <= 0 && len(r.args) > 0 { rpmC = r.args[0].toInt() }
+                if rpmC > 0 { this.controllerRateLimits[r.target] = rpmC }
             }
         }
 
-        # Pass 2: collect method-level metadata (@ApiSummary, @ApiDescription, @ApiTag, @Middleware, @RateLimit)
+        # Pass 2: collect method- and function-level metadata (@ApiSummary, @ApiDescription, @ApiTag, @Middleware, @RateLimit)
         mSummary = Map<str, str>()
         mDesc = Map<str, str>()
         mTag = Map<str, str>()
@@ -298,8 +401,9 @@ class MvcRegistry {
         mMws = Map<str, list<str>>()
         for i in range(len(records)) {
             r = records[i]
-            if r.kind != "method" { continue }
-            mk = r.owner + "." + r.target
+            if r.kind != "method" && r.kind != "func" { continue }
+            mk = r.target
+            if r.kind == "method" { mk = r.owner + "." + r.target }
             if r.name == "ApiSummary" {
                 mSummary[mk] = r.argAt(0, r.namedStr("summary", ""))
                 d = r.namedStr("description", "")
@@ -322,32 +426,61 @@ class MvcRegistry {
             }
         }
 
-        # Pass 3: register HTTP verb annotations on methods of @Controller classes
+        # Pass 3: register HTTP verb annotations on methods of @RouteGroup/@Controller classes AND top-level functions
         added = 0
         for i in range(len(records)) {
             r = records[i]
-            if r.kind != "method" { continue }
-            if !this.controllers.has(r.owner) { continue }
+            if r.kind != "method" && r.kind != "func" { continue }
             verb = mvcHttpVerbForAnnotation(r.name)
             if verb == "" { continue }
+
+            ownerCls = ""
+            mk = r.target
+            prefix = ""
+            tag = "default"
+            grpMws = list<str>()
+            grpRate = 0
+
+            if r.kind == "method" {
+                if !this.controllers.has(r.owner) { continue }
+                ownerCls = r.owner
+                mk = r.owner + "." + r.target
+                prefix = this.resolveGroupPrefix(r.owner)
+                tag = this.controllerTags[r.owner]
+                grpMws = this.resolveGroupMiddlewares(r.owner)
+                grpRate = this.resolveGroupRateLimit(r.owner)
+            } else {
+                grpName = r.namedStr("group", "")
+                if grpName != "" && this.controllers.has(grpName) {
+                    ownerCls = grpName
+                    prefix = this.resolveGroupPrefix(grpName)
+                    tag = this.controllerTags[grpName]
+                    grpMws = this.resolveGroupMiddlewares(grpName)
+                    grpRate = this.resolveGroupRateLimit(grpName)
+                }
+            }
+
             subPath = r.argAt(0, r.namedStr("path", ""))
-            fullPath = normalizeMvcPath(this.controllers[r.owner], subPath)
-            mk = r.owner + "." + r.target
-            tag = this.controllerTags[r.owner]
+            fullPath = normalizeMvcPath(prefix, subPath)
             if mTag.has(mk) { tag = mTag[mk] }
             hid = this.nextHandlerId
             this.nextHandlerId += 1
-            spec = MvcRouteSpec(r.owner, r.target, verb, fullPath, hid, tag, r.meta)
+            spec = MvcRouteSpec(ownerCls, r.target, verb, fullPath, hid, tag, r.meta)
+            spec.callableId = r.callableId
             if mSummary.has(mk) { spec.summary = mSummary[mk] }
             if mDesc.has(mk) { spec.description = mDesc[mk] }
             if mRate.has(mk) { spec.rateLimitRpm = mRate[mk] }
-            if this.controllerMiddlewares.has(r.owner) {
-                cm = this.controllerMiddlewares[r.owner]
-                for ci in range(len(cm)) { spec.middlewares.push(cm[ci]) }
-            }
+            else if grpRate > 0 { spec.rateLimitRpm = grpRate }
+            for ci in range(len(grpMws)) { spec.middlewares.push(grpMws[ci]) }
             if mMws.has(mk) {
                 mm = mMws[mk]
                 for mi in range(len(mm)) { spec.middlewares.push(mm[mi]) }
+            }
+            for mi in range(len(spec.middlewares)) {
+                mName = spec.middlewares[mi]
+                if this.namedMiddlewares.has(mName) {
+                    spec.middlewareIds.push(this.namedMiddlewares[mName])
+                }
             }
             this.routes.push(spec)
             added += 1
