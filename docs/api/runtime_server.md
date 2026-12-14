@@ -26,7 +26,7 @@ High-level multi-worker web and socket server orchestrator built on upflow, SO_R
 | `reqCountHandle` | `reqCountHandle: int` |
 | `activeConnHandle` | `activeConnHandle: int` |
 | `cancelCountHandle` | `cancelCountHandle: int` |
-| `wakeFds` | `wakeFds: list<int>` |
+| `wakeFds` | `wakeFds: List<int>` |
 | `started` | `started: bool` |
 
 #### `init`

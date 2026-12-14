@@ -110,7 +110,7 @@ Descriptor for an MCP prompt template exposed via `prompts/list` and `prompts/ge
 | `name` | `name: str` |
 | `description` | `description: str` |
 | `template` | `template: str` |
-| `arguments` | `arguments: list<McpPromptArg>` |
+| `arguments` | `arguments: List<McpPromptArg>` |
 
 #### `init`
 
@@ -193,11 +193,11 @@ Extensible Model Context Protocol (MCP) server supporting tools, resources, prom
 | `serverName` | `serverName: str` |
 | `serverVersion` | `serverVersion: str` |
 | `protocolVersion` | `protocolVersion: str` |
-| `tools` | `tools: list<McpToolSpec>` |
+| `tools` | `tools: List<McpToolSpec>` |
 | `toolIndex` | `toolIndex: Map<str,int>` |
-| `resources` | `resources: list<McpResourceSpec>` |
+| `resources` | `resources: List<McpResourceSpec>` |
 | `resourceIndex` | `resourceIndex: Map<str,int>` |
-| `prompts` | `prompts: list<McpPromptSpec>` |
+| `prompts` | `prompts: List<McpPromptSpec>` |
 | `promptIndex` | `promptIndex: Map<str,int>` |
 | `sessions` | `sessions: Map<str,int>` |
 | `openApiJson` | `openApiJson: str` |

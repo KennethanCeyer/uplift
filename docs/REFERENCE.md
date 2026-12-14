@@ -108,8 +108,8 @@ Fluent, nestable route group for programmatic route registration on `UpliftApp` 
 | `app` | `app: UpliftApp` |
 | `prefix` | `prefix: str` |
 | `groupTag` | `groupTag: str` |
-| `middlewares` | `middlewares: list<str>` |
-| `interceptors` | `interceptors: list<str>` |
+| `middlewares` | `middlewares: List<str>` |
+| `interceptors` | `interceptors: List<str>` |
 | `rateLimitRpm` | `rateLimitRpm: int` |
 
 #### `init`
@@ -330,7 +330,7 @@ High-level uplift web application combining `@routeGroup` / `@get` decorators, f
 | `spaDir` | `spaDir: str` |
 | `spaFallbackDir` | `spaFallbackDir: str` |
 | `appConfig` | `appConfig: Map<str,str>` |
-| `extraRoutes` | `extraRoutes: list<MvcRouteSpec>` |
+| `extraRoutes` | `extraRoutes: List<MvcRouteSpec>` |
 | `boundHost` | `boundHost: str` |
 | `boundPort` | `boundPort: int` |
 | `primaryListenFd` | `primaryListenFd: int` |
@@ -622,7 +622,7 @@ Alias for `close()` kept for backward compatibility.
 ### `encodeAppWorkerConfig`
 
 ```up
-func encodeAppWorkerConfig(corsOrigin: str, securityHeaders: bool, rateLimitMax: int, rateLimitWindowMs: int, maxBodyBytes: int, openApiPath: str, docsPath: str, apiTitle: str, apiVersion: str, apiDesc: str, apiServer: str, staticPrefix: str, staticDir: str, spaDir: str, spaFallbackDir: str, appConfig: Map<str,str>, extraRoutes: list<MvcRouteSpec>) -> str
+func encodeAppWorkerConfig(corsOrigin: str, securityHeaders: bool, rateLimitMax: int, rateLimitWindowMs: int, maxBodyBytes: int, openApiPath: str, docsPath: str, apiTitle: str, apiVersion: str, apiDesc: str, apiServer: str, staticPrefix: str, staticDir: str, spaDir: str, spaFallbackDir: str, appConfig: Map<str,str>, extraRoutes: List<MvcRouteSpec>) -> str
 ```
 
 Serialized runtime configuration passed across `upflow` worker threads (100% Sendable `str`).
@@ -1508,10 +1508,10 @@ Compares a zero-copy StrSpan against a string ignoring ASCII case with zero heap
 
 **Returns:** True if the span equals `target` case-insensitively.
 
-### `list<RouteMeta>.byMethod`
+### `List<RouteMeta>.byMethod`
 
 ```up
-func list<RouteMeta>.byMethod(method: str) -> list<RouteMeta>
+func List<RouteMeta>.byMethod(method: str) -> List<RouteMeta>
 ```
 
 Queries all routes matching a specific HTTP method ordered by descending priority using upquery.
@@ -1522,10 +1522,10 @@ Queries all routes matching a specific HTTP method ordered by descending priorit
 
 **Returns:** Filtered and priority-sorted list of RouteMeta entries.
 
-### `list<RouteMeta>.patternsByTag`
+### `List<RouteMeta>.patternsByTag`
 
 ```up
-func list<RouteMeta>.patternsByTag(tag: str) -> list<str>
+func List<RouteMeta>.patternsByTag(tag: str) -> List<str>
 ```
 
 Queries all route patterns belonging to a documentation tag using upquery.
@@ -1536,10 +1536,10 @@ Queries all route patterns belonging to a documentation tag using upquery.
 
 **Returns:** Sorted list of matching route pattern strings.
 
-### `list<RequestRecord>.slowest`
+### `List<RequestRecord>.slowest`
 
 ```up
-func list<RequestRecord>.slowest(minLatencyUs: int, limit: int) -> list<RequestRecord>
+func List<RequestRecord>.slowest(minLatencyUs: int, limit: int) -> List<RequestRecord>
 ```
 
 Queries the slowest requests exceeding a latency threshold using upquery.
@@ -1551,10 +1551,10 @@ Queries the slowest requests exceeding a latency threshold using upquery.
 
 **Returns:** Top slowest RequestRecord entries ordered by descending latency.
 
-### `list<RequestRecord>.errorPaths`
+### `List<RequestRecord>.errorPaths`
 
 ```up
-func list<RequestRecord>.errorPaths() -> list<str>
+func List<RequestRecord>.errorPaths() -> List<str>
 ```
 
 Queries error request paths (HTTP status >= 400) using upquery.
@@ -1566,7 +1566,7 @@ Queries error request paths (HTTP status >= 400) using upquery.
 ### `countSlowOrCancelled`
 
 ```up
-func countSlowOrCancelled(records: list<RequestRecord>, thresholdUs: int) -> int
+func countSlowOrCancelled(records: List<RequestRecord>, thresholdUs: int) -> int
 ```
 
 Counts requests that exceeded a latency threshold or were cancelled using upquery.
@@ -2025,7 +2025,7 @@ Descriptor for an MCP prompt template exposed via `prompts/list` and `prompts/ge
 | `name` | `name: str` |
 | `description` | `description: str` |
 | `template` | `template: str` |
-| `arguments` | `arguments: list<McpPromptArg>` |
+| `arguments` | `arguments: List<McpPromptArg>` |
 
 #### `init`
 
@@ -2108,11 +2108,11 @@ Extensible Model Context Protocol (MCP) server supporting tools, resources, prom
 | `serverName` | `serverName: str` |
 | `serverVersion` | `serverVersion: str` |
 | `protocolVersion` | `protocolVersion: str` |
-| `tools` | `tools: list<McpToolSpec>` |
+| `tools` | `tools: List<McpToolSpec>` |
 | `toolIndex` | `toolIndex: Map<str,int>` |
-| `resources` | `resources: list<McpResourceSpec>` |
+| `resources` | `resources: List<McpResourceSpec>` |
 | `resourceIndex` | `resourceIndex: Map<str,int>` |
-| `prompts` | `prompts: list<McpPromptSpec>` |
+| `prompts` | `prompts: List<McpPromptSpec>` |
 | `promptIndex` | `promptIndex: Map<str,int>` |
 | `sessions` | `sessions: Map<str,int>` |
 | `openApiJson` | `openApiJson: str` |
@@ -2441,7 +2441,7 @@ Composable HTTP middleware pipeline enforcing security, CORS, rate limits, cance
 | `enableRateLimit` | `enableRateLimit: bool` |
 | `limiter` | `limiter: RateLimiter` |
 | `reqCounter` | `reqCounter: int` |
-| `records` | `records: list<RequestRecord>` |
+| `records` | `records: List<RequestRecord>` |
 | `maxRecords` | `maxRecords: int` |
 
 #### `init`
@@ -2527,7 +2527,7 @@ Records structured request completion telemetry and latency in microseconds.
 #### `slowestRequests`
 
 ```up
-func slowestRequests(minLatencyUs: int, limit: int) -> list<RequestRecord>
+func slowestRequests(minLatencyUs: int, limit: int) -> List<RequestRecord>
 ```
 
 Queries the slowest recorded requests using upquery via the `list<RequestRecord>` receiver extension.
@@ -2542,7 +2542,7 @@ Queries the slowest recorded requests using upquery via the `list<RequestRecord>
 #### `errorPaths`
 
 ```up
-func errorPaths() -> list<str>
+func errorPaths() -> List<str>
 ```
 
 Queries all paths that returned HTTP 4xx or 5xx responses using upquery.
@@ -2944,7 +2944,7 @@ Structured compile-time annotation record loaded from `reflect.annotationsJson()
 | `file` | `file: str` |
 | `line` | `line: int` |
 | `callableId` | `callableId: int` |
-| `args` | `args: list<str>` |
+| `args` | `args: List<str>` |
 | `named` | `named: Map<str,str>` |
 | `namedTypes` | `namedTypes: Map<str,str>` |
 
@@ -3076,12 +3076,12 @@ Compiled MVC route entry discovered from `@route.group`, `@routeGroup`, `@contro
 | `tag` | `tag: str` |
 | `summary` | `summary: str` |
 | `description` | `description: str` |
-| `middlewares` | `middlewares: list<str>` |
-| `middlewareIds` | `middlewareIds: list<int>` |
-| `interceptors` | `interceptors: list<str>` |
-| `interceptBeforeIds` | `interceptBeforeIds: list<int>` |
-| `interceptAfterIds` | `interceptAfterIds: list<int>` |
-| `interceptErrorIds` | `interceptErrorIds: list<int>` |
+| `middlewares` | `middlewares: List<str>` |
+| `middlewareIds` | `middlewareIds: List<int>` |
+| `interceptors` | `interceptors: List<str>` |
+| `interceptBeforeIds` | `interceptBeforeIds: List<int>` |
+| `interceptAfterIds` | `interceptAfterIds: List<int>` |
+| `interceptErrorIds` | `interceptErrorIds: List<int>` |
 | `rateLimitRpm` | `rateLimitRpm: int` |
 | `returnType` | `returnType: str` |
 
@@ -3118,14 +3118,14 @@ Registry that scans `@route.group`, `@routeGroup`, `@controller`, `@middleware`,
 | `controllers` | `controllers: Map<str,str>` |
 | `controllerParents` | `controllerParents: Map<str,str>` |
 | `controllerTags` | `controllerTags: Map<str,str>` |
-| `controllerMiddlewares` | `controllerMiddlewares: Map<str,list<str>>` |
-| `controllerInterceptors` | `controllerInterceptors: Map<str,list<str>>` |
+| `controllerMiddlewares` | `controllerMiddlewares: Map<str,List<str>>` |
+| `controllerInterceptors` | `controllerInterceptors: Map<str,List<str>>` |
 | `controllerRateLimits` | `controllerRateLimits: Map<str,int>` |
 | `namedMiddlewares` | `namedMiddlewares: Map<str,int>` |
 | `namedInterceptors` | `namedInterceptors: Map<str,InterceptorSpec>` |
-| `beforeIds` | `beforeIds: list<int>` |
-| `afterIds` | `afterIds: list<int>` |
-| `routes` | `routes: list<MvcRouteSpec>` |
+| `beforeIds` | `beforeIds: List<int>` |
+| `afterIds` | `afterIds: List<int>` |
+| `routes` | `routes: List<MvcRouteSpec>` |
 | `nextHandlerId` | `nextHandlerId: int` |
 
 #### `init`
@@ -3167,7 +3167,7 @@ Resolves the full joined path prefix for a `@routeGroup` or `@controller` class 
 #### `resolveGroupMiddlewares`
 
 ```up
-func resolveGroupMiddlewares(clsName: str) -> list<str>
+func resolveGroupMiddlewares(clsName: str) -> List<str>
 ```
 
 Collects inherited middleware names in outer-to-inner parent group order for `clsName`.
@@ -3181,7 +3181,7 @@ Collects inherited middleware names in outer-to-inner parent group order for `cl
 #### `resolveGroupInterceptors`
 
 ```up
-func resolveGroupInterceptors(clsName: str) -> list<str>
+func resolveGroupInterceptors(clsName: str) -> List<str>
 ```
 
 Collects inherited interceptor names in outer-to-inner parent group order for `clsName`.
@@ -3221,7 +3221,7 @@ Resolves the effective rate limit (RPM) for `clsName`, falling back to parent gr
 #### `registerFromRecords`
 
 ```up
-func registerFromRecords(records: list<AnnotationRecord>, baseHandlerId: int) -> int
+func registerFromRecords(records: List<AnnotationRecord>, baseHandlerId: int) -> int
 ```
 
 Discovers `@route.group`, `@routeGroup`, `@controller`, `@middleware`, `@use`, `@interceptor`, `@intercept`, `@before`, `@after`, `@apiTag`, `@rateLimit`, `@apiSummary`, and HTTP verb decorators from `records`.
@@ -3293,7 +3293,7 @@ Looks up a discovered route specification by controller class and method name.
 #### `routesForController`
 
 ```up
-func routesForController(controller: str) -> list<MvcRouteSpec>
+func routesForController(controller: str) -> List<MvcRouteSpec>
 ```
 
 Returns all routes belonging to a specific controller class using upquery.
@@ -3333,7 +3333,7 @@ Converts a parsed `Json` value into its string representation for annotation arg
 ### `parseAnnotationsJson`
 
 ```up
-func parseAnnotationsJson(rawJson: str) -> list<AnnotationRecord>
+func parseAnnotationsJson(rawJson: str) -> List<AnnotationRecord>
 ```
 
 Parses a JSON array produced by `reflect.annotationsJson()` into typed `AnnotationRecord` instances.
@@ -3347,7 +3347,7 @@ Parses a JSON array produced by `reflect.annotationsJson()` into typed `Annotati
 ### `loadReflectAnnotations`
 
 ```up
-func loadReflectAnnotations() -> list<AnnotationRecord>
+func loadReflectAnnotations() -> List<AnnotationRecord>
 ```
 
 Loads every compile-time `@` annotation compiled into the current binary via `reflect`.
@@ -3442,7 +3442,7 @@ Initializes an OpenAPI 3.1.0 generator with fallback metadata overridden by `@ap
 #### `buildSchemas`
 
 ```up
-func buildSchemas(records: list<AnnotationRecord>) -> Json
+func buildSchemas(records: List<AnnotationRecord>) -> Json
 ```
 
 Builds the `components.schemas` JSON object from `@schemaField` and `@apiSchema` decorators.
@@ -3456,7 +3456,7 @@ Builds the `components.schemas` JSON object from `@schemaField` and `@apiSchema`
 #### `generateJson`
 
 ```up
-func generateJson(records: list<AnnotationRecord>, registry: MvcRegistry) -> str
+func generateJson(records: List<AnnotationRecord>, registry: MvcRegistry) -> str
 ```
 
 Generates a complete OpenAPI 3.1.0 JSON string for all routes in `registry` and metadata in `records`.
@@ -3515,7 +3515,7 @@ Maps an up type name (`str`, `int`, `float`, `bool`, `list<T>`) to its correspon
 ### `extractPathParamNames`
 
 ```up
-func extractPathParamNames(routePath: str) -> list<str>
+func extractPathParamNames(routePath: str) -> List<str>
 ```
 
 Extracts path parameter names (for example `:id` or `*filepath`) from an uplift route path.
@@ -3552,8 +3552,8 @@ Fluent HTTP/1.1 response builder supporting zero-copy scatter-gather transmissio
 | `contentTypeVal` | `contentTypeVal: str` |
 | `body` | `body: str` |
 | `keepAlive` | `keepAlive: bool` |
-| `headerKeys` | `headerKeys: list<str>` |
-| `headerVals` | `headerVals: list<str>` |
+| `headerKeys` | `headerKeys: List<str>` |
+| `headerVals` | `headerVals: List<str>` |
 | `staticFilePath` | `staticFilePath: str` |
 | `staticOffset` | `staticOffset: int` |
 | `staticLength` | `staticLength: int` |
@@ -4565,7 +4565,7 @@ Encodes a `Map<str, str>` as a JSON object and sends it over WebSocket.
 #### `sendList`
 
 ```up
-func sendList(items: list<str>) -> int
+func sendList(items: List<str>) -> int
 ```
 
 Encodes a `list<str>` as a JSON array and sends it over WebSocket.
@@ -4673,7 +4673,7 @@ Returns `nil` when the peer closes cleanly or when a non-blocking socket current
 #### `pollMessages`
 
 ```up
-func pollMessages(maxBatch: int) -> list<WsMessage>
+func pollMessages(maxBatch: int) -> List<WsMessage>
 ```
 
 Drains up to `maxBatch` coalesced WebSocket messages from the socket in a single non-blocking reactor turn, auto-handling Ping/Pong and Close frames.
@@ -4713,8 +4713,8 @@ Multi-room WebSocket presence and fan-out hub supporting join/leave lifecycle, u
 | Field | Declaration |
 | --- | --- |
 | `connFds` | `connFds: Map<str,int>` |
-| `rooms` | `rooms: Map<str,list<str>>` |
-| `connRooms` | `connRooms: Map<str,list<str>>` |
+| `rooms` | `rooms: Map<str,List<str>>` |
+| `connRooms` | `connRooms: Map<str,List<str>>` |
 
 #### `init`
 
@@ -4756,7 +4756,7 @@ Registers a raw WebSocket file descriptor directly under `connId` (zero-object-a
 #### `disconnect`
 
 ```up
-func disconnect(connId: str) -> list<str>
+func disconnect(connId: str) -> List<str>
 ```
 
 Removes `connId` from all joined rooms and unregisters it from the hub (safe inside `out { hub.disconnect(ws.id) }`).
@@ -4800,7 +4800,7 @@ Removes a connection from `room` and prunes the room entry if it becomes empty.
 #### `leaveAll`
 
 ```up
-func leaveAll(connId: str) -> list<str>
+func leaveAll(connId: str) -> List<str>
 ```
 
 Removes `connId` from every room it currently belongs to while keeping the connection registered.
@@ -4843,7 +4843,7 @@ Returns true if `connId` is currently a member of `room`.
 #### `members`
 
 ```up
-func members(room: str) -> list<str>
+func members(room: str) -> List<str>
 ```
 
 Returns a snapshot list of connection IDs currently joined to `room`.
@@ -4857,7 +4857,7 @@ Returns a snapshot list of connection IDs currently joined to `room`.
 #### `roomsOf`
 
 ```up
-func roomsOf(connId: str) -> list<str>
+func roomsOf(connId: str) -> List<str>
 ```
 
 Returns a snapshot list of rooms currently joined by `connId`.
@@ -4905,7 +4905,7 @@ Returns the number of members currently joined to `room`.
 #### `deliverWireFrame`
 
 ```up
-func deliverWireFrame(targetIds: list<str>, excludeId: str, wireFrame: str) -> int
+func deliverWireFrame(targetIds: List<str>, excludeId: str, wireFrame: str) -> int
 ```
 
 Internal helper transmitting a pre-encoded wire frame to `targetIds`, skipping `excludeId`, deduplicating recipients, and pruning dead peers.
@@ -5164,7 +5164,7 @@ Roomcast-except: sends a structured event envelope to every member of `room` exc
 #### `multicast`
 
 ```up
-func multicast(targetIds: list<str>, payload: str) -> int
+func multicast(targetIds: List<str>, payload: str) -> int
 ```
 
 Multicast: sends a UTF-8 text payload to an explicit list of connection IDs with automatic deduplication.
@@ -5179,7 +5179,7 @@ Multicast: sends a UTF-8 text payload to an explicit list of connection IDs with
 #### `multicastEvent`
 
 ```up
-func multicastEvent(targetIds: list<str>, eventName: str, dataPayload: str) -> int
+func multicastEvent(targetIds: List<str>, eventName: str, dataPayload: str) -> int
 ```
 
 Multicast: sends a structured event envelope to an explicit list of connection IDs with automatic deduplication.
@@ -5195,7 +5195,7 @@ Multicast: sends a structured event envelope to an explicit list of connection I
 #### `multicastRooms`
 
 ```up
-func multicastRooms(roomList: list<str>, excludeId: str, payload: str) -> int
+func multicastRooms(roomList: List<str>, excludeId: str, payload: str) -> int
 ```
 
 Multi-room multicast: delivers a payload once to every unique member across multiple `roomList` rooms, optionally skipping `excludeId`.
@@ -5312,7 +5312,7 @@ Leaves `room` in the hub for this session.
 #### `rooms`
 
 ```up
-func rooms() -> list<str>
+func rooms() -> List<str>
 ```
 
 Returns the list of rooms this session currently belongs to.
@@ -5447,7 +5447,7 @@ Receives the next application `WsMessage` from this session's connection.
 #### `pollMessages`
 
 ```up
-func pollMessages(maxBatch: int) -> list<WsMessage>
+func pollMessages(maxBatch: int) -> List<WsMessage>
 ```
 
 Drains up to `maxBatch` coalesced WebSocket messages from this session in a single turn.
@@ -5549,7 +5549,7 @@ Encodes a string key-value Map into a deterministic JSON object string for WebSo
 ### `wsEncodeListJson`
 
 ```up
-func wsEncodeListJson(items: list<str>) -> str
+func wsEncodeListJson(items: List<str>) -> str
 ```
 
 Encodes a list of strings into a JSON array string for WebSocket payloads.
@@ -5804,12 +5804,12 @@ In-memory SSE topic broker supporting global and per-topic channels, `Last-Event
 | --- | --- |
 | `maxHistory` | `maxHistory: int` |
 | `nextSeq` | `nextSeq: int` |
-| `historyIds` | `historyIds: list<int>` |
-| `historyFrames` | `historyFrames: list<str>` |
-| `subscriberFds` | `subscriberFds: list<int>` |
-| `topicSubs` | `topicSubs: Map<str,list<int>>` |
-| `topicHistIds` | `topicHistIds: Map<str,list<int>>` |
-| `topicHistFrames` | `topicHistFrames: Map<str,list<str>>` |
+| `historyIds` | `historyIds: List<int>` |
+| `historyFrames` | `historyFrames: List<str>` |
+| `subscriberFds` | `subscriberFds: List<int>` |
+| `topicSubs` | `topicSubs: Map<str,List<int>>` |
+| `topicHistIds` | `topicHistIds: Map<str,List<int>>` |
+| `topicHistFrames` | `topicHistFrames: Map<str,List<str>>` |
 
 #### `init`
 
@@ -6145,7 +6145,7 @@ Writes HTTP/1.1 `text/event-stream` response headers to `fd` and returns an RAII
 ### `pumpSseSideStream`
 
 ```up
-func pumpSseSideStream(fd: int, gen: side<str>, cancelHandle: int) -> int
+func pumpSseSideStream(fd: int, gen: Side<str>, cancelHandle: int) -> int
 ```
 
 Streams every frame produced by a `side<str>` SSE generator to `fd` while enforcing cooperative cancellation and coalescing ready frames via vectored `writev2Fd`.
@@ -6211,8 +6211,8 @@ Pre-compiled dynamic route entry storing parsed segment kinds and parameter name
 | `pattern` | `pattern: str` |
 | `tag` | `tag: str` |
 | `priority` | `priority: int` |
-| `segKinds` | `segKinds: list<int>` |
-| `segVals` | `segVals: list<str>` |
+| `segKinds` | `segKinds: List<int>` |
+| `segVals` | `segVals: List<str>` |
 
 #### `init`
 
@@ -6243,9 +6243,9 @@ High-performance HTTP router combining an O(1) static route map with dynamic `:p
 | Field | Declaration |
 | --- | --- |
 | `staticRoutes` | `staticRoutes: Map<str,int>` |
-| `staticPathMethods` | `staticPathMethods: Map<str,list<str>>` |
-| `dynamicRoutes` | `dynamicRoutes: list<CompiledRoute>` |
-| `routes` | `routes: list<RouteMeta>` |
+| `staticPathMethods` | `staticPathMethods: Map<str,List<str>>` |
+| `dynamicRoutes` | `dynamicRoutes: List<CompiledRoute>` |
+| `routes` | `routes: List<RouteMeta>` |
 
 #### `init`
 
@@ -6351,7 +6351,7 @@ Matches an incoming HTTP method and path against registered static and dynamic r
 #### `dynamicPatterns`
 
 ```up
-func dynamicPatterns() -> list<str>
+func dynamicPatterns() -> List<str>
 ```
 
 Queries all dynamic route patterns registered on this router using upquery.
@@ -6361,7 +6361,7 @@ Queries all dynamic route patterns registered on this router using upquery.
 #### `routesForMethod`
 
 ```up
-func routesForMethod(method: str) -> list<RouteMeta>
+func routesForMethod(method: str) -> List<RouteMeta>
 ```
 
 Queries all registered routes matching a method via the `list<RouteMeta>` receiver extension.
@@ -6463,7 +6463,7 @@ Registers a `POST` route within this group.
 ### `splitPathSegments`
 
 ```up
-func splitPathSegments(path: str) -> list<str>
+func splitPathSegments(path: str) -> List<str>
 ```
 
 Splits a normalized URL path into non-empty path segments using zero-copy StrSpan views.
@@ -6585,7 +6585,7 @@ Formats registered routes from `router` into a compact JSON string (used by `/ap
 ### `ensureFdCapacity`
 
 ```up
-func ensureFdCapacity(modes: list<int>, activeMs: list<int>, fd: int)
+func ensureFdCapacity(modes: List<int>, activeMs: List<int>, fd: int)
 ```
 
 Ensures O(1) fd-indexed state arrays can address descriptor `fd`.
@@ -6599,7 +6599,7 @@ Ensures O(1) fd-indexed state arrays can address descriptor `fd`.
 ### `registerWorkerClientFd`
 
 ```up
-func registerWorkerClientFd(loopId: int, cfd: int, initMode: int, nowMs: int, fdModes: list<int>, fdActiveMs: list<int>, activeFds: list<int>, activeConnHandle: int)
+func registerWorkerClientFd(loopId: int, cfd: int, initMode: int, nowMs: int, fdModes: List<int>, fdActiveMs: List<int>, activeFds: List<int>, activeConnHandle: int)
 ```
 
 Registers an accepted client descriptor into a worker's epoll loop and O(1) fd state tables.
@@ -6856,7 +6856,7 @@ High-level multi-worker web and socket server orchestrator built on upflow, SO_R
 | `reqCountHandle` | `reqCountHandle: int` |
 | `activeConnHandle` | `activeConnHandle: int` |
 | `cancelCountHandle` | `cancelCountHandle: int` |
-| `wakeFds` | `wakeFds: list<int>` |
+| `wakeFds` | `wakeFds: List<int>` |
 | `started` | `started: bool` |
 
 #### `init`
@@ -7210,7 +7210,7 @@ Standard and custom RFC 7519 JWT claim set.
 | `nbf` | `nbf: int` |
 | `jti` | `jti: str` |
 | `scope` | `scope: str` |
-| `roles` | `roles: list<str>` |
+| `roles` | `roles: List<str>` |
 | `custom` | `custom: Map<str,str>` |
 
 #### `init`
@@ -7242,7 +7242,7 @@ Checks whether the space-delimited `scope` claim grants `requiredScope`.
 #### `hasAllScopes`
 
 ```up
-func hasAllScopes(required: list<str>) -> bool
+func hasAllScopes(required: List<str>) -> bool
 ```
 
 Checks whether all scopes in `required` are granted by this claim set.
@@ -7484,7 +7484,7 @@ Extracts the raw token from an HTTP `Authorization: Bearer <token>` header.
 ### `authenticateBearer`
 
 ```up
-func authenticateBearer(jwt: JwtService, authHeader: str, requiredScopes: list<str>) -> JwtVerifyResult
+func authenticateBearer(jwt: JwtService, authHeader: str, requiredScopes: List<str>) -> JwtVerifyResult
 ```
 
 Validates an HTTP `Authorization: Bearer <jwt>` header and enforces optional required scopes.
@@ -7521,9 +7521,9 @@ Registered OAuth 2.0 client application definition.
 | --- | --- |
 | `clientId` | `clientId: str` |
 | `clientSecret` | `clientSecret: str` |
-| `redirectUris` | `redirectUris: list<str>` |
-| `allowedScopes` | `allowedScopes: list<str>` |
-| `grantTypes` | `grantTypes: list<str>` |
+| `redirectUris` | `redirectUris: List<str>` |
+| `allowedScopes` | `allowedScopes: List<str>` |
+| `grantTypes` | `grantTypes: List<str>` |
 | `confidential` | `confidential: bool` |
 
 #### `init`
@@ -7791,7 +7791,7 @@ Handles RFC 6749 `/oauth/token` exchanges for `client_credentials`, `authorizati
 #### `verifyAccessToken`
 
 ```up
-func verifyAccessToken(token: str, requiredScopes: list<str>) -> JwtVerifyResult
+func verifyAccessToken(token: str, requiredScopes: List<str>) -> JwtVerifyResult
 ```
 
 Verifies a Bearer JWT access token, enforcing signature, claims, revocation list, and scopes.
@@ -7888,7 +7888,7 @@ Parses an OAuth 2.0 request body supporting both `application/x-www-form-urlenco
 ### `parseBasicAuth`
 
 ```up
-func parseBasicAuth(authHeader: str) -> list<str>
+func parseBasicAuth(authHeader: str) -> List<str>
 ```
 
 Decodes HTTP Basic Authentication header (`Authorization: Basic base64(id:secret)`) into `[clientId, clientSecret]`.
@@ -7968,8 +7968,8 @@ Structured mock HTTP response builder for deterministic stubbing with `up`'s `Mo
 | --- | --- |
 | `statusCode` | `statusCode: int` |
 | `bodyStr` | `bodyStr: str` |
-| `headerKeys` | `headerKeys: list<str>` |
-| `headerVals` | `headerVals: list<str>` |
+| `headerKeys` | `headerKeys: List<str>` |
+| `headerVals` | `headerVals: List<str>` |
 
 #### `init`
 
@@ -8038,8 +8038,8 @@ Fluent HTTP/1.1 test request builder usable with live sockets (`TestClient`), in
 | `method` | `method: str` |
 | `path` | `path: str` |
 | `bodyStr` | `bodyStr: str` |
-| `headerKeys` | `headerKeys: list<str>` |
-| `headerVals` | `headerVals: list<str>` |
+| `headerKeys` | `headerKeys: List<str>` |
+| `headerVals` | `headerVals: List<str>` |
 | `keepAliveFlag` | `keepAliveFlag: bool` |
 
 #### `init`
@@ -8672,8 +8672,8 @@ Live HTTP, OAuth 2.0, MCP, SSE, and WebSocket test client supporting default hea
 | --- | --- |
 | `host` | `host: str` |
 | `port` | `port: int` |
-| `defaultHeaderKeys` | `defaultHeaderKeys: list<str>` |
-| `defaultHeaderVals` | `defaultHeaderVals: list<str>` |
+| `defaultHeaderKeys` | `defaultHeaderKeys: List<str>` |
+| `defaultHeaderVals` | `defaultHeaderVals: List<str>` |
 | `spyName` | `spyName: str` |
 
 #### `init`
@@ -8912,7 +8912,7 @@ Reads an MCP resource via `POST /mcp` (`resources/read`).
 #### `readSseFrames`
 
 ```up
-func readSseFrames(path: str, maxEvents: int) -> list<str>
+func readSseFrames(path: str, maxEvents: int) -> List<str>
 ```
 
 Connects to an SSE endpoint and collects up to `maxEvents` decoded event blocks (`\n\n`-delimited).
@@ -8952,8 +8952,8 @@ Zero-socket in-process test harness wrapping `UpliftApp` with fluent HTTP verbs,
 | Field | Declaration |
 | --- | --- |
 | `app` | `app: UpliftApp` |
-| `defaultHeaderKeys` | `defaultHeaderKeys: list<str>` |
-| `defaultHeaderVals` | `defaultHeaderVals: list<str>` |
+| `defaultHeaderKeys` | `defaultHeaderKeys: List<str>` |
+| `defaultHeaderVals` | `defaultHeaderVals: List<str>` |
 | `spyName` | `spyName: str` |
 
 #### `init`

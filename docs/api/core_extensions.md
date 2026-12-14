@@ -70,10 +70,10 @@ Compares a zero-copy StrSpan against a string ignoring ASCII case with zero heap
 
 **Returns:** True if the span equals `target` case-insensitively.
 
-### `list<RouteMeta>.byMethod`
+### `List<RouteMeta>.byMethod`
 
 ```up
-func list<RouteMeta>.byMethod(method: str) -> list<RouteMeta>
+func List<RouteMeta>.byMethod(method: str) -> List<RouteMeta>
 ```
 
 Queries all routes matching a specific HTTP method ordered by descending priority using upquery.
@@ -84,10 +84,10 @@ Queries all routes matching a specific HTTP method ordered by descending priorit
 
 **Returns:** Filtered and priority-sorted list of RouteMeta entries.
 
-### `list<RouteMeta>.patternsByTag`
+### `List<RouteMeta>.patternsByTag`
 
 ```up
-func list<RouteMeta>.patternsByTag(tag: str) -> list<str>
+func List<RouteMeta>.patternsByTag(tag: str) -> List<str>
 ```
 
 Queries all route patterns belonging to a documentation tag using upquery.
@@ -98,10 +98,10 @@ Queries all route patterns belonging to a documentation tag using upquery.
 
 **Returns:** Sorted list of matching route pattern strings.
 
-### `list<RequestRecord>.slowest`
+### `List<RequestRecord>.slowest`
 
 ```up
-func list<RequestRecord>.slowest(minLatencyUs: int, limit: int) -> list<RequestRecord>
+func List<RequestRecord>.slowest(minLatencyUs: int, limit: int) -> List<RequestRecord>
 ```
 
 Queries the slowest requests exceeding a latency threshold using upquery.
@@ -113,10 +113,10 @@ Queries the slowest requests exceeding a latency threshold using upquery.
 
 **Returns:** Top slowest RequestRecord entries ordered by descending latency.
 
-### `list<RequestRecord>.errorPaths`
+### `List<RequestRecord>.errorPaths`
 
 ```up
-func list<RequestRecord>.errorPaths() -> list<str>
+func List<RequestRecord>.errorPaths() -> List<str>
 ```
 
 Queries error request paths (HTTP status >= 400) using upquery.
@@ -128,7 +128,7 @@ Queries error request paths (HTTP status >= 400) using upquery.
 ### `countSlowOrCancelled`
 
 ```up
-func countSlowOrCancelled(records: list<RequestRecord>, thresholdUs: int) -> int
+func countSlowOrCancelled(records: List<RequestRecord>, thresholdUs: int) -> int
 ```
 
 Counts requests that exceeded a latency threshold or were cancelled using upquery.

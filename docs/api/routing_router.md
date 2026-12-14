@@ -49,8 +49,8 @@ Pre-compiled dynamic route entry storing parsed segment kinds and parameter name
 | `pattern` | `pattern: str` |
 | `tag` | `tag: str` |
 | `priority` | `priority: int` |
-| `segKinds` | `segKinds: list<int>` |
-| `segVals` | `segVals: list<str>` |
+| `segKinds` | `segKinds: List<int>` |
+| `segVals` | `segVals: List<str>` |
 
 #### `init`
 
@@ -81,9 +81,9 @@ High-performance HTTP router combining an O(1) static route map with dynamic `:p
 | Field | Declaration |
 | --- | --- |
 | `staticRoutes` | `staticRoutes: Map<str,int>` |
-| `staticPathMethods` | `staticPathMethods: Map<str,list<str>>` |
-| `dynamicRoutes` | `dynamicRoutes: list<CompiledRoute>` |
-| `routes` | `routes: list<RouteMeta>` |
+| `staticPathMethods` | `staticPathMethods: Map<str,List<str>>` |
+| `dynamicRoutes` | `dynamicRoutes: List<CompiledRoute>` |
+| `routes` | `routes: List<RouteMeta>` |
 
 #### `init`
 
@@ -189,7 +189,7 @@ Matches an incoming HTTP method and path against registered static and dynamic r
 #### `dynamicPatterns`
 
 ```up
-func dynamicPatterns() -> list<str>
+func dynamicPatterns() -> List<str>
 ```
 
 Queries all dynamic route patterns registered on this router using upquery.
@@ -199,7 +199,7 @@ Queries all dynamic route patterns registered on this router using upquery.
 #### `routesForMethod`
 
 ```up
-func routesForMethod(method: str) -> list<RouteMeta>
+func routesForMethod(method: str) -> List<RouteMeta>
 ```
 
 Queries all registered routes matching a method via the `list<RouteMeta>` receiver extension.
@@ -301,7 +301,7 @@ Registers a `POST` route within this group.
 ### `splitPathSegments`
 
 ```up
-func splitPathSegments(path: str) -> list<str>
+func splitPathSegments(path: str) -> List<str>
 ```
 
 Splits a normalized URL path into non-empty path segments using zero-copy StrSpan views.

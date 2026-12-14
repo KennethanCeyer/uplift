@@ -26,7 +26,7 @@ Structured compile-time annotation record loaded from `reflect.annotationsJson()
 | `file` | `file: str` |
 | `line` | `line: int` |
 | `callableId` | `callableId: int` |
-| `args` | `args: list<str>` |
+| `args` | `args: List<str>` |
 | `named` | `named: Map<str,str>` |
 | `namedTypes` | `namedTypes: Map<str,str>` |
 
@@ -158,12 +158,12 @@ Compiled MVC route entry discovered from `@route.group`, `@routeGroup`, `@contro
 | `tag` | `tag: str` |
 | `summary` | `summary: str` |
 | `description` | `description: str` |
-| `middlewares` | `middlewares: list<str>` |
-| `middlewareIds` | `middlewareIds: list<int>` |
-| `interceptors` | `interceptors: list<str>` |
-| `interceptBeforeIds` | `interceptBeforeIds: list<int>` |
-| `interceptAfterIds` | `interceptAfterIds: list<int>` |
-| `interceptErrorIds` | `interceptErrorIds: list<int>` |
+| `middlewares` | `middlewares: List<str>` |
+| `middlewareIds` | `middlewareIds: List<int>` |
+| `interceptors` | `interceptors: List<str>` |
+| `interceptBeforeIds` | `interceptBeforeIds: List<int>` |
+| `interceptAfterIds` | `interceptAfterIds: List<int>` |
+| `interceptErrorIds` | `interceptErrorIds: List<int>` |
 | `rateLimitRpm` | `rateLimitRpm: int` |
 | `returnType` | `returnType: str` |
 
@@ -200,14 +200,14 @@ Registry that scans `@route.group`, `@routeGroup`, `@controller`, `@middleware`,
 | `controllers` | `controllers: Map<str,str>` |
 | `controllerParents` | `controllerParents: Map<str,str>` |
 | `controllerTags` | `controllerTags: Map<str,str>` |
-| `controllerMiddlewares` | `controllerMiddlewares: Map<str,list<str>>` |
-| `controllerInterceptors` | `controllerInterceptors: Map<str,list<str>>` |
+| `controllerMiddlewares` | `controllerMiddlewares: Map<str,List<str>>` |
+| `controllerInterceptors` | `controllerInterceptors: Map<str,List<str>>` |
 | `controllerRateLimits` | `controllerRateLimits: Map<str,int>` |
 | `namedMiddlewares` | `namedMiddlewares: Map<str,int>` |
 | `namedInterceptors` | `namedInterceptors: Map<str,InterceptorSpec>` |
-| `beforeIds` | `beforeIds: list<int>` |
-| `afterIds` | `afterIds: list<int>` |
-| `routes` | `routes: list<MvcRouteSpec>` |
+| `beforeIds` | `beforeIds: List<int>` |
+| `afterIds` | `afterIds: List<int>` |
+| `routes` | `routes: List<MvcRouteSpec>` |
 | `nextHandlerId` | `nextHandlerId: int` |
 
 #### `init`
@@ -249,7 +249,7 @@ Resolves the full joined path prefix for a `@routeGroup` or `@controller` class 
 #### `resolveGroupMiddlewares`
 
 ```up
-func resolveGroupMiddlewares(clsName: str) -> list<str>
+func resolveGroupMiddlewares(clsName: str) -> List<str>
 ```
 
 Collects inherited middleware names in outer-to-inner parent group order for `clsName`.
@@ -263,7 +263,7 @@ Collects inherited middleware names in outer-to-inner parent group order for `cl
 #### `resolveGroupInterceptors`
 
 ```up
-func resolveGroupInterceptors(clsName: str) -> list<str>
+func resolveGroupInterceptors(clsName: str) -> List<str>
 ```
 
 Collects inherited interceptor names in outer-to-inner parent group order for `clsName`.
@@ -303,7 +303,7 @@ Resolves the effective rate limit (RPM) for `clsName`, falling back to parent gr
 #### `registerFromRecords`
 
 ```up
-func registerFromRecords(records: list<AnnotationRecord>, baseHandlerId: int) -> int
+func registerFromRecords(records: List<AnnotationRecord>, baseHandlerId: int) -> int
 ```
 
 Discovers `@route.group`, `@routeGroup`, `@controller`, `@middleware`, `@use`, `@interceptor`, `@intercept`, `@before`, `@after`, `@apiTag`, `@rateLimit`, `@apiSummary`, and HTTP verb decorators from `records`.
@@ -375,7 +375,7 @@ Looks up a discovered route specification by controller class and method name.
 #### `routesForController`
 
 ```up
-func routesForController(controller: str) -> list<MvcRouteSpec>
+func routesForController(controller: str) -> List<MvcRouteSpec>
 ```
 
 Returns all routes belonging to a specific controller class using upquery.
@@ -415,7 +415,7 @@ Converts a parsed `Json` value into its string representation for annotation arg
 ### `parseAnnotationsJson`
 
 ```up
-func parseAnnotationsJson(rawJson: str) -> list<AnnotationRecord>
+func parseAnnotationsJson(rawJson: str) -> List<AnnotationRecord>
 ```
 
 Parses a JSON array produced by `reflect.annotationsJson()` into typed `AnnotationRecord` instances.
@@ -429,7 +429,7 @@ Parses a JSON array produced by `reflect.annotationsJson()` into typed `Annotati
 ### `loadReflectAnnotations`
 
 ```up
-func loadReflectAnnotations() -> list<AnnotationRecord>
+func loadReflectAnnotations() -> List<AnnotationRecord>
 ```
 
 Loads every compile-time `@` annotation compiled into the current binary via `reflect`.

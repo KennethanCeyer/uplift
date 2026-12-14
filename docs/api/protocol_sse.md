@@ -209,12 +209,12 @@ In-memory SSE topic broker supporting global and per-topic channels, `Last-Event
 | --- | --- |
 | `maxHistory` | `maxHistory: int` |
 | `nextSeq` | `nextSeq: int` |
-| `historyIds` | `historyIds: list<int>` |
-| `historyFrames` | `historyFrames: list<str>` |
-| `subscriberFds` | `subscriberFds: list<int>` |
-| `topicSubs` | `topicSubs: Map<str,list<int>>` |
-| `topicHistIds` | `topicHistIds: Map<str,list<int>>` |
-| `topicHistFrames` | `topicHistFrames: Map<str,list<str>>` |
+| `historyIds` | `historyIds: List<int>` |
+| `historyFrames` | `historyFrames: List<str>` |
+| `subscriberFds` | `subscriberFds: List<int>` |
+| `topicSubs` | `topicSubs: Map<str,List<int>>` |
+| `topicHistIds` | `topicHistIds: Map<str,List<int>>` |
+| `topicHistFrames` | `topicHistFrames: Map<str,List<str>>` |
 
 #### `init`
 
@@ -550,7 +550,7 @@ Writes HTTP/1.1 `text/event-stream` response headers to `fd` and returns an RAII
 ### `pumpSseSideStream`
 
 ```up
-func pumpSseSideStream(fd: int, gen: side<str>, cancelHandle: int) -> int
+func pumpSseSideStream(fd: int, gen: Side<str>, cancelHandle: int) -> int
 ```
 
 Streams every frame produced by a `side<str>` SSE generator to `fd` while enforcing cooperative cancellation and coalescing ready frames via vectored `writev2Fd`.

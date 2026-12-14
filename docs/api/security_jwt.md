@@ -26,7 +26,7 @@ Standard and custom RFC 7519 JWT claim set.
 | `nbf` | `nbf: int` |
 | `jti` | `jti: str` |
 | `scope` | `scope: str` |
-| `roles` | `roles: list<str>` |
+| `roles` | `roles: List<str>` |
 | `custom` | `custom: Map<str,str>` |
 
 #### `init`
@@ -58,7 +58,7 @@ Checks whether the space-delimited `scope` claim grants `requiredScope`.
 #### `hasAllScopes`
 
 ```up
-func hasAllScopes(required: list<str>) -> bool
+func hasAllScopes(required: List<str>) -> bool
 ```
 
 Checks whether all scopes in `required` are granted by this claim set.
@@ -300,7 +300,7 @@ Extracts the raw token from an HTTP `Authorization: Bearer <token>` header.
 ### `authenticateBearer`
 
 ```up
-func authenticateBearer(jwt: JwtService, authHeader: str, requiredScopes: list<str>) -> JwtVerifyResult
+func authenticateBearer(jwt: JwtService, authHeader: str, requiredScopes: List<str>) -> JwtVerifyResult
 ```
 
 Validates an HTTP `Authorization: Bearer <jwt>` header and enforces optional required scopes.

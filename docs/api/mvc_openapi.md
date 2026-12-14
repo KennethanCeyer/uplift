@@ -41,7 +41,7 @@ Initializes an OpenAPI 3.1.0 generator with fallback metadata overridden by `@ap
 #### `buildSchemas`
 
 ```up
-func buildSchemas(records: list<AnnotationRecord>) -> Json
+func buildSchemas(records: List<AnnotationRecord>) -> Json
 ```
 
 Builds the `components.schemas` JSON object from `@schemaField` and `@apiSchema` decorators.
@@ -55,7 +55,7 @@ Builds the `components.schemas` JSON object from `@schemaField` and `@apiSchema`
 #### `generateJson`
 
 ```up
-func generateJson(records: list<AnnotationRecord>, registry: MvcRegistry) -> str
+func generateJson(records: List<AnnotationRecord>, registry: MvcRegistry) -> str
 ```
 
 Generates a complete OpenAPI 3.1.0 JSON string for all routes in `registry` and metadata in `records`.
@@ -114,7 +114,7 @@ Maps an up type name (`str`, `int`, `float`, `bool`, `list<T>`) to its correspon
 ### `extractPathParamNames`
 
 ```up
-func extractPathParamNames(routePath: str) -> list<str>
+func extractPathParamNames(routePath: str) -> List<str>
 ```
 
 Extracts path parameter names (for example `:id` or `*filepath`) from an uplift route path.

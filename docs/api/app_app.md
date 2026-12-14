@@ -104,8 +104,8 @@ Fluent, nestable route group for programmatic route registration on `UpliftApp` 
 | `app` | `app: UpliftApp` |
 | `prefix` | `prefix: str` |
 | `groupTag` | `groupTag: str` |
-| `middlewares` | `middlewares: list<str>` |
-| `interceptors` | `interceptors: list<str>` |
+| `middlewares` | `middlewares: List<str>` |
+| `interceptors` | `interceptors: List<str>` |
 | `rateLimitRpm` | `rateLimitRpm: int` |
 
 #### `init`
@@ -326,7 +326,7 @@ High-level uplift web application combining `@routeGroup` / `@get` decorators, f
 | `spaDir` | `spaDir: str` |
 | `spaFallbackDir` | `spaFallbackDir: str` |
 | `appConfig` | `appConfig: Map<str,str>` |
-| `extraRoutes` | `extraRoutes: list<MvcRouteSpec>` |
+| `extraRoutes` | `extraRoutes: List<MvcRouteSpec>` |
 | `boundHost` | `boundHost: str` |
 | `boundPort` | `boundPort: int` |
 | `primaryListenFd` | `primaryListenFd: int` |
@@ -618,7 +618,7 @@ Alias for `close()` kept for backward compatibility.
 ### `encodeAppWorkerConfig`
 
 ```up
-func encodeAppWorkerConfig(corsOrigin: str, securityHeaders: bool, rateLimitMax: int, rateLimitWindowMs: int, maxBodyBytes: int, openApiPath: str, docsPath: str, apiTitle: str, apiVersion: str, apiDesc: str, apiServer: str, staticPrefix: str, staticDir: str, spaDir: str, spaFallbackDir: str, appConfig: Map<str,str>, extraRoutes: list<MvcRouteSpec>) -> str
+func encodeAppWorkerConfig(corsOrigin: str, securityHeaders: bool, rateLimitMax: int, rateLimitWindowMs: int, maxBodyBytes: int, openApiPath: str, docsPath: str, apiTitle: str, apiVersion: str, apiDesc: str, apiServer: str, staticPrefix: str, staticDir: str, spaDir: str, spaFallbackDir: str, appConfig: Map<str,str>, extraRoutes: List<MvcRouteSpec>) -> str
 ```
 
 Serialized runtime configuration passed across `upflow` worker threads (100% Sendable `str`).

@@ -20,9 +20,9 @@ Registered OAuth 2.0 client application definition.
 | --- | --- |
 | `clientId` | `clientId: str` |
 | `clientSecret` | `clientSecret: str` |
-| `redirectUris` | `redirectUris: list<str>` |
-| `allowedScopes` | `allowedScopes: list<str>` |
-| `grantTypes` | `grantTypes: list<str>` |
+| `redirectUris` | `redirectUris: List<str>` |
+| `allowedScopes` | `allowedScopes: List<str>` |
+| `grantTypes` | `grantTypes: List<str>` |
 | `confidential` | `confidential: bool` |
 
 #### `init`
@@ -290,7 +290,7 @@ Handles RFC 6749 `/oauth/token` exchanges for `client_credentials`, `authorizati
 #### `verifyAccessToken`
 
 ```up
-func verifyAccessToken(token: str, requiredScopes: list<str>) -> JwtVerifyResult
+func verifyAccessToken(token: str, requiredScopes: List<str>) -> JwtVerifyResult
 ```
 
 Verifies a Bearer JWT access token, enforcing signature, claims, revocation list, and scopes.
@@ -387,7 +387,7 @@ Parses an OAuth 2.0 request body supporting both `application/x-www-form-urlenco
 ### `parseBasicAuth`
 
 ```up
-func parseBasicAuth(authHeader: str) -> list<str>
+func parseBasicAuth(authHeader: str) -> List<str>
 ```
 
 Decodes HTTP Basic Authentication header (`Authorization: Basic base64(id:secret)`) into `[clientId, clientSecret]`.

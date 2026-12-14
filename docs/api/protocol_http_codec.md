@@ -22,8 +22,8 @@ Fluent HTTP/1.1 response builder supporting zero-copy scatter-gather transmissio
 | `contentTypeVal` | `contentTypeVal: str` |
 | `body` | `body: str` |
 | `keepAlive` | `keepAlive: bool` |
-| `headerKeys` | `headerKeys: list<str>` |
-| `headerVals` | `headerVals: list<str>` |
+| `headerKeys` | `headerKeys: List<str>` |
+| `headerVals` | `headerVals: List<str>` |
 | `staticFilePath` | `staticFilePath: str` |
 | `staticOffset` | `staticOffset: int` |
 | `staticLength` | `staticLength: int` |

@@ -20,8 +20,8 @@ Structured mock HTTP response builder for deterministic stubbing with `up`'s `Mo
 | --- | --- |
 | `statusCode` | `statusCode: int` |
 | `bodyStr` | `bodyStr: str` |
-| `headerKeys` | `headerKeys: list<str>` |
-| `headerVals` | `headerVals: list<str>` |
+| `headerKeys` | `headerKeys: List<str>` |
+| `headerVals` | `headerVals: List<str>` |
 
 #### `init`
 
@@ -90,8 +90,8 @@ Fluent HTTP/1.1 test request builder usable with live sockets (`TestClient`), in
 | `method` | `method: str` |
 | `path` | `path: str` |
 | `bodyStr` | `bodyStr: str` |
-| `headerKeys` | `headerKeys: list<str>` |
-| `headerVals` | `headerVals: list<str>` |
+| `headerKeys` | `headerKeys: List<str>` |
+| `headerVals` | `headerVals: List<str>` |
 | `keepAliveFlag` | `keepAliveFlag: bool` |
 
 #### `init`
@@ -724,8 +724,8 @@ Live HTTP, OAuth 2.0, MCP, SSE, and WebSocket test client supporting default hea
 | --- | --- |
 | `host` | `host: str` |
 | `port` | `port: int` |
-| `defaultHeaderKeys` | `defaultHeaderKeys: list<str>` |
-| `defaultHeaderVals` | `defaultHeaderVals: list<str>` |
+| `defaultHeaderKeys` | `defaultHeaderKeys: List<str>` |
+| `defaultHeaderVals` | `defaultHeaderVals: List<str>` |
 | `spyName` | `spyName: str` |
 
 #### `init`
@@ -964,7 +964,7 @@ Reads an MCP resource via `POST /mcp` (`resources/read`).
 #### `readSseFrames`
 
 ```up
-func readSseFrames(path: str, maxEvents: int) -> list<str>
+func readSseFrames(path: str, maxEvents: int) -> List<str>
 ```
 
 Connects to an SSE endpoint and collects up to `maxEvents` decoded event blocks (`\n\n`-delimited).
@@ -1004,8 +1004,8 @@ Zero-socket in-process test harness wrapping `UpliftApp` with fluent HTTP verbs,
 | Field | Declaration |
 | --- | --- |
 | `app` | `app: UpliftApp` |
-| `defaultHeaderKeys` | `defaultHeaderKeys: list<str>` |
-| `defaultHeaderVals` | `defaultHeaderVals: list<str>` |
+| `defaultHeaderKeys` | `defaultHeaderKeys: List<str>` |
+| `defaultHeaderVals` | `defaultHeaderVals: List<str>` |
 | `spyName` | `spyName: str` |
 
 #### `init`

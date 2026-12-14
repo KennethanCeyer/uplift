@@ -129,7 +129,7 @@ Composable HTTP middleware pipeline enforcing security, CORS, rate limits, cance
 | `enableRateLimit` | `enableRateLimit: bool` |
 | `limiter` | `limiter: RateLimiter` |
 | `reqCounter` | `reqCounter: int` |
-| `records` | `records: list<RequestRecord>` |
+| `records` | `records: List<RequestRecord>` |
 | `maxRecords` | `maxRecords: int` |
 
 #### `init`
@@ -215,7 +215,7 @@ Records structured request completion telemetry and latency in microseconds.
 #### `slowestRequests`
 
 ```up
-func slowestRequests(minLatencyUs: int, limit: int) -> list<RequestRecord>
+func slowestRequests(minLatencyUs: int, limit: int) -> List<RequestRecord>
 ```
 
 Queries the slowest recorded requests using upquery via the `list<RequestRecord>` receiver extension.
@@ -230,7 +230,7 @@ Queries the slowest recorded requests using upquery via the `list<RequestRecord>
 #### `errorPaths`
 
 ```up
-func errorPaths() -> list<str>
+func errorPaths() -> List<str>
 ```
 
 Queries all paths that returned HTTP 4xx or 5xx responses using upquery.

@@ -484,7 +484,7 @@ Encodes a `Map<str, str>` as a JSON object and sends it over WebSocket.
 #### `sendList`
 
 ```up
-func sendList(items: list<str>) -> int
+func sendList(items: List<str>) -> int
 ```
 
 Encodes a `list<str>` as a JSON array and sends it over WebSocket.
@@ -592,7 +592,7 @@ Returns `nil` when the peer closes cleanly or when a non-blocking socket current
 #### `pollMessages`
 
 ```up
-func pollMessages(maxBatch: int) -> list<WsMessage>
+func pollMessages(maxBatch: int) -> List<WsMessage>
 ```
 
 Drains up to `maxBatch` coalesced WebSocket messages from the socket in a single non-blocking reactor turn, auto-handling Ping/Pong and Close frames.
@@ -632,8 +632,8 @@ Multi-room WebSocket presence and fan-out hub supporting join/leave lifecycle, u
 | Field | Declaration |
 | --- | --- |
 | `connFds` | `connFds: Map<str,int>` |
-| `rooms` | `rooms: Map<str,list<str>>` |
-| `connRooms` | `connRooms: Map<str,list<str>>` |
+| `rooms` | `rooms: Map<str,List<str>>` |
+| `connRooms` | `connRooms: Map<str,List<str>>` |
 
 #### `init`
 
@@ -675,7 +675,7 @@ Registers a raw WebSocket file descriptor directly under `connId` (zero-object-a
 #### `disconnect`
 
 ```up
-func disconnect(connId: str) -> list<str>
+func disconnect(connId: str) -> List<str>
 ```
 
 Removes `connId` from all joined rooms and unregisters it from the hub (safe inside `out { hub.disconnect(ws.id) }`).
@@ -719,7 +719,7 @@ Removes a connection from `room` and prunes the room entry if it becomes empty.
 #### `leaveAll`
 
 ```up
-func leaveAll(connId: str) -> list<str>
+func leaveAll(connId: str) -> List<str>
 ```
 
 Removes `connId` from every room it currently belongs to while keeping the connection registered.
@@ -762,7 +762,7 @@ Returns true if `connId` is currently a member of `room`.
 #### `members`
 
 ```up
-func members(room: str) -> list<str>
+func members(room: str) -> List<str>
 ```
 
 Returns a snapshot list of connection IDs currently joined to `room`.
@@ -776,7 +776,7 @@ Returns a snapshot list of connection IDs currently joined to `room`.
 #### `roomsOf`
 
 ```up
-func roomsOf(connId: str) -> list<str>
+func roomsOf(connId: str) -> List<str>
 ```
 
 Returns a snapshot list of rooms currently joined by `connId`.
@@ -824,7 +824,7 @@ Returns the number of members currently joined to `room`.
 #### `deliverWireFrame`
 
 ```up
-func deliverWireFrame(targetIds: list<str>, excludeId: str, wireFrame: str) -> int
+func deliverWireFrame(targetIds: List<str>, excludeId: str, wireFrame: str) -> int
 ```
 
 Internal helper transmitting a pre-encoded wire frame to `targetIds`, skipping `excludeId`, deduplicating recipients, and pruning dead peers.
@@ -1083,7 +1083,7 @@ Roomcast-except: sends a structured event envelope to every member of `room` exc
 #### `multicast`
 
 ```up
-func multicast(targetIds: list<str>, payload: str) -> int
+func multicast(targetIds: List<str>, payload: str) -> int
 ```
 
 Multicast: sends a UTF-8 text payload to an explicit list of connection IDs with automatic deduplication.
@@ -1098,7 +1098,7 @@ Multicast: sends a UTF-8 text payload to an explicit list of connection IDs with
 #### `multicastEvent`
 
 ```up
-func multicastEvent(targetIds: list<str>, eventName: str, dataPayload: str) -> int
+func multicastEvent(targetIds: List<str>, eventName: str, dataPayload: str) -> int
 ```
 
 Multicast: sends a structured event envelope to an explicit list of connection IDs with automatic deduplication.
@@ -1114,7 +1114,7 @@ Multicast: sends a structured event envelope to an explicit list of connection I
 #### `multicastRooms`
 
 ```up
-func multicastRooms(roomList: list<str>, excludeId: str, payload: str) -> int
+func multicastRooms(roomList: List<str>, excludeId: str, payload: str) -> int
 ```
 
 Multi-room multicast: delivers a payload once to every unique member across multiple `roomList` rooms, optionally skipping `excludeId`.
@@ -1231,7 +1231,7 @@ Leaves `room` in the hub for this session.
 #### `rooms`
 
 ```up
-func rooms() -> list<str>
+func rooms() -> List<str>
 ```
 
 Returns the list of rooms this session currently belongs to.
@@ -1366,7 +1366,7 @@ Receives the next application `WsMessage` from this session's connection.
 #### `pollMessages`
 
 ```up
-func pollMessages(maxBatch: int) -> list<WsMessage>
+func pollMessages(maxBatch: int) -> List<WsMessage>
 ```
 
 Drains up to `maxBatch` coalesced WebSocket messages from this session in a single turn.
@@ -1468,7 +1468,7 @@ Encodes a string key-value Map into a deterministic JSON object string for WebSo
 ### `wsEncodeListJson`
 
 ```up
-func wsEncodeListJson(items: list<str>) -> str
+func wsEncodeListJson(items: List<str>) -> str
 ```
 
 Encodes a list of strings into a JSON array string for WebSocket payloads.

@@ -107,7 +107,7 @@ Formats registered routes from `router` into a compact JSON string (used by `/ap
 ### `ensureFdCapacity`
 
 ```up
-func ensureFdCapacity(modes: list<int>, activeMs: list<int>, fd: int)
+func ensureFdCapacity(modes: List<int>, activeMs: List<int>, fd: int)
 ```
 
 Ensures O(1) fd-indexed state arrays can address descriptor `fd`.
@@ -121,7 +121,7 @@ Ensures O(1) fd-indexed state arrays can address descriptor `fd`.
 ### `registerWorkerClientFd`
 
 ```up
-func registerWorkerClientFd(loopId: int, cfd: int, initMode: int, nowMs: int, fdModes: list<int>, fdActiveMs: list<int>, activeFds: list<int>, activeConnHandle: int)
+func registerWorkerClientFd(loopId: int, cfd: int, initMode: int, nowMs: int, fdModes: List<int>, fdActiveMs: List<int>, activeFds: List<int>, activeConnHandle: int)
 ```
 
 Registers an accepted client descriptor into a worker's epoll loop and O(1) fd state tables.
