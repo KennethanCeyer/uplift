@@ -37,8 +37,7 @@ func procTreeRssBytes(rootPid: int) -> int {
         if !isAllDigits(nm) { continue }
         pid = nm.toInt()
         stPath = "/proc/" + nm + "/status"
-        if !file.exists(stPath) { continue }
-        raw = file.readAll(stPath)
+        raw = file.tryReadAll(stPath)
         if raw == "" { continue }
         lines = raw.split("\n")
         ppid = 0
@@ -187,6 +186,7 @@ class ClientSlot {
     buf: str
     hdrEnd: int
     cl: int
+    bodyRecv: int
     chunked: bool
     t0: int
     retries: int
@@ -199,6 +199,7 @@ class ClientSlot {
         this.buf = ""
         this.hdrEnd = -1
         this.cl = -1
+        this.bodyRecv = 0
         this.chunked = false
         this.t0 = 0
         this.retries = 0
@@ -211,9 +212,84 @@ class ClientSlot {
         this.buf = ""
         this.hdrEnd = -1
         this.cl = -1
+        this.bodyRecv = 0
         this.chunked = false
         this.retries = 0
     }
+}
+
+## Reads available bytes from a Keep-Alive HTTP slot in an isolated scope so large payload buffers reclaim immediately.
+## @param st Active client socket slot.
+## @returns `0` when waiting for more bytes, `-1` on error/EOF before completion, or `>= 0` completed body byte count.
+func pollHttpSlot(st: ClientSlot) -> int {
+    while true {
+        ch = net.readFd(st.fd, 131072)
+        rc = net.lastStatus()
+        if rc == -2 {
+            if len(st.buf) > 0 || st.bodyRecv > 0 { net.setQuickAck(st.fd) }
+            return -2
+        }
+        if rc == 0 || rc == -1 {
+            if st.hdrEnd >= 0 && isStatus200(st.buf) && st.cl < 0 && !st.chunked {
+                return len(st.buf) - (st.hdrEnd + 4)
+            }
+            return -1
+        }
+        if st.hdrEnd >= 0 && st.cl >= 0 {
+            st.bodyRecv += len(ch)
+            if st.bodyRecv >= st.cl {
+                return st.cl
+            }
+            continue
+        }
+        # Fast non-escaping path when entire headers arrive in a single chunk on an empty buffer
+        if st.hdrEnd < 0 && len(st.buf) == 0 {
+            he = findHdrSep(ch)
+            if he >= 0 {
+                if !isStatus200(ch) { return -1 }
+                cl = parseContentLength(ch, he)
+                if cl >= 0 {
+                    st.hdrEnd = he
+                    st.cl = cl
+                    st.bodyRecv = len(ch) - (he + 4)
+                    if st.bodyRecv >= cl {
+                        return cl
+                    }
+                    continue
+                }
+            }
+        }
+        if len(st.buf) == 0 { st.buf = ch }
+        else { st.buf = st.buf + ch }
+
+        if st.hdrEnd < 0 {
+            st.hdrEnd = findHdrSep(st.buf)
+            if st.hdrEnd >= 0 {
+                if !isStatus200(st.buf) { return -1 }
+                st.cl = parseContentLength(st.buf, st.hdrEnd)
+                if st.cl >= 0 {
+                    st.bodyRecv = len(st.buf) - (st.hdrEnd + 4)
+                    st.buf = ""
+                } else {
+                    st.chunked = hasChunkedHeader(st.buf, st.hdrEnd)
+                }
+            }
+        }
+
+        if st.hdrEnd >= 0 {
+            if st.cl >= 0 {
+                if st.bodyRecv >= st.cl {
+                    return st.cl
+                }
+            } else if st.chunked {
+                bodyStart = st.hdrEnd + 4
+                if st.buf.endsWith("0\r\n\r\n") {
+                    return len(st.buf) - bodyStart
+                }
+            }
+        }
+    }
+    return -2
 }
 
 ## Signals worker completion and updates the shared atomic wall-clock end timestamp.
@@ -285,50 +361,12 @@ func httpKeepAliveAsyncWorker(host: str, port: int, reqPath: str, minBytes: int,
             failed = false
             blen = -1
 
-            while true {
-                ch = net.readFd(st.fd, 65536)
-                rc = net.lastStatus()
-                if rc == -2 { break }
-                if rc == 0 || rc == -1 {
-                    if st.hdrEnd >= 0 && isStatus200(st.buf) && st.cl < 0 && !st.chunked {
-                        blen = len(st.buf) - (st.hdrEnd + 4)
-                        completed = true
-                    } else {
-                        failed = true
-                    }
-                    break
-                }
-                if len(st.buf) == 0 { st.buf = ch }
-                else { st.buf = st.buf + ch }
-
-                if st.hdrEnd < 0 {
-                    st.hdrEnd = findHdrSep(st.buf)
-                    if st.hdrEnd >= 0 {
-                        if !isStatus200(st.buf) {
-                            failed = true
-                            break
-                        }
-                        st.cl = parseContentLength(st.buf, st.hdrEnd)
-                        if st.cl < 0 { st.chunked = hasChunkedHeader(st.buf, st.hdrEnd) }
-                    }
-                }
-
-                if st.hdrEnd >= 0 {
-                    bodyStart = st.hdrEnd + 4
-                    if st.cl >= 0 {
-                        if len(st.buf) >= bodyStart + st.cl {
-                            blen = st.cl
-                            completed = true
-                            break
-                        }
-                    } else if st.chunked {
-                        if st.buf.endsWith("0\r\n\r\n") {
-                            blen = len(st.buf) - bodyStart
-                            completed = true
-                            break
-                        }
-                    }
-                }
+            pr = pollHttpSlot(st)
+            if pr == -1 {
+                failed = true
+            } else if pr >= 0 {
+                blen = pr
+                completed = true
             }
 
             if failed || (completed && blen < minBytes) {
@@ -488,9 +526,12 @@ func httpSseAsyncWorker(host: str, port: int, reqPath: str, minBytes: int, slotC
 
             eofHit = false
             while true {
-                ch = net.readFd(st.fd, 65536)
+                ch = net.readFd(st.fd, 131072)
                 rc = net.lastStatus()
-                if rc == -2 { break }
+                if rc == -2 {
+                    if len(st.buf) > 0 || st.bodyRecv > 0 { net.setQuickAck(st.fd) }
+                    break
+                }
                 if rc == 0 || rc == -1 {
                     eofHit = true
                     break

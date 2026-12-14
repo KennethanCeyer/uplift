@@ -99,22 +99,52 @@ side func chunkedPayloadGenerator(payload: str, chunkSize: int) -> str {
     return finalHttpChunk()
 }
 
-## Streams every frame produced by a `side<str>` SSE generator to `fd` while enforcing cooperative cancellation and disconnect checks.
+## Streams every frame produced by a `side<str>` SSE generator to `fd` while enforcing cooperative cancellation and coalescing ready frames via vectored `writev2Fd`.
 ## @param fd Client TCP socket file descriptor.
 ## @param gen Cooperative stackful side coroutine producing SSE frames.
 ## @param cancelHandle Optional native cancellation token handle, or `0`.
 ## @returns Number of SSE frames written before completion or cancellation.
 func pumpSseSideStream(fd: int, gen: side<str>, cancelHandle: int) -> int {
-    if net.writeAllFd(fd, sseResponseHeaders("")) < 0 { return 0 }
+    hdrs = sseResponseHeaders("")
+    hdrSent = false
     sent = 0
+    batch = StrBuf()
+    batchCount = 0
+
     while !gen.done() {
         if cancelHandle != 0 && cancel.isCancelled(cancelHandle) { break }
-        if net.peerClosed(fd) { break }
         frame = down gen
         if len(frame) == 0 { break }
-        w = net.writeAllFd(fd, frame)
-        if w < 0 { break }
-        sent += 1
+        batch.append(frame)
+        batchCount += 1
+        if batch.len() >= 4096 {
+            chunk = batch.str()
+            if !hdrSent {
+                if net.writev2Fd(fd, hdrs, chunk) < 0 { return sent }
+                hdrSent = true
+            } else {
+                if net.writeAllFd(fd, chunk) < 0 { return sent }
+            }
+            sent += batchCount
+            batch = StrBuf()
+            batchCount = 0
+        }
+    }
+
+    if batchCount > 0 {
+        tail = batch.str()
+        if !hdrSent {
+            if net.writev2Fd(fd, hdrs, tail) >= 0 {
+                sent += batchCount
+            }
+            hdrSent = true
+        } else {
+            if net.writeAllFd(fd, tail) >= 0 {
+                sent += batchCount
+            }
+        }
+    } else if !hdrSent {
+        net.writeAllFd(fd, hdrs)
     }
     return sent
 }

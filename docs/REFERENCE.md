@@ -964,6 +964,695 @@ Queries all paths that returned HTTP 4xx or 5xx responses using upquery.
 
 ---
 
+# Module `mvc.builtin_api`
+
+Source: `src/mvc/builtin_api.up`
+
+Built-in annotated REST API DTOs and MVC controllers powering uplift's live `/openapi.json` and `/docs` endpoints.
+
+## Classes
+
+### `HealthDto`
+
+```up
+class HealthDto
+```
+
+Health check response DTO.
+
+#### Fields
+
+| Field | Declaration |
+| --- | --- |
+| `status` | `status: str` |
+| `server` | `server: str` |
+
+#### `init`
+
+```up
+func init(status: str, server: str)
+```
+
+Initializes a HealthDto instance.
+
+| Parameter | Description |
+| --- | --- |
+| `status` | Service health status. |
+| `server` | Server engine name. |
+
+### `UserDto`
+
+```up
+class UserDto
+```
+
+User projection DTO returned by `/api/users/:id`.
+
+#### Fields
+
+| Field | Declaration |
+| --- | --- |
+| `id` | `id: str` |
+| `name` | `name: str` |
+| `format` | `format: str` |
+| `ok` | `ok: bool` |
+
+#### `init`
+
+```up
+func init(id: str, name: str, format: str, ok: bool)
+```
+
+Initializes a UserDto instance.
+
+| Parameter | Description |
+| --- | --- |
+| `id` | Unique user identifier. |
+| `name` | Display name. |
+| `format` | Output format. |
+| `ok` | Operation status flag. |
+
+### `EchoPayloadDto`
+
+```up
+class EchoPayloadDto
+```
+
+Echo request body DTO for `POST /api/echo`.
+
+#### Fields
+
+| Field | Declaration |
+| --- | --- |
+| `message` | `message: str` |
+
+#### `init`
+
+```up
+func init(message: str)
+```
+
+Initializes an EchoPayloadDto instance.
+
+| Parameter | Description |
+| --- | --- |
+| `message` | Payload text. |
+
+### `ErrorDto`
+
+```up
+class ErrorDto
+```
+
+Standard JSON error DTO.
+
+#### Fields
+
+| Field | Declaration |
+| --- | --- |
+| `error` | `error: str` |
+| `path` | `path: str` |
+
+#### `init`
+
+```up
+func init(error: str, path: str)
+```
+
+Initializes an ErrorDto instance.
+
+| Parameter | Description |
+| --- | --- |
+| `error` | Error reason. |
+| `path` | Request path. |
+
+### `BuiltInSystemController`
+
+```up
+class BuiltInSystemController
+```
+
+Built-in system and REST MVC controller describing uplift's default HTTP routes for live OpenAPI 3.1 generation.
+
+#### `health`
+
+```up
+func health() -> str
+```
+
+Returns service health metadata.
+
+#### `listRoutes`
+
+```up
+func listRoutes() -> str
+```
+
+Lists registered routes with optional HTTP method filtering.
+
+### `BuiltInRestController`
+
+```up
+class BuiltInRestController
+```
+
+Built-in REST API controller exposing user lookup and payload echo endpoints.
+
+#### `apiJson`
+
+```up
+func apiJson() -> str
+```
+
+Returns a zero-copy benchmark JSON greeting.
+
+#### `getUser`
+
+```up
+func getUser(id: str) -> str
+```
+
+Looks up a user projection by path identifier.
+
+#### `echoBody`
+
+```up
+func echoBody(body: str) -> str
+```
+
+Echoes the raw request body back with its byte length.
+
+## Functions
+
+### `buildBuiltInOpenApiJson`
+
+```up
+func buildBuiltInOpenApiJson() -> str
+```
+
+Builds the live OpenAPI 3.1.0 JSON specification from all compiled `@Controller` and `@SchemaField` annotations.
+
+**Returns:** Serialized OpenAPI 3.1.0 JSON string.
+
+### `buildBuiltInDocsHtml`
+
+```up
+func buildBuiltInDocsHtml() -> str
+```
+
+Builds the monochrome HTML documentation explorer bound to `/openapi.json`.
+
+**Returns:** Self-contained HTML page string.
+
+---
+
+# Module `mvc.mvc`
+
+Source: `src/mvc/mvc.up`
+
+Declarative MVC controller discovery and routing built on up's compile-time `@` annotation specification and `reflect` module.
+
+## Classes
+
+### `AnnotationRecord`
+
+```up
+class AnnotationRecord
+```
+
+Structured compile-time annotation record loaded from `reflect.annotationsJson()`.
+
+#### Fields
+
+| Field | Declaration |
+| --- | --- |
+| `name` | `name: str` |
+| `kind` | `kind: str` |
+| `owner` | `owner: str` |
+| `target` | `target: str` |
+| `meta` | `meta: str` |
+| `file` | `file: str` |
+| `line` | `line: int` |
+| `args` | `args: list<str>` |
+| `named` | `named: Map<str,str>` |
+| `namedTypes` | `namedTypes: Map<str,str>` |
+
+#### `init`
+
+```up
+func init(name: str, kind: str, owner: str, target: str, meta: str, file: str, line: int)
+```
+
+Initializes an annotation metadata record.
+
+| Parameter | Description |
+| --- | --- |
+| `name` | Annotation identifier (for example `Controller`, `Get`, `ApiParam`). |
+| `kind` | Declaration kind (`class`, `method`, `field`, `func`, `enum`). |
+| `owner` | Enclosing class name for methods and fields, or empty string for top-level declarations. |
+| `target` | Declaration identifier name. |
+| `meta` | Additional declaration metadata such as return type, field type, or parent class. |
+| `file` | Source file path where the annotation was declared. |
+| `line` | 1-based source line number. |
+
+#### `argAt`
+
+```up
+func argAt(idx: int, fallback: str) -> str
+```
+
+Returns the positional argument at `idx`, or `fallback` when absent.
+
+| Parameter | Description |
+| --- | --- |
+| `idx` | Zero-based positional argument index. |
+| `fallback` | Default string when the argument is missing. |
+
+**Returns:** Argument value as string.
+
+#### `namedStr`
+
+```up
+func namedStr(key: str, fallback: str) -> str
+```
+
+Returns a named argument string value, or `fallback` when absent.
+
+| Parameter | Description |
+| --- | --- |
+| `key` | Named argument key. |
+| `fallback` | Default value when key is not present. |
+
+**Returns:** Named argument value.
+
+#### `namedInt`
+
+```up
+func namedInt(key: str, fallback: int) -> int
+```
+
+Returns a named argument parsed as an integer, or `fallback` when absent.
+
+| Parameter | Description |
+| --- | --- |
+| `key` | Named argument key. |
+| `fallback` | Default integer value. |
+
+**Returns:** Parsed integer value.
+
+#### `namedBool`
+
+```up
+func namedBool(key: str, fallback: bool) -> bool
+```
+
+Returns a named argument parsed as a boolean, or `fallback` when absent.
+
+| Parameter | Description |
+| --- | --- |
+| `key` | Named argument key. |
+| `fallback` | Default boolean value. |
+
+**Returns:** Parsed boolean value.
+
+### `MvcRouteSpec`
+
+```up
+class MvcRouteSpec
+```
+
+Compiled MVC route entry discovered from `@Controller` and HTTP verb annotations.
+
+#### Fields
+
+| Field | Declaration |
+| --- | --- |
+| `controller` | `controller: str` |
+| `action` | `action: str` |
+| `method` | `method: str` |
+| `path` | `path: str` |
+| `handlerId` | `handlerId: int` |
+| `tag` | `tag: str` |
+| `summary` | `summary: str` |
+| `description` | `description: str` |
+| `middlewares` | `middlewares: list<str>` |
+| `rateLimitRpm` | `rateLimitRpm: int` |
+| `returnType` | `returnType: str` |
+
+#### `init`
+
+```up
+func init(controller: str, action: str, method: str, path: str, handlerId: int, tag: str, returnType: str)
+```
+
+Initializes a discovered MVC route entry.
+
+| Parameter | Description |
+| --- | --- |
+| `controller` | Controller class name. |
+| `action` | Controller method name. |
+| `method` | Uppercase HTTP verb (`GET`, `POST`, `PUT`, `DELETE`, `PATCH`). |
+| `path` | Normalized uplift route path. |
+| `handlerId` | Assigned integer handler ID for radix router dispatch. |
+| `tag` | Logical route group/OpenAPI tag. |
+| `returnType` | Declared method return type metadata. |
+
+### `MvcRegistry`
+
+```up
+class MvcRegistry
+```
+
+Registry that scans `@Controller` classes and method annotations to mount MVC routes into an uplift `Router`.
+
+#### Fields
+
+| Field | Declaration |
+| --- | --- |
+| `controllers` | `controllers: Map<str,str>` |
+| `controllerTags` | `controllerTags: Map<str,str>` |
+| `controllerMiddlewares` | `controllerMiddlewares: Map<str,list<str>>` |
+| `routes` | `routes: list<MvcRouteSpec>` |
+| `nextHandlerId` | `nextHandlerId: int` |
+
+#### `init`
+
+```up
+func init()
+```
+
+Creates an empty MVC registry.
+
+#### `registerFromRecords`
+
+```up
+func registerFromRecords(records: list<AnnotationRecord>, baseHandlerId: int) -> int
+```
+
+Discovers `@Controller`, `@ApiTag`, `@Middleware`, `@RateLimit`, `@ApiSummary`, and HTTP verb annotations from `records`.
+
+| Parameter | Description |
+| --- | --- |
+| `records` | Parsed `AnnotationRecord` list. |
+| `baseHandlerId` | Starting handler ID assigned to discovered routes. |
+
+**Returns:** Number of MVC routes discovered and registered.
+
+#### `registerFromReflect`
+
+```up
+func registerFromReflect(baseHandlerId: int) -> int
+```
+
+Discovers all MVC routes compiled into the current binary via `reflect.annotationsJson()`.
+
+| Parameter | Description |
+| --- | --- |
+| `baseHandlerId` | Starting handler ID assigned to discovered routes. |
+
+**Returns:** Number of MVC routes discovered.
+
+#### `mountIntoRouter`
+
+```up
+func mountIntoRouter(router: Router) -> int
+```
+
+Mounts every discovered MVC route into the given uplift radix `Router`.
+
+| Parameter | Description |
+| --- | --- |
+| `router` | Target `Router` instance. |
+
+**Returns:** Total number of routes mounted.
+
+#### `findByHandlerId`
+
+```up
+func findByHandlerId(handlerId: int) -> MvcRouteSpec?
+```
+
+Looks up a discovered route specification by its assigned router `handlerId`.
+
+| Parameter | Description |
+| --- | --- |
+| `handlerId` | Integer handler identifier returned by `Router.matchRoute`. |
+
+**Returns:** Matching `MvcRouteSpec`, or `nil` when not found.
+
+#### `findByAction`
+
+```up
+func findByAction(controller: str, action: str) -> MvcRouteSpec?
+```
+
+Looks up a discovered route specification by controller class and method name.
+
+| Parameter | Description |
+| --- | --- |
+| `controller` | Controller class name. |
+| `action` | Method name. |
+
+**Returns:** Matching `MvcRouteSpec`, or `nil` when not found.
+
+#### `routesForController`
+
+```up
+func routesForController(controller: str) -> list<MvcRouteSpec>
+```
+
+Returns all routes belonging to a specific controller class using upquery.
+
+| Parameter | Description |
+| --- | --- |
+| `controller` | Controller class name. |
+
+**Returns:** Filtered list of `MvcRouteSpec` entries.
+
+#### `summaryJson`
+
+```up
+func summaryJson() -> str
+```
+
+Serializes all registered MVC routes into a compact JSON manifest string.
+
+**Returns:** JSON array string describing every discovered MVC route.
+
+## Functions
+
+### `mvcJsonValToStr`
+
+```up
+func mvcJsonValToStr(val: Json) -> str
+```
+
+Converts a parsed `Json` value into its string representation for annotation argument storage.
+
+| Parameter | Description |
+| --- | --- |
+| `val` | Parsed JSON value node. |
+
+**Returns:** Stringified scalar representation.
+
+### `parseAnnotationsJson`
+
+```up
+func parseAnnotationsJson(rawJson: str) -> list<AnnotationRecord>
+```
+
+Parses a JSON array produced by `reflect.annotationsJson()` into typed `AnnotationRecord` instances.
+
+| Parameter | Description |
+| --- | --- |
+| `rawJson` | Raw JSON string emitted by `reflect.annotationsJson()`. |
+
+**Returns:** List of structured `AnnotationRecord` items.
+
+### `loadReflectAnnotations`
+
+```up
+func loadReflectAnnotations() -> list<AnnotationRecord>
+```
+
+Loads every compile-time `@` annotation compiled into the current binary via `reflect`.
+
+**Returns:** List of all compiled `AnnotationRecord` objects.
+
+### `normalizeMvcPath`
+
+```up
+func normalizeMvcPath(prefix: str, subPath: str) -> str
+```
+
+Normalizes and joins a controller base path prefix and an action sub-path into a canonical route path.
+
+| Parameter | Description |
+| --- | --- |
+| `prefix` | Controller prefix such as `/api/v1/users`. |
+| `subPath` | Action path such as `/:id` or `/`. |
+
+**Returns:** Canonical path without duplicate slashes.
+
+### `toOpenApiPath`
+
+```up
+func toOpenApiPath(routePath: str) -> str
+```
+
+Converts uplift router path syntax (`/users/:id`, `/files/*filepath`) into OpenAPI 3.1 path templates (`/users/{id}`, `/files/{filepath}`).
+
+| Parameter | Description |
+| --- | --- |
+| `routePath` | Uplift route pattern. |
+
+**Returns:** OpenAPI path template string.
+
+### `mvcHttpVerbForAnnotation`
+
+```up
+func mvcHttpVerbForAnnotation(annName: str) -> str
+```
+
+Maps HTTP method annotation names (`Get`, `Post`, `Put`, `Delete`, `Patch`, `Head`, `Options`) to uppercase HTTP verbs.
+
+| Parameter | Description |
+| --- | --- |
+| `annName` | Annotation identifier name. |
+
+**Returns:** Uppercase HTTP method verb, or empty string if `annName` is not a route annotation.
+
+---
+
+# Module `mvc.openapi`
+
+Source: `src/mvc/openapi.up`
+
+OpenAPI 3.1.0 specification generator and interactive monochrome HTML documentation renderer driven by up `@` annotations.
+
+## Classes
+
+### `OpenApiGenerator`
+
+```up
+class OpenApiGenerator
+```
+
+Builds an OpenAPI 3.1.0 JSON document from compiled `@ApiInfo`, `@Controller`, `@ApiTag`, `@ApiParam`, `@ApiRequestBody`, `@ApiResponse`, and `@SchemaField` annotations.
+
+#### Fields
+
+| Field | Declaration |
+| --- | --- |
+| `title` | `title: str` |
+| `version` | `version: str` |
+| `description` | `description: str` |
+| `serverUrl` | `serverUrl: str` |
+
+#### `init`
+
+```up
+func init(title: str, version: str, description: str, serverUrl: str)
+```
+
+Initializes an OpenAPI 3.1.0 generator with fallback metadata overridden by `@ApiInfo` when present.
+
+| Parameter | Description |
+| --- | --- |
+| `title` | API title. |
+| `version` | Semantic API version string. |
+| `description` | High-level API description. |
+| `serverUrl` | Default base server URL (for example `http://127.0.0.1:8080`). |
+
+#### `buildSchemas`
+
+```up
+func buildSchemas(records: list<AnnotationRecord>) -> Json
+```
+
+Builds the `components.schemas` JSON object from `@SchemaField` and `@ApiSchema` annotations.
+
+| Parameter | Description |
+| --- | --- |
+| `records` | Parsed `AnnotationRecord` list. |
+
+**Returns:** JSON object mapping schema names to JSON Schema 2020-12 definitions.
+
+#### `generateJson`
+
+```up
+func generateJson(records: list<AnnotationRecord>, registry: MvcRegistry) -> str
+```
+
+Generates a complete OpenAPI 3.1.0 JSON string for all routes in `registry` and metadata in `records`.
+
+| Parameter | Description |
+| --- | --- |
+| `records` | Parsed `AnnotationRecord` list. |
+| `registry` | Populated `MvcRegistry`. |
+
+**Returns:** Serialized OpenAPI 3.1.0 JSON specification.
+
+#### `generateFromReflect`
+
+```up
+func generateFromReflect(registry: MvcRegistry) -> str
+```
+
+Generates an OpenAPI 3.1.0 JSON specification directly from compile-time `reflect.annotationsJson()`.
+
+| Parameter | Description |
+| --- | --- |
+| `registry` | Populated `MvcRegistry`. |
+
+**Returns:** Serialized OpenAPI 3.1.0 JSON string.
+
+#### `renderDocsHtml`
+
+```up
+func renderDocsHtml(specPath: str) -> str
+```
+
+Renders a zero-dependency monochrome HTML documentation page that fetches and displays the live OpenAPI 3.1.0 spec.
+
+| Parameter | Description |
+| --- | --- |
+| `specPath` | URL path serving the OpenAPI JSON document (for example `/openapi.json`). |
+
+**Returns:** Self-contained HTML document string.
+
+## Functions
+
+### `upTypeToOpenApiType`
+
+```up
+func upTypeToOpenApiType(upType: str) -> str
+```
+
+Maps an up type name (`str`, `int`, `float`, `bool`, `list<T>`) to its corresponding JSON Schema / OpenAPI 3.1 primitive type.
+
+| Parameter | Description |
+| --- | --- |
+| `upType` | Declared up field type string. |
+
+**Returns:** JSON Schema type name (`string`, `integer`, `number`, `boolean`, `array`, or `object`).
+
+### `extractPathParamNames`
+
+```up
+func extractPathParamNames(routePath: str) -> list<str>
+```
+
+Extracts path parameter names (for example `:id` or `*filepath`) from an uplift route path.
+
+| Parameter | Description |
+| --- | --- |
+| `routePath` | Route pattern such as `/api/v1/users/:id`. |
+
+**Returns:** List of parameter names in order of appearance.
+
+---
+
 # Module `protocol.http_codec`
 
 Source: `src/protocol/http_codec.up`
@@ -1086,6 +1775,21 @@ Configures a UTF-8 HTML response body.
 | Parameter | Description |
 | --- | --- |
 | `payload` | HTML document string. |
+
+**Returns:** This response for fluent chaining.
+
+#### `file`
+
+```up
+func file(filePath: str, byteLen: int) -> HttpResponse
+```
+
+Configures a binary-safe kernel zero-copy file response streamed via `sendfile(2)`.
+
+| Parameter | Description |
+| --- | --- |
+| `filePath` | Path to an existing readable file on disk. |
+| `byteLen` | Exact file byte length (`-1` to query automatically via `openReadFd`/`fileSizeFd`). |
 
 **Returns:** This response for fluent chaining.
 
@@ -1988,7 +2692,7 @@ Returns a comment-only SSE keep-alive heartbeat frame (`: heartbeat\n\n`).
 func pumpSseSideStream(fd: int, gen: side<str>, cancelHandle: int) -> int
 ```
 
-Streams every frame produced by a `side<str>` SSE generator to `fd` while enforcing cooperative cancellation and disconnect checks.
+Streams every frame produced by a `side<str>` SSE generator to `fd` while enforcing cooperative cancellation and coalescing ready frames via vectored `writev2Fd`.
 
 | Parameter | Description |
 | --- | --- |
@@ -2378,6 +3082,41 @@ Built-in high-performance handler dispatcher supporting REST JSON, path paramete
 
 **Returns:** True if the TCP connection should stay open (Keep-Alive), false if it should be closed.
 
+### `fastQueryParam`
+
+```up
+func fastQueryParam(qSp: StrSpan, key: str, fallback: str) -> str
+```
+
+Extracts a single URL query parameter value from a raw query StrSpan without allocating a map.
+
+| Parameter | Description |
+| --- | --- |
+| `qSp` | Zero-copy StrSpan view over the query string without leading `?`. |
+| `key` | Target query key to locate. |
+| `fallback` | Default value when key is absent. |
+
+**Returns:** Raw parameter value string or `fallback`.
+
+### `tryFastHttpGet`
+
+```up
+func tryFastHttpGet(clientFd: int, raw: str, fileCache: StaticFileCache, staticRoot: str, cancelHandle: int) -> int
+```
+
+Zero-allocation fast path for single-packet HTTP/1.1 GET requests without Upgrade/Range/If-None-Match/Last-Event-ID headers.
+Returns `1` (handled, keep-alive), `2` (handled, close connection), or `0` (not eligible; fall through to full parser).
+
+| Parameter | Description |
+| --- | --- |
+| `clientFd` | Connected client socket descriptor. |
+| `raw` | Single-packet receive buffer. |
+| `fileCache` | Worker-local StaticFileCache instance. |
+| `staticRoot` | Configured static file root directory. |
+| `cancelHandle` | Server cooperative cancellation handle. |
+
+**Returns:** `0` to fall back, `1` if handled and keep-alive, `2` if handled and close.
+
 ### `buildDefaultRouter`
 
 ```up
@@ -2583,7 +3322,7 @@ Convenience factory creating a raw non-blocking TCP Echo UpliftServer.
 
 Source: `src/runtime/static_files.up`
 
-Zero-copy static file server using kernel sendfile(2) with path traversal protection, ETag conditional caching, HTTP Range partial content, and HEAD support.
+Zero-copy static file server using kernel sendfile(2), MSG_MORE header coalescing, worker-local open-file caching, path traversal protection, ETag conditional caching, and HTTP Range support.
 
 ## Classes
 
@@ -2616,6 +3355,115 @@ Initializes a static file serve result.
 | `statusCode` | HTTP status code written to the client. |
 | `bytesSent` | Total payload bytes transmitted. |
 | `servedZeroCopy` | True when kernel `sendfile(2)` transferred the file payload. |
+
+### `CachedStaticFile`
+
+```up
+class CachedStaticFile
+```
+
+Cached open read-only file descriptor, pre-formatted HTTP/1.1 200 header blocks, and optional bounded hot-body buffer for a worker thread.
+
+#### Fields
+
+| Field | Declaration |
+| --- | --- |
+| `fd` | `fd: int` |
+| `fileSize` | `fileSize: int` |
+| `etag` | `etag: str` |
+| `mime` | `mime: str` |
+| `hdrKeepAlive` | `hdrKeepAlive: str` |
+| `hdrClose` | `hdrClose: str` |
+| `cachedBody` | `cachedBody: str` |
+| `hasBody` | `hasBody: bool` |
+
+#### `init`
+
+```up
+func init(fd: int, fileSize: int, etag: str, mime: str, hdrKeepAlive: str, hdrClose: str, cachedBody: str, hasBody: bool)
+```
+
+Initializes a cached static file descriptor record.
+
+| Parameter | Description |
+| --- | --- |
+| `fd` | Open read-only file descriptor. |
+| `fileSize` | File byte length. |
+| `etag` | Deterministic weak ETag string. |
+| `mime` | Detected MIME content type. |
+| `hdrKeepAlive` | Pre-formatted HTTP/1.1 200 Keep-Alive header block. |
+| `hdrClose` | Pre-formatted HTTP/1.1 200 Connection: close header block. |
+| `cachedBody` | Optional cached payload for hot small files without embedded NUL bytes. |
+| `hasBody` | True when `cachedBody` contains the complete exact file bytes. |
+
+### `StaticFileCache`
+
+```up
+class StaticFileCache
+```
+
+Worker-local bounded open-file descriptor and hot-asset cache avoiding repeated openat/stat/close syscalls on static assets.
+
+#### Fields
+
+| Field | Declaration |
+| --- | --- |
+| `rootDir` | `rootDir: str` |
+| `maxEntries` | `maxEntries: int` |
+| `maxCacheBytes` | `maxCacheBytes: int` |
+| `cachedBytes` | `cachedBytes: int` |
+| `entries` | `entries: Map<str,CachedStaticFile>` |
+
+#### `init`
+
+```up
+func init(rootDir: str, maxEntries: int)
+```
+
+Initializes a worker-local static file descriptor cache rooted at `rootDir`.
+
+| Parameter | Description |
+| --- | --- |
+| `rootDir` | Static root directory path. |
+| `maxEntries` | Maximum number of open file descriptors retained in this worker. |
+
+#### `getOrOpen`
+
+```up
+func getOrOpen(relPath: str) -> CachedStaticFile
+```
+
+Looks up or opens `relPath` safely under `rootDir`, caching its open fd, pre-formatted 200 headers, and small hot payload bytes.
+
+| Parameter | Description |
+| --- | --- |
+| `relPath` | Relative URL sub-path such as `/payload_64k.bin`. |
+
+**Returns:** CachedStaticFile entry (with `fd < 0` on traversal or missing file).
+
+#### `serveFastGet`
+
+```up
+func serveFastGet(clientFd: int, relPath: str, keepAlive: bool) -> int
+```
+
+Serves a standard GET static file directly from the worker cache using single-syscall `writev(2)` for hot small assets or `MSG_MORE` + `sendfile(2)` for large/binary assets.
+
+| Parameter | Description |
+| --- | --- |
+| `clientFd` | Connected client socket descriptor. |
+| `relPath` | Relative path under `rootDir`. |
+| `keepAlive` | True to emit HTTP/1.1 Keep-Alive headers. |
+
+**Returns:** HTTP status code sent (`200`, `403`, or `404`).
+
+#### `closeAll`
+
+```up
+func closeAll()
+```
+
+Closes all cached open file descriptors when a worker shuts down.
 
 ## Functions
 
@@ -2661,7 +3509,7 @@ Computes a lightweight deterministic weak ETag for a static file path and byte l
 func serveStaticFileZeroCopy(clientFd: int, req: HttpRequest, rootDir: str, relPath: str) -> StaticServeResult
 ```
 
-Serves a static file directly from disk to `clientFd` using zero-copy `sendfile(2)` while preserving HTTP/1.1 Keep-Alive.
+Serves a static file directly from disk to `clientFd` using coalesced MSG_MORE + zero-copy `sendfile(2)` while preserving HTTP/1.1 Keep-Alive.
 
 | Parameter | Description |
 | --- | --- |

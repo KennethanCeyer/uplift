@@ -1,0 +1,59 @@
+##! Transparent uplift benchmark server entrypoint mirroring all seven competitor server implementations.
+
+import os
+import io
+import ServerConfig, TransportMode from core.types
+import UpliftServer from runtime.server
+
+func main() {
+    host = "127.0.0.1"
+    port = 18081
+    workers = 4
+    staticDir = ""
+    mode = TransportMode.Http
+
+    envPort = os.env("BENCH_PORT")
+    if envPort != "" { port = envPort.toInt() }
+    envWorkers = os.env("BENCH_WORKERS")
+    if envWorkers != "" { workers = envWorkers.toInt() }
+    envStatic = os.env("BENCH_STATIC_DIR")
+    if envStatic != "" { staticDir = envStatic }
+
+    args = os.args()
+    i = 1
+    while i < len(args) {
+        a = args[i]
+        if a == "serve" {
+            i += 1
+            continue
+        }
+        if a == "--host" && i + 1 < len(args) {
+            i += 1
+            host = args[i]
+        } else if a == "--port" && i + 1 < len(args) {
+            i += 1
+            port = args[i].toInt()
+        } else if a == "--workers" && i + 1 < len(args) {
+            i += 1
+            workers = args[i].toInt()
+        } else if a == "--static" && i + 1 < len(args) {
+            i += 1
+            staticDir = args[i]
+        } else if a == "--mode" && i + 1 < len(args) {
+            i += 1
+            if args[i] == "tcp" { mode = TransportMode.TcpEcho }
+        }
+        i += 1
+    }
+
+    cfg = ServerConfig(host, port, workers)
+    cfg.staticRoot = staticDir
+    srv = UpliftServer(cfg, mode)
+    bound = srv.bind()
+    if bound < 0 {
+        io.eprintln("error: failed to bind " + host + ":" + str(port))
+        os.exit(1)
+    }
+    srv.serveBlocking(true)
+    srv.release()
+}

@@ -60,6 +60,41 @@ Built-in high-performance handler dispatcher supporting REST JSON, path paramete
 
 **Returns:** True if the TCP connection should stay open (Keep-Alive), false if it should be closed.
 
+### `fastQueryParam`
+
+```up
+func fastQueryParam(qSp: StrSpan, key: str, fallback: str) -> str
+```
+
+Extracts a single URL query parameter value from a raw query StrSpan without allocating a map.
+
+| Parameter | Description |
+| --- | --- |
+| `qSp` | Zero-copy StrSpan view over the query string without leading `?`. |
+| `key` | Target query key to locate. |
+| `fallback` | Default value when key is absent. |
+
+**Returns:** Raw parameter value string or `fallback`.
+
+### `tryFastHttpGet`
+
+```up
+func tryFastHttpGet(clientFd: int, raw: str, fileCache: StaticFileCache, staticRoot: str, cancelHandle: int) -> int
+```
+
+Zero-allocation fast path for single-packet HTTP/1.1 GET requests without Upgrade/Range/If-None-Match/Last-Event-ID headers.
+Returns `1` (handled, keep-alive), `2` (handled, close connection), or `0` (not eligible; fall through to full parser).
+
+| Parameter | Description |
+| --- | --- |
+| `clientFd` | Connected client socket descriptor. |
+| `raw` | Single-packet receive buffer. |
+| `fileCache` | Worker-local StaticFileCache instance. |
+| `staticRoot` | Configured static file root directory. |
+| `cancelHandle` | Server cooperative cancellation handle. |
+
+**Returns:** `0` to fall back, `1` if handled and keep-alive, `2` if handled and close.
+
 ### `buildDefaultRouter`
 
 ```up

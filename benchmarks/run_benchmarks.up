@@ -100,10 +100,10 @@ func spawnBenchServer(name: str, port: int, extraPort: int, workers: int, fixDir
         return process.spawnBg(envPfx + srvDir + "/actix/target/release/actix_bench", srvDir + "/actix")
     }
     if name == "fiber" {
-        return process.spawnBg(envPfx + srvDir + "/fiber/fiber_srv", srvDir + "/fiber")
+        return process.spawnBg("GOMAXPROCS=" + str(workers) + " " + envPfx + srvDir + "/fiber/fiber_srv", srvDir + "/fiber")
     }
     if name == "minimal_api" {
-        return process.spawnBg(envPfx + "dotnet " + srvDir + "/minimal_api/bin/release/MinimalApi.dll", srvDir + "/minimal_api")
+        return process.spawnBg("DOTNET_PROCESSOR_COUNT=" + str(workers) + " " + envPfx + "dotnet " + srvDir + "/minimal_api/bin/release/MinimalApi.dll", srvDir + "/minimal_api")
     }
     if name == "express" {
         return process.spawnBg(envPfx + "node " + srvDir + "/express/server.js", srvDir + "/express")

@@ -133,22 +133,10 @@ func wsDecodeFrame(raw: str) -> WsFrame {
     }
 
     if f.masked {
-        m0 = sp.byteAt(off)
-        m1 = sp.byteAt(off + 1)
-        m2 = sp.byteAt(off + 2)
-        m3 = sp.byteAt(off + 3)
         pStart = off + 4
-        sb = StrBuf()
-        for i in range(payLen) {
-            pb = sp.byteAt(pStart + i)
-            mk = m0
-            r4 = i & 3
-            if r4 == 1 { mk = m1 }
-            else if r4 == 2 { mk = m2 }
-            else if r4 == 3 { mk = m3 }
-            sb.appendByte(byte(pb ^ mk))
+        if payLen > 0 {
+            f.payload = net.wsUnmask(raw, pStart, payLen, off)
         }
-        f.payload = sb.str()
     } else if payLen > 0 {
         f.payload = sp.readN(off, payLen).toStr()
     }
@@ -190,14 +178,16 @@ class TcpSocket {
     ## @param msg UTF-8 text payload.
     ## @returns Bytes written, or `-1` on error.
     func sendWsText(msg: str) -> int {
-        return this.writeAll(wsEncodeFrame(1, msg, true))
+        if this.closed { return -1 }
+        return net.writeWsFrameFd(this.fd, 1, true, msg)
     }
 
     ## Sends a WebSocket pong control frame in response to a ping.
     ## @param payload Optional ping payload to echo back.
     ## @returns Bytes written, or `-1` on error.
     func sendWsPong(payload: str) -> int {
-        return this.writeAll(wsEncodeFrame(10, payload, true))
+        if this.closed { return -1 }
+        return net.writeWsFrameFd(this.fd, 10, true, payload)
     }
 
     ## Closes the underlying socket descriptor idempotently.

@@ -18,11 +18,12 @@
   </picture>
 </p>
 
-`uplift` compiles to a native LLVM 18 binary with no garbage collector and no C runtime wrapper. It combines `up`'s `SO_REUSEPORT` `upflow` workers, non-blocking `asyncio` event loops, zero-copy `StrSpan` views, vectored `writev2`, kernel `sendfile(2)`, stackful `side` SSE coroutines, `upquery` introspection, and lock-free hierarchical cancellation.
+`uplift` compiles to a native LLVM 18 binary with no garbage collector and no C runtime wrapper. It combines `up`'s `SO_REUSEPORT` `upflow` workers, non-blocking `asyncio` event loops, zero-copy `StrSpan` views, vectored `writev2`, kernel `sendfile(2)`, stackful `side` SSE coroutines, declarative `@` annotation MVC controllers with live OpenAPI 3.1.0 generation, `upquery` introspection, and lock-free hierarchical cancellation.
 
 ## Guides
 
 [Getting Started](./docs/GETTING_STARTED.md) ·
+[MVC & OpenAPI 3.1](./docs/guides/mvc_and_openapi.md) ·
 [Routing & Middleware](./docs/guides/routing_and_middleware.md) ·
 [Asyncio & Workers](./docs/guides/async_and_workers.md) ·
 [Zero-Copy Files](./docs/guides/zero_copy_files.md) ·
@@ -45,14 +46,34 @@ up build -O3 -o uplift src/main.up
 ```bash
 curl -s http://127.0.0.1:8080/health
 curl -s "http://127.0.0.1:8080/api/users/42?format=compact"
+curl -s http://127.0.0.1:8080/openapi.json
 curl -N "http://127.0.0.1:8080/events?count=5"
 ```
 
-See [docs/GETTING_STARTED.md](./docs/GETTING_STARTED.md) and [examples/README.md](./examples/README.md) for step-by-step walkthroughs.
+### Declarative MVC and OpenAPI 3.1.0
+
+`uplift` discovers `@Controller`, `@Get`/`@Post`/`@Put`/`@Delete`/`@Patch`, `@Middleware`, `@RateLimit`, `@ApiParam`, `@ApiResponse`, and `@SchemaField` annotations at compile time via `up`'s `reflect` module and exposes live `/openapi.json` and `/docs` endpoints:
+
+```up
+@ApiInfo(title = "Tasks API", version = "1.0.0", server = "http://127.0.0.1:8080")
+@Controller("/api/v1/tasks")
+@ApiTag("tasks", description = "Task CRUD operations")
+class TasksController {
+    @Get("/:id")
+    @ApiSummary("Get task by ID")
+    @ApiParam(name = "id", in = "path", type = "string", required = true)
+    @ApiResponse(status = 200, schema = TaskDto, description = "Task found")
+    func getTask(id: str) -> HttpResponse {
+        return HttpResponse().status(200).json("{\"id\":\"" + id + "\"}")
+    }
+}
+```
+
+See [examples/07_mvc_rest_openapi.up](./examples/07_mvc_rest_openapi.up) and [docs/guides/mvc_and_openapi.md](./docs/guides/mvc_and_openapi.md) for the complete runnable CRUD API and OpenAPI walkthrough.
 
 ## Benchmarks
 
-Measured against `nginx`, `actix-web`, `fiber`, `.NET Minimal API`, `express`, `FastAPI`, and `Rails` (4 workers each, 0 errors across all scenarios) using a 100% pure-`up` toolchain (`bench_driver.up`, `run_benchmarks.up`, `generate_charts.up`).
+Measured against `nginx`, `actix-web`, `fiber`, `.NET Minimal API`, `express`, `FastAPI`, and `Rails` (4 workers each, 0 errors across all scenarios) using a 100% pure-`up` toolchain ([bench_driver.up](./benchmarks/bench_driver.up), [run_benchmarks.up](./benchmarks/run_benchmarks.up), [generate_charts.up](./benchmarks/generate_charts.up)). All eight server source implementations are published in [benchmarks/README.md](./benchmarks/README.md).
 
 ![Execution Time](./docs/assets/bench_time_dark.svg#gh-dark-mode-only)
 ![Execution Time](./docs/assets/bench_time_light.svg#gh-light-mode-only)
@@ -71,14 +92,14 @@ Measured against `nginx`, `actix-web`, `fiber`, `.NET Minimal API`, `express`, `
 
 | Server | Wall (ms) | Req/s | Avg Lat (us) | p99 Lat (us) | Base -> Peak -> Post RSS (MB) | Errors |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| **uplift** | **88.85** | **112,543** | **552.9** | **1,540.4** | **2.38 -> 4.27 -> 4.27** | **0** |
-| nginx | 95.53 | 104,676 | 601.5 | 929.6 | 14.01 -> 14.80 -> 14.80 | 0 |
-| actix | 78.39 | 127,570 | 484.8 | 968.2 | 4.60 -> 6.01 -> 6.01 | 0 |
-| fiber | 74.93 | 133,461 | 466.3 | 4,427.4 | 9.48 -> 19.15 -> 19.35 | 0 |
-| Minimal API | 240.75 | 41,537 | 1,511.9 | 6,994.6 | 69.06 -> 89.51 -> 93.30 | 0 |
-| express | 416.67 | 24,000 | 2,648.5 | 7,249.9 | 339.34 -> 408.48 -> 406.85 | 0 |
-| Rails | 5,832.70 | 1,714 | 37,234.0 | 64,358.7 | 262.68 -> 271.46 -> 271.46 | 0 |
-| FastAPI | 8,214.28 | 1,217 | 52,237.4 | 60,331.0 | 217.94 -> 218.77 -> 218.77 | 0 |
+| **uplift** | **55.53** | **180,085** | **340.4** | **975.1** | **2.96 -> 2.96 -> 2.96** | **0** |
+| actix | 91.31 | 109,514 | 572.6 | 1,614.5 | 4.63 -> 6.02 -> 6.02 | 0 |
+| fiber | 97.81 | 102,234 | 613.1 | 2,155.2 | 10.99 -> 14.94 -> 14.94 | 0 |
+| nginx | 105.79 | 94,529 | 665.1 | 1,418.5 | 13.79 -> 14.73 -> 14.73 | 0 |
+| Minimal API | 252.97 | 39,531 | 1,605.2 | 3,106.6 | 66.16 -> 83.38 -> 86.57 | 0 |
+| express | 393.03 | 25,444 | 2,487.9 | 6,921.4 | 345.69 -> 407.32 -> 404.95 | 0 |
+| Rails | 6,983.08 | 1,432 | 44,567.3 | 85,029.0 | 263.53 -> 271.06 -> 271.06 | 0 |
+| FastAPI | 8,022.07 | 1,247 | 51,200.3 | 60,314.2 | 217.84 -> 218.79 -> 218.79 | 0 |
 
 </details>
 
@@ -87,14 +108,14 @@ Measured against `nginx`, `actix-web`, `fiber`, `.NET Minimal API`, `express`, `
 
 | Server | Wall (ms) | Req/s | Avg Lat (us) | p99 Lat (us) | Base -> Peak -> Post RSS (MB) | Errors |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| **uplift** | **340.68** | **11,741** | **2,660.9** | **5,815.9** | **4.54 -> 5.01 -> 5.01** | **0** |
-| nginx | 369.69 | 10,820 | 2,655.7 | 5,829.0 | 13.09 -> 14.54 -> 14.54 | 0 |
-| actix | 158.93 | 25,168 | 1,250.3 | 3,276.6 | 5.94 -> 6.74 -> 6.74 | 0 |
-| Minimal API | 436.29 | 9,168 | 3,381.1 | 7,930.8 | 69.77 -> 87.15 -> 90.01 | 0 |
-| express | 800.42 | 4,997 | 6,304.7 | 14,928.0 | 342.56 -> 387.62 -> 385.15 | 0 |
-| Rails | 1,637.23 | 2,443 | 13,002.2 | 31,502.5 | 265.91 -> 353.26 -> 353.48 | 0 |
-| FastAPI | 2,465.43 | 1,622 | 19,594.3 | 56,496.2 | 218.79 -> 239.31 -> 239.31 | 0 |
-| fiber | 6,626.78 | 604 | 52,789.0 | 60,235.5 | 11.06 -> 21.56 -> 21.56 | 0 |
+| **uplift** | **50.49** | **79,224** | **388.0** | **1,393.3** | **2.96 -> 2.96 -> 2.96** | **0** |
+| nginx | 65.94 | 60,663 | 512.8 | 1,319.8 | 13.88 -> 14.62 -> 14.62 | 0 |
+| actix | 153.93 | 25,987 | 1,204.8 | 2,831.2 | 5.91 -> 7.43 -> 7.43 | 0 |
+| Minimal API | 272.25 | 14,693 | 2,157.2 | 7,542.4 | 68.96 -> 84.70 -> 88.97 | 0 |
+| express | 615.47 | 6,499 | 4,891.3 | 12,474.8 | 346.44 -> 413.38 -> 407.24 | 0 |
+| fiber | 894.02 | 4,474 | 5,667.1 | 219,312.3 | 12.82 -> 14.82 -> 14.82 | 0 |
+| Rails | 1,772.83 | 2,256 | 14,136.2 | 35,682.7 | 265.79 -> 346.03 -> 346.28 | 0 |
+| FastAPI | 2,516.03 | 1,590 | 19,987.2 | 61,836.8 | 218.09 -> 234.11 -> 234.11 | 0 |
 
 </details>
 
@@ -103,14 +124,14 @@ Measured against `nginx`, `actix-web`, `fiber`, `.NET Minimal API`, `express`, `
 
 | Server | Wall (ms) | Streams/s | Avg Lat (us) | p99 Lat (us) | Base -> Peak -> Post RSS (MB) | Errors |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| **uplift** | **54.13** | **18,475** | **1,615.9** | **5,165.8** | **2.70 -> 3.22 -> 3.22** | **0** |
-| nginx | 11.56 | 86,523 | 317.5 | 864.7 | 13.46 -> 14.66 -> 14.66 | 0 |
-| actix | 15.74 | 63,530 | 430.6 | 1,512.5 | 7.84 -> 7.84 -> 7.84 | 0 |
-| fiber | 22.69 | 44,077 | 658.8 | 4,549.8 | 10.61 -> 21.39 -> 21.39 | 0 |
-| Minimal API | 78.94 | 12,667 | 2,449.0 | 10,970.4 | 68.83 -> 82.62 -> 86.81 | 0 |
-| express | 177.01 | 5,649 | 5,521.3 | 14,249.2 | 337.20 -> 359.81 -> 361.27 | 0 |
-| FastAPI | 338.42 | 2,955 | 10,664.5 | 28,538.6 | 217.80 -> 221.39 -> 221.39 | 0 |
-| Rails | 643.46 | 1,554 | 20,299.3 | 48,065.9 | 262.10 -> 269.75 -> 269.75 | 0 |
+| nginx (static) | 13.83 | 72,305 | 376.2 | 1,637.3 | 13.43 -> 14.86 -> 14.86 | 0 |
+| **uplift** | **16.92** | **59,104** | **461.0** | **2,306.4** | **4.71 -> 4.71 -> 4.71** | **0** |
+| actix | 17.58 | 56,896 | 479.0 | 2,482.6 | 8.06 -> 8.06 -> 8.06 | 0 |
+| fiber | 33.82 | 29,570 | 1,008.0 | 2,545.5 | 10.66 -> 14.46 -> 14.46 | 0 |
+| Minimal API | 81.82 | 12,221 | 2,442.9 | 10,207.6 | 65.95 -> 75.88 -> 79.15 | 0 |
+| express | 164.89 | 6,065 | 5,110.7 | 13,475.5 | 335.49 -> 357.52 -> 358.38 | 0 |
+| FastAPI | 350.49 | 2,853 | 11,000.8 | 35,032.1 | 218.34 -> 221.73 -> 221.73 | 0 |
+| Rails | 824.26 | 1,213 | 26,064.7 | 52,409.0 | 261.90 -> 269.99 -> 269.99 | 0 |
 
 </details>
 
@@ -119,30 +140,30 @@ Measured against `nginx`, `actix-web`, `fiber`, `.NET Minimal API`, `express`, `
 
 | Server | Mode | Wall (ms) | Msg/s | Avg Lat (us) | p99 Lat (us) | Base -> Peak -> Post RSS (MB) | Errors |
 | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| **uplift (TCP)** | Raw TCP | **61.34** | **162,770** | **163.1** | **428.1** | **2.37 -> 2.37 -> 2.37** | **0** |
-| **uplift (WS)** | WebSocket | **80.94** | **123,351** | **200.1** | **574.6** | **2.96 -> 4.23 -> 4.41** | **0** |
-| actix | WebSocket | 61.36 | 162,706 | 181.7 | 343.2 | 6.11 -> 6.11 -> 6.11 | 0 |
-| nginx | TCP stream | 38.13 | 104,893 | 259.9 | 1,112.3 | 13.38 -> 14.89 -> 14.89 | 0 |
-| fiber | WebSocket | 134.56 | 74,199 | 368.3 | 5,459.0 | 10.68 -> 27.81 -> 27.81 | 0 |
-| Minimal API | WebSocket | 199.51 | 50,044 | 477.3 | 2,655.7 | 70.78 -> 82.40 -> 85.44 | 0 |
-| express | WebSocket | 345.03 | 28,937 | 835.3 | 2,525.4 | 338.22 -> 357.84 -> 357.84 | 0 |
-| FastAPI | WebSocket | 383.86 | 26,009 | 879.4 | 1,687.1 | 217.61 -> 219.07 -> 219.07 | 0 |
-| Rails | WebSocket | 16,332.00 | 611 | 51,783.7 | 60,121.5 | 262.24 -> 272.53 -> 272.58 | 0 |
+| **uplift (TCP)** | Raw TCP | **76.87** | **129,885** | **183.8** | **570.9** | **9.09 -> 9.09 -> 9.09** | **0** |
+| **uplift (WS)** | WebSocket | **91.74** | **108,829** | **204.7** | **737.0** | **2.91 -> 2.91 -> 2.91** | **0** |
+| fiber | WebSocket | 77.67 | 128,551 | 233.4 | 748.4 | 10.71 -> 16.47 -> 16.47 | 0 |
+| actix | WebSocket | 79.15 | 126,142 | 222.1 | 625.1 | 5.94 -> 5.94 -> 5.94 | 0 |
+| nginx | TCP stream | 42.97 | 93,084 | 292.9 | 1,310.4 | 13.37 -> 14.32 -> 14.32 | 0 |
+| Minimal API | WebSocket | 230.02 | 43,405 | 596.0 | 2,561.1 | 65.98 -> 72.47 -> 80.60 | 0 |
+| express | WebSocket | 342.78 | 29,127 | 884.1 | 3,104.7 | 340.31 -> 361.02 -> 361.70 | 0 |
+| FastAPI | WebSocket | 394.19 | 25,328 | 872.0 | 1,754.7 | 217.71 -> 219.41 -> 219.41 | 0 |
+| Rails | WebSocket | 717.35 | 13,918 | 1,865.6 | 5,643.1 | 262.35 -> 272.32 -> 272.80 | 0 |
 
 </details>
 
-Full methodology and pure-`up` reproduction steps are in [docs/BENCHMARKS.md](./docs/BENCHMARKS.md).
+Full methodology, server source links, and pure-`up` reproduction steps are in [docs/BENCHMARKS.md](./docs/BENCHMARKS.md) and [benchmarks/README.md](./benchmarks/README.md).
 
 ## Quality Gates & Cross-Platform Builds
 
 ```bash
-# Tests + coverage gate (>= 90%)
-up test --coverage tests/
+# Tests + coverage gate (>= 95% total and src/)
+up test --coverage --no-cache tests/
 
 # Static linter (0 issues across src, tests, examples, and benchmark tools)
-up lint src/ tests/ examples/ benchmarks/bench_driver.up benchmarks/run_benchmarks.up benchmarks/generate_charts.up
+up lint src/ tests/ examples/ benchmarks/bench_driver.up benchmarks/run_benchmarks.up benchmarks/generate_charts.up benchmarks/servers/uplift/main.up
 
-# Reference documentation generation + coverage gate
+# Reference documentation generation + coverage gate (>= 95%)
 up doc src/ -o docs/api --single docs/REFERENCE.md --check --min-coverage 95
 
 # Cross-compile Windows PE32+ executable

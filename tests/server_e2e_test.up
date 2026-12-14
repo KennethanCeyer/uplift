@@ -7,7 +7,8 @@ import cancel
 import atomic
 import ServerConfig, TransportMode from core.types
 import UpliftServer, newHttpServer, newTcpEchoServer from runtime.server
-import runAsyncWorkerLoop, runReusePortWorker, dispatchHttpRequest, buildDefaultRouter from runtime.event_loop
+import runAsyncWorkerLoop, runReusePortWorker, dispatchHttpRequest, buildDefaultRouter, tryFastHttpGet, fastQueryParam from runtime.event_loop
+import StaticFileCache from runtime.static_files
 import parseHttpRequest from protocol.http_parser
 import wsEncodeFrame, wsDecodeFrame from protocol.socket
 
@@ -95,11 +96,46 @@ func runHttpE2eClient(port: int, cancelHandle: int) -> int {
         r8 = readOneHttpResp(fd)
         if r8.contains("405 Method Not Allowed") { passed += 1 }
 
-        net.writeAllFd(fd, "GET /missing-page HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
+        net.writeAllFd(fd, "GET /missing-page HTTP/1.1\r\nHost: localhost\r\nConnection: keep-alive\r\n\r\n")
         r9 = readOneHttpResp(fd)
         if r9.contains("404 Not Found") { passed += 1 }
 
+        # Live OpenAPI 3.1.0 and HTML docs over TCP
+        net.writeAllFd(fd, "GET /openapi.json HTTP/1.1\r\nHost: localhost\r\nConnection: keep-alive\r\n\r\n")
+        rOa = readOneHttpResp(fd)
+        if rOa.contains("\"openapi\":\"3.1.0\"") { passed += 1 }
+
+        net.writeAllFd(fd, "GET /docs HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
+        rDocs = readOneHttpResp(fd)
+        if rDocs.contains("OpenAPI 3.1") { passed += 1 }
+
         net.closeFd(fd)
+    }
+
+    # 1b. HTTP/1.1 pipelined requests on a dedicated connection
+    fdPipe = net.connect("127.0.0.1", port)
+    if fdPipe >= 0 {
+        net.writeAllFd(fdPipe, "GET /health HTTP/1.1\r\nHost: localhost\r\n\r\nGET /api/json HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
+        pBuf = StrBuf()
+        while true {
+            chP = net.readFd(fdPipe, 4096)
+            if len(chP) == 0 { break }
+            pBuf.append(chP)
+        }
+        pAll = pBuf.str()
+        if pAll.contains("\"status\":\"ok\"") && pAll.contains("\"zeroCopy\":true") { passed += 1 }
+        net.closeFd(fdPipe)
+    }
+
+    # 1c. Fragmented HTTP request split across 2 TCP writes on a dedicated connection
+    fdFrag = net.connect("127.0.0.1", port)
+    if fdFrag >= 0 {
+        net.writeAllFd(fdFrag, "GET /api/users/77 HTTP/1.1\r\n")
+        time.sleepMs(10)
+        net.writeAllFd(fdFrag, "Host: localhost\r\nConnection: close\r\n\r\n")
+        rFrag = readOneHttpResp(fdFrag)
+        if rFrag.contains("\"id\":\"77\"") { passed += 1 }
+        net.closeFd(fdFrag)
     }
 
     # 2. SSE streaming endpoint via side coroutine
@@ -127,6 +163,34 @@ func runHttpE2eClient(port: int, cancelHandle: int) -> int {
         if hsResp.contains("101 Switching Protocols") && hsResp.contains("s3pPLMBiTxaQ9kYGzzhZRbK+xOo=") {
             passed += 1
         }
+        # Masked client WebSocket frame -> exercises fast single-frame WS echo path
+        mSb = StrBuf()
+        mSb.appendByte(byte(129))
+        mSb.appendByte(byte(132))
+        mSb.appendByte(byte(1))
+        mSb.appendByte(byte(2))
+        mSb.appendByte(byte(3))
+        mSb.appendByte(byte(4))
+        mSb.appendByte(byte(112 ^ 1))
+        mSb.appendByte(byte(105 ^ 2))
+        mSb.appendByte(byte(110 ^ 3))
+        mSb.appendByte(byte(103 ^ 4))
+        net.writeAllFd(fdWs, mSb.str())
+        mRaw = net.readFd(fdWs, 4096)
+        mDec = wsDecodeFrame(mRaw)
+        if mDec.complete && mDec.payload == "ping" { passed += 1 }
+
+        # Back-to-back unmasked WS frames in one write -> exercises multi-frame readBuf loop
+        twoWs = wsEncodeFrame(1, "ws-a", true) + wsEncodeFrame(1, "ws-b", true)
+        net.writeAllFd(fdWs, twoWs)
+        twoAll = ""
+        while !twoAll.contains("ws-b") {
+            chW = net.readFd(fdWs, 4096)
+            if len(chW) == 0 { break }
+            twoAll = twoAll + chW
+        }
+        if twoAll.contains("ws-a") && twoAll.contains("ws-b") { passed += 1 }
+
         net.writeAllFd(fdWs, wsEncodeFrame(1, "ws-echo-ok", true))
         wsRaw = net.readFd(fdWs, 4096)
         dec = wsDecodeFrame(wsRaw)
@@ -185,7 +249,7 @@ test "multi-worker http sse websocket and static sendfile e2e" {
     handled = srv.serveBlocking(false)
     passed = down cliFlow
 
-    assertEq(passed, 14)
+    assertEq(passed, 20)
     assertTrue(handled >= 10)
     st = srv.stats()
     assertTrue(st.totalRequests >= 10)
@@ -252,5 +316,54 @@ test "single-worker raw tcp echo server and dispatch cancellation" {
     atomic.free(cCnt)
     net.closeFd(sfd)
     net.closeFd(cfd)
+
+    # Direct coverage of tryFastHttpGet, fastQueryParam, and dispatchHttpRequest (/openapi.json, /docs, /files/, 405, generic)
+    tmpS = "/tmp/uplift_fast_http_test"
+    file.mkdirAll(tmpS)
+    file.writeAll(tmpS + "/hi.txt", "FAST_STATIC_OK")
+    fCache = StaticFileCache(tmpS, 8)
+    c2 = net.connect("127.0.0.1", p2)
+    s2 = net.accept(lfd)
+
+    qStr = "a=1&format=compact&count=4"
+    qSp = qStr.readN(0, len(qStr))
+    assertEq(fastQueryParam(qSp, "format", "full"), "compact")
+    assertEq(fastQueryParam(qSp, "count", "10"), "4")
+    assertEq(fastQueryParam(qSp, "missing", "def"), "def")
+
+    # Fast-path GET routes (Keep-Alive and Connection: close)
+    assertEq(tryFastHttpGet(s2, "GET /health HTTP/1.1\r\nHost: x\r\nConnection: keep-alive\r\n\r\n", fCache, tmpS, 0), 1)
+    assertEq(tryFastHttpGet(s2, "GET /health HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n", fCache, tmpS, 0), 2)
+    assertEq(tryFastHttpGet(s2, "GET /api/json HTTP/1.1\r\nHost: x\r\n\r\n", fCache, tmpS, 0), 1)
+    assertEq(tryFastHttpGet(s2, "GET /api/json HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n", fCache, tmpS, 0), 2)
+    assertEq(tryFastHttpGet(s2, "GET /api/users/42?format=compact HTTP/1.1\r\nHost: x\r\n\r\n", fCache, tmpS, 0), 1)
+    assertEq(tryFastHttpGet(s2, "GET /api/users/42 HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n", fCache, tmpS, 0), 2)
+    assertEq(tryFastHttpGet(s2, "GET /static/hi.txt HTTP/1.1\r\nHost: x\r\n\r\n", fCache, tmpS, 0), 1)
+    assertEq(tryFastHttpGet(s2, "GET /static/hi.txt HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n", fCache, tmpS, 0), 2)
+    assertEq(tryFastHttpGet(s2, "GET /events?count=3 HTTP/1.1\r\nHost: x\r\n\r\n", fCache, tmpS, 0), 2)
+
+    # Fast-path fallback cases (POST, Upgrade, Connection: upgrade, pipelined, unknown path)
+    assertEq(tryFastHttpGet(s2, "POST /api/echo HTTP/1.1\r\n\r\n", fCache, tmpS, 0), 0)
+    assertEq(tryFastHttpGet(s2, "GET /ws HTTP/1.1\r\nUpgrade: websocket\r\n\r\n", fCache, tmpS, 0), 0)
+    assertEq(tryFastHttpGet(s2, "GET /health HTTP/1.1\r\nConnection: upgrade\r\n\r\n", fCache, tmpS, 0), 0)
+    assertEq(tryFastHttpGet(s2, "GET /health HTTP/1.1\r\n\r\nGET /health HTTP/1.1\r\n\r\n", fCache, tmpS, 0), 0)
+    assertEq(tryFastHttpGet(s2, "GET /unknown HTTP/1.1\r\n\r\n", fCache, tmpS, 0), 0)
+    assertEq(tryFastHttpGet(s2, "GET /short", fCache, tmpS, 0), 0)
+
+    # Dispatch routes: /openapi.json, /docs, /files/, /static/, 405, generic custom handler, and /api/routes?method=GET
+    rtr2 = buildDefaultRouter(true)
+    rtr2.addRoute("GET", "/custom/ping", 777, "custom", 50)
+    assertTrue(dispatchHttpRequest(s2, parseHttpRequest("GET /openapi.json HTTP/1.1\r\nHost: x\r\n\r\n", 1024), rtr2, tmpS, 0, 0, 0))
+    assertTrue(dispatchHttpRequest(s2, parseHttpRequest("GET /docs HTTP/1.1\r\nHost: x\r\n\r\n", 1024), rtr2, tmpS, 0, 0, 0))
+    assertTrue(dispatchHttpRequest(s2, parseHttpRequest("GET /files/hi.txt HTTP/1.1\r\nHost: x\r\n\r\n", 1024), rtr2, tmpS, 0, 0, 0))
+    assertTrue(dispatchHttpRequest(s2, parseHttpRequest("GET /custom/ping HTTP/1.1\r\nHost: x\r\n\r\n", 1024), rtr2, tmpS, 0, 0, 0))
+    assertTrue(dispatchHttpRequest(s2, parseHttpRequest("GET /api/routes?method=GET HTTP/1.1\r\nHost: x\r\n\r\n", 1024), rtr2, tmpS, 0, 0, 0))
+    assertTrue(dispatchHttpRequest(s2, parseHttpRequest("GET /api/users/99?format=compact HTTP/1.1\r\nHost: x\r\n\r\n", 1024), rtr2, tmpS, 0, 0, 0))
+    assertTrue(dispatchHttpRequest(s2, parseHttpRequest("GET /static/hi.txt HTTP/1.1\r\nHost: x\r\n\r\n", 1024), rtr2, tmpS, 0, 0, 0))
+    assertTrue(dispatchHttpRequest(s2, parseHttpRequest("DELETE /health HTTP/1.1\r\nHost: x\r\n\r\n", 1024), rtr2, tmpS, 0, 0, 0))
+
+    fCache.closeAll()
+    net.closeFd(s2)
+    net.closeFd(c2)
     net.closeFd(lfd)
 }

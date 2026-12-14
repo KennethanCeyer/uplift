@@ -123,6 +123,21 @@ Configures a UTF-8 HTML response body.
 
 **Returns:** This response for fluent chaining.
 
+#### `file`
+
+```up
+func file(filePath: str, byteLen: int) -> HttpResponse
+```
+
+Configures a binary-safe kernel zero-copy file response streamed via `sendfile(2)`.
+
+| Parameter | Description |
+| --- | --- |
+| `filePath` | Path to an existing readable file on disk. |
+| `byteLen` | Exact file byte length (`-1` to query automatically via `openReadFd`/`fileSizeFd`). |
+
+**Returns:** This response for fluent chaining.
+
 #### `noContent`
 
 ```up

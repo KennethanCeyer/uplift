@@ -102,8 +102,7 @@ class BenchController < ActionController::API
           end
           break if opcode == 8
           resp_hdr = [0x80 | opcode, payload.bytesize].pack("CC")
-          io.write(resp_hdr)
-          io.write(payload)
+          io.write(resp_hdr + payload)
           io.flush
         end
       rescue StandardError

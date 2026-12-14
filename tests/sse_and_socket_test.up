@@ -5,7 +5,7 @@ import file
 import cancel
 import SseEvent, sseResponseHeaders, sseHeartbeatFrame, sseEventGenerator, chunkedPayloadGenerator, pumpSseSideStream, SseBroker from protocol.sse
 import WsOpcode, WsFrame, wsComputeAcceptKey, wsHandshakeResponse, wsEncodeFrame, wsDecodeFrame, TcpSocket, UdpSocket from protocol.socket
-import sanitizeStaticPath, computeStaticEtag, serveStaticFileZeroCopy from runtime.static_files
+import sanitizeStaticPath, computeStaticEtag, serveStaticFileZeroCopy, StaticFileCache from runtime.static_files
 import parseHttpRequest from protocol.http_parser
 
 test "sse event formatting side coroutines and broker pubsub replay" {
@@ -150,11 +150,28 @@ test "websocket rfc6455 handshake framing masking tcp and udp sockets" {
     closedTcp = TcpSocket(-1)
     assertEq(closedTcp.read(16), "")
     assertEq(closedTcp.writeAll("x"), -1)
+    assertEq(closedTcp.sendWsText("x"), -1)
+    assertEq(closedTcp.sendWsPong("x"), -1)
     closedTcp.close()
     closedUdp = UdpSocket("", 0)
     closedUdp.close()
     assertEq(closedUdp.sendTo("127.0.0.1", 9, "x"), -1)
     assertEq(closedUdp.recv(16), "")
+
+    # 16-bit and 64-bit WebSocket frame encoding/decoding plus incomplete headers
+    medPay = "A".repeat(200)
+    medWire = wsEncodeFrame(1, medPay, true)
+    medDec = wsDecodeFrame(medWire)
+    assertTrue(medDec.valid && medDec.complete)
+    assertEq(len(medDec.payload), 200)
+    assertFalse(wsDecodeFrame(medWire.readN(0, 3).toStr()).complete)
+
+    bigPay = "B".repeat(70000)
+    bigWire = wsEncodeFrame(2, bigPay, true)
+    bigDec = wsDecodeFrame(bigWire)
+    assertTrue(bigDec.valid && bigDec.complete)
+    assertEq(len(bigDec.payload), 70000)
+    assertFalse(wsDecodeFrame(bigWire.readN(0, 8).toStr()).complete)
 
     # TcpSocket and UdpSocket wrappers
     lfd = net.listenBlocking("127.0.0.1", 0, 16)
@@ -240,5 +257,55 @@ test "static file zero-copy sendfile etag 304 range 206 416 and traversal guard"
     assertEq(serveStaticFileZeroCopy(s4, reqHead, tmpRoot, "/hello.txt").bytesSent, 0)
     net.closeFd(s4)
     net.closeFd(c4)
+
+    # StaticFileCache: 200 cached writev2, cache hit, Connection: close, 403 traversal, 404 missing, large file sendfile, and closeAll
+    file.writeAll(tmpRoot + "/large.bin", "Z".repeat(270000))
+    cache = StaticFileCache(tmpRoot, 0)
+    c5 = net.connect("127.0.0.1", port)
+    s5 = net.accept(lfd)
+    assertEq(cache.serveFastGet(s5, "/hello.txt", true), 200)
+    assertEq(cache.serveFastGet(s5, "/hello.txt", false), 200)
+    assertEq(cache.serveFastGet(s5, "/../escape", true), 403)
+    assertEq(cache.serveFastGet(s5, "/missing.txt", false), 404)
+    gotC5 = net.readFd(c5, 8192)
+    assertTrue(gotC5.contains("0123456789ABCDEF"))
+    assertTrue(gotC5.contains("403 Forbidden"))
+    assertTrue(gotC5.contains("404 Not Found"))
+    net.closeFd(s5)
+    net.closeFd(c5)
+
+    # Large file >256KiB falls back to kernel sendfile(2) cleanly, and maxEntries=1 closes uncached fd
+    c6 = net.connect("127.0.0.1", port)
+    s6 = net.accept(lfd)
+    net.setNonBlocking(c6, true)
+    assertEq(cache.serveFastGet(s6, "/large.bin", true), 200)
+    cache.closeAll()
+
+    tinyCache = StaticFileCache(tmpRoot, 1)
+    assertEq(tinyCache.serveFastGet(s6, "/hello.txt", true), 200)
+    file.writeAll(tmpRoot + "/hello2.txt", "SECOND_FILE")
+    assertEq(tinyCache.serveFastGet(s6, "/hello2.txt", true), 200)
+    tinyCache.closeAll()
+    net.closeFd(s6)
+    net.closeFd(c6)
+
+    # pumpSseSideStream: 4 KiB batch flush (>90 events), empty stream, and pre-cancelled stream
+    c7 = net.connect("127.0.0.1", port)
+    s7 = net.accept(lfd)
+    genBig = side sseEventGenerator("tick", 100, 1)
+    nBig = pumpSseSideStream(s7, genBig, 0)
+    assertEq(nBig, 100)
+    net.closeFd(s7)
+    net.closeFd(c7)
+
+    c8 = net.connect("127.0.0.1", port)
+    s8 = net.accept(lfd)
+    genZero = side sseEventGenerator("tick", 0, 1)
+    assertEq(pumpSseSideStream(s8, genZero, 0), 0)
+    hdrOnly = net.readFd(c8, 1024)
+    assertTrue(hdrOnly.contains("text/event-stream"))
+    net.closeFd(s8)
+    net.closeFd(c8)
+
     net.closeFd(lfd)
 }

@@ -2,7 +2,7 @@
 
 Source: `src/runtime/static_files.up`
 
-Zero-copy static file server using kernel sendfile(2) with path traversal protection, ETag conditional caching, HTTP Range partial content, and HEAD support.
+Zero-copy static file server using kernel sendfile(2), MSG_MORE header coalescing, worker-local open-file caching, path traversal protection, ETag conditional caching, and HTTP Range support.
 
 ## Classes
 
@@ -35,6 +35,115 @@ Initializes a static file serve result.
 | `statusCode` | HTTP status code written to the client. |
 | `bytesSent` | Total payload bytes transmitted. |
 | `servedZeroCopy` | True when kernel `sendfile(2)` transferred the file payload. |
+
+### `CachedStaticFile`
+
+```up
+class CachedStaticFile
+```
+
+Cached open read-only file descriptor, pre-formatted HTTP/1.1 200 header blocks, and optional bounded hot-body buffer for a worker thread.
+
+#### Fields
+
+| Field | Declaration |
+| --- | --- |
+| `fd` | `fd: int` |
+| `fileSize` | `fileSize: int` |
+| `etag` | `etag: str` |
+| `mime` | `mime: str` |
+| `hdrKeepAlive` | `hdrKeepAlive: str` |
+| `hdrClose` | `hdrClose: str` |
+| `cachedBody` | `cachedBody: str` |
+| `hasBody` | `hasBody: bool` |
+
+#### `init`
+
+```up
+func init(fd: int, fileSize: int, etag: str, mime: str, hdrKeepAlive: str, hdrClose: str, cachedBody: str, hasBody: bool)
+```
+
+Initializes a cached static file descriptor record.
+
+| Parameter | Description |
+| --- | --- |
+| `fd` | Open read-only file descriptor. |
+| `fileSize` | File byte length. |
+| `etag` | Deterministic weak ETag string. |
+| `mime` | Detected MIME content type. |
+| `hdrKeepAlive` | Pre-formatted HTTP/1.1 200 Keep-Alive header block. |
+| `hdrClose` | Pre-formatted HTTP/1.1 200 Connection: close header block. |
+| `cachedBody` | Optional cached payload for hot small files without embedded NUL bytes. |
+| `hasBody` | True when `cachedBody` contains the complete exact file bytes. |
+
+### `StaticFileCache`
+
+```up
+class StaticFileCache
+```
+
+Worker-local bounded open-file descriptor and hot-asset cache avoiding repeated openat/stat/close syscalls on static assets.
+
+#### Fields
+
+| Field | Declaration |
+| --- | --- |
+| `rootDir` | `rootDir: str` |
+| `maxEntries` | `maxEntries: int` |
+| `maxCacheBytes` | `maxCacheBytes: int` |
+| `cachedBytes` | `cachedBytes: int` |
+| `entries` | `entries: Map<str,CachedStaticFile>` |
+
+#### `init`
+
+```up
+func init(rootDir: str, maxEntries: int)
+```
+
+Initializes a worker-local static file descriptor cache rooted at `rootDir`.
+
+| Parameter | Description |
+| --- | --- |
+| `rootDir` | Static root directory path. |
+| `maxEntries` | Maximum number of open file descriptors retained in this worker. |
+
+#### `getOrOpen`
+
+```up
+func getOrOpen(relPath: str) -> CachedStaticFile
+```
+
+Looks up or opens `relPath` safely under `rootDir`, caching its open fd, pre-formatted 200 headers, and small hot payload bytes.
+
+| Parameter | Description |
+| --- | --- |
+| `relPath` | Relative URL sub-path such as `/payload_64k.bin`. |
+
+**Returns:** CachedStaticFile entry (with `fd < 0` on traversal or missing file).
+
+#### `serveFastGet`
+
+```up
+func serveFastGet(clientFd: int, relPath: str, keepAlive: bool) -> int
+```
+
+Serves a standard GET static file directly from the worker cache using single-syscall `writev(2)` for hot small assets or `MSG_MORE` + `sendfile(2)` for large/binary assets.
+
+| Parameter | Description |
+| --- | --- |
+| `clientFd` | Connected client socket descriptor. |
+| `relPath` | Relative path under `rootDir`. |
+| `keepAlive` | True to emit HTTP/1.1 Keep-Alive headers. |
+
+**Returns:** HTTP status code sent (`200`, `403`, or `404`).
+
+#### `closeAll`
+
+```up
+func closeAll()
+```
+
+Closes all cached open file descriptors when a worker shuts down.
 
 ## Functions
 
@@ -80,7 +189,7 @@ Computes a lightweight deterministic weak ETag for a static file path and byte l
 func serveStaticFileZeroCopy(clientFd: int, req: HttpRequest, rootDir: str, relPath: str) -> StaticServeResult
 ```
 
-Serves a static file directly from disk to `clientFd` using zero-copy `sendfile(2)` while preserving HTTP/1.1 Keep-Alive.
+Serves a static file directly from disk to `clientFd` using coalesced MSG_MORE + zero-copy `sendfile(2)` while preserving HTTP/1.1 Keep-Alive.
 
 | Parameter | Description |
 | --- | --- |

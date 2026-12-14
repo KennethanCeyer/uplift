@@ -1,0 +1,264 @@
+##! Unit and integration tests for uplift MVC `@` annotation discovery, routing, and OpenAPI 3.1.0 generation.
+
+import json
+import Router from routing.router
+import AnnotationRecord, parseAnnotationsJson, loadReflectAnnotations, normalizeMvcPath, toOpenApiPath, mvcHttpVerbForAnnotation, MvcRegistry from mvc.mvc
+import upTypeToOpenApiType, extractPathParamNames, OpenApiGenerator from mvc.openapi
+import HealthDto, UserDto, EchoPayloadDto, ErrorDto, BuiltInSystemController, BuiltInRestController, buildBuiltInOpenApiJson, buildBuiltInDocsHtml from mvc.builtin_api
+
+## Sample DTO used for reflect-driven OpenAPI schema generation tests.
+@ApiSchema(description = "Sample widget DTO")
+class TestWidgetDto {
+    @SchemaField(type = "string", format = "uuid", required = true, example = "w-1", description = "Widget ID")
+    id: str
+    @SchemaField(minimum = 0, maximum = 999, example = 42, description = "Quantity in stock")
+    qty: int
+    @SchemaField(example = true)
+    active: bool
+    @SchemaField(description = "Optional tags")
+    tags: list<str>
+
+    func init(id: str, qty: int, active: bool) {
+        this.id = id
+        this.qty = qty
+        this.active = active
+        this.tags = list<str>()
+    }
+}
+
+## Sample MVC controller exercising all HTTP verb, middleware, rate-limit, and OpenAPI annotations.
+@Controller("/api/v2/widgets")
+@ApiTag("widgets", description = "Widget inventory routes")
+@Middleware("cors")
+class TestWidgetsController {
+    @Get("/")
+    @ApiSummary("List widgets", description = "Returns all widgets")
+    @ApiParam(name = "limit", in = "query", type = "integer", required = false, example = "20", description = "Page limit")
+    @ApiResponse(status = 200, schema = "TestWidgetDto[]", description = "Widget array")
+    func listAll() -> str {
+        return "[]"
+    }
+
+    @Get("/:id")
+    @ApiDescription("Fetch a single widget with auto path param inference")
+    @ApiResponse(status = 200, schema = TestWidgetDto, description = "Found")
+    func getOne(id: str) -> str {
+        return id
+    }
+
+    @Post("/")
+    @RateLimit(60)
+    @Middleware("auth")
+    @ApiTag("widgets-admin")
+    @ApiRequestBody(schema = TestWidgetDto, required = true, description = "New widget")
+    @ApiResponse(status = 201, schema = TestWidgetDto, description = "Created")
+    func create() -> str {
+        return "{}"
+    }
+
+    @Put("/:id")
+    @ApiRequestBody(required = false)
+    func replace() -> str {
+        return "{}"
+    }
+
+    @Patch("/:id")
+    func patchOne() -> str {
+        return "{}"
+    }
+
+    @Delete("/:id")
+    func removeOne() -> str {
+        return ""
+    }
+
+    @Head("/:id")
+    func headOne() -> str {
+        return ""
+    }
+
+    @Options("/")
+    func opts() -> str {
+        return ""
+    }
+}
+
+test "mvc annotation parsing path normalization and verb mapping" {
+    assertEq(normalizeMvcPath("/api/v1/", "/users/"), "/api/v1/users")
+    assertEq(normalizeMvcPath("api/v1", "items"), "/api/v1/items")
+    assertEq(normalizeMvcPath("/api", "/"), "/api")
+    assertEq(normalizeMvcPath("", "/"), "/")
+    assertEq(normalizeMvcPath("/", "/health"), "/health")
+    assertEq(normalizeMvcPath("", ""), "/")
+
+    assertEq(toOpenApiPath("/"), "/")
+    assertEq(toOpenApiPath(""), "/")
+    assertEq(toOpenApiPath("/api/users/:id/files/*path"), "/api/users/{id}/files/{path}")
+
+    assertEq(mvcHttpVerbForAnnotation("Get"), "GET")
+    assertEq(mvcHttpVerbForAnnotation("Post"), "POST")
+    assertEq(mvcHttpVerbForAnnotation("Put"), "PUT")
+    assertEq(mvcHttpVerbForAnnotation("Delete"), "DELETE")
+    assertEq(mvcHttpVerbForAnnotation("Patch"), "PATCH")
+    assertEq(mvcHttpVerbForAnnotation("Head"), "HEAD")
+    assertEq(mvcHttpVerbForAnnotation("Options"), "OPTIONS")
+    assertEq(mvcHttpVerbForAnnotation("Unknown"), "")
+
+    assertEq(upTypeToOpenApiType("str?"), "string")
+    assertEq(upTypeToOpenApiType("StrSpan"), "string")
+    assertEq(upTypeToOpenApiType("int"), "integer")
+    assertEq(upTypeToOpenApiType("byte"), "integer")
+    assertEq(upTypeToOpenApiType("float"), "number")
+    assertEq(upTypeToOpenApiType("bool"), "boolean")
+    assertEq(upTypeToOpenApiType("list<str>"), "array")
+    assertEq(upTypeToOpenApiType("array[int|4]"), "array")
+    assertEq(upTypeToOpenApiType("UserDto"), "object")
+
+    pnames = extractPathParamNames("/v1/orgs/:orgId/files/*rest")
+    assertEq(len(pnames), 2)
+    assertEq(pnames[0], "orgId")
+    assertEq(pnames[1], "rest")
+
+    # Edge cases on parseAnnotationsJson and AnnotationRecord accessors
+    assertEq(len(parseAnnotationsJson("")), 0)
+    assertEq(len(parseAnnotationsJson("{}")), 0)
+    recs = parseAnnotationsJson("[123,{\"name\":\"Demo\",\"kind\":\"func\",\"owner\":\"\",\"target\":\"f\",\"meta\":\"nil\",\"file\":\"a.up\",\"line\":1,\"args\":[\"a\",10,true,false,null],\"named\":{\"k\":\"v\",\"n\":7,\"b1\":true,\"b0\":false,\"bad\":\"x\",\"emp\":\"\"}}]")
+    assertEq(len(recs), 1)
+    r0 = recs[0]
+    assertEq(r0.argAt(0, "def"), "a")
+    assertEq(r0.argAt(1, "def"), "10")
+    assertEq(r0.argAt(2, "def"), "true")
+    assertEq(r0.argAt(3, "def"), "false")
+    assertEq(r0.argAt(4, "def"), "")
+    assertEq(r0.argAt(99, "def"), "def")
+    assertEq(r0.argAt(-1, "def"), "def")
+    assertEq(r0.namedStr("k", "d"), "v")
+    assertEq(r0.namedStr("missing", "d"), "d")
+    assertEq(r0.namedInt("n", 0), 7)
+    assertEq(r0.namedInt("missing", 9), 9)
+    assertEq(r0.namedInt("emp", 5), 5)
+    assertTrue(r0.namedBool("b1", false))
+    assertFalse(r0.namedBool("b0", true))
+    assertTrue(r0.namedBool("bad", true))
+    assertFalse(r0.namedBool("missing", false))
+}
+
+test "mvc registry controller discovery router mounting and openapi 3.1 generation" {
+    allRecs = loadReflectAnnotations()
+    assertTrue(len(allRecs) > 20)
+
+    reg = MvcRegistry()
+    added = reg.registerFromReflect(2000)
+    assertTrue(added >= 12)
+
+    router = Router()
+    mounted = reg.mountIntoRouter(router)
+    assertEq(mounted, added)
+
+    # Verify TestWidgetsController routes mounted into Router
+    mList = router.matchRoute("GET", "/api/v2/widgets")
+    assertTrue(mList.matched)
+    spList = reg.findByHandlerId(mList.handlerId)
+    assertTrue(spList != nil)
+    if spList != nil {
+        assertEq(spList.controller, "TestWidgetsController")
+        assertEq(spList.action, "listAll")
+        assertEq(spList.tag, "widgets")
+        assertEq(len(spList.middlewares), 1)
+        assertEq(spList.middlewares[0], "cors")
+    }
+
+    spCreate = reg.findByAction("TestWidgetsController", "create")
+    assertTrue(spCreate != nil)
+    if spCreate != nil {
+        assertEq(spCreate.method, "POST")
+        assertEq(spCreate.rateLimitRpm, 60)
+        assertEq(spCreate.tag, "widgets-admin")
+        assertEq(len(spCreate.middlewares), 2)
+    }
+
+    assertTrue(reg.findByHandlerId(999999) == nil)
+    assertTrue(reg.findByAction("NoSuchCtrl", "nope") == nil)
+
+    wRoutes = reg.routesForController("TestWidgetsController")
+    assertEq(len(wRoutes), 8)
+
+    man = reg.summaryJson()
+    assertTrue(man.contains("TestWidgetsController"))
+    assertTrue(man.contains("rateLimitRpm"))
+
+    # Verify OpenAPI 3.1.0 spec generation
+    oa = OpenApiGenerator("Fallback", "0.0.1", "Desc", "http://localhost:9000")
+    specStr = oa.generateFromReflect(reg)
+    spec = json.parse(specStr)
+    assertTrue(spec.isValid())
+    assertEq(spec.get("openapi").asStr(), "3.1.0")
+    assertEq(spec.get("info").get("title").asStr(), "uplift HTTP Framework API")
+
+    paths = spec.get("paths")
+    assertTrue(paths.has("/api/v2/widgets"))
+    assertTrue(paths.has("/api/v2/widgets/{id}"))
+    getOp = paths.get("/api/v2/widgets").get("get")
+    assertEq(getOp.get("summary").asStr(), "List widgets")
+    assertEq(getOp.get("description").asStr(), "Returns all widgets")
+
+    postOp = paths.get("/api/v2/widgets").get("post")
+    assertEq(postOp.get("x-uplift-rate-limit-rpm").asInt(), 60)
+    assertTrue(postOp.has("requestBody"))
+
+    # Auto-inferred path parameter on GET /api/v2/widgets/{id}
+    getOneOp = paths.get("/api/v2/widgets/{id}").get("get")
+    assertTrue(getOneOp.has("parameters"))
+    assertEq(getOneOp.get("parameters").at(0).get("name").asStr(), "id")
+    assertEq(getOneOp.get("parameters").at(0).get("in").asStr(), "path")
+
+    # Components schemas
+    schemas = spec.get("components").get("schemas")
+    assertTrue(schemas.has("TestWidgetDto"))
+    wSch = schemas.get("TestWidgetDto")
+    assertEq(wSch.get("properties").get("qty").get("type").asStr(), "integer")
+    assertEq(wSch.get("properties").get("qty").get("minimum").asInt(), 0)
+    assertEq(wSch.get("properties").get("qty").get("maximum").asInt(), 999)
+    assertEq(wSch.get("properties").get("active").get("type").asStr(), "boolean")
+    assertEq(wSch.get("properties").get("tags").get("type").asStr(), "array")
+
+    # Docs HTML renderer
+    html = oa.renderDocsHtml("")
+    assertTrue(html.contains("/openapi.json"))
+    assertTrue(html.contains("OpenAPI 3.1"))
+
+    # Built-in API DTOs, controllers, and live spec builders
+    h = HealthDto("ok", "uplift")
+    assertEq(h.status, "ok")
+    u = UserDto("42", "user-42", "full", true)
+    assertTrue(u.ok)
+    ep = EchoPayloadDto("hi")
+    assertEq(ep.message, "hi")
+    er = ErrorDto("err", "/x")
+    assertEq(er.path, "/x")
+    sc = BuiltInSystemController()
+    assertTrue(sc.health().contains("uplift"))
+    assertTrue(sc.listRoutes().contains("routes"))
+    rc = BuiltInRestController()
+    assertTrue(rc.apiJson().contains("zeroCopy"))
+    assertTrue(rc.getUser("7").contains("7"))
+    assertEq(rc.echoBody("abc"), "abc")
+
+    builtSpec = buildBuiltInOpenApiJson()
+    assertTrue(builtSpec.contains("\"openapi\":\"3.1.0\""))
+    builtHtml = buildBuiltInDocsHtml()
+    assertTrue(builtHtml.contains("/openapi.json"))
+
+    # Exercise synthetic TestWidgetDto and TestWidgetsController methods
+    wd = TestWidgetDto("w-1", 5, true)
+    assertEq(wd.id, "w-1")
+    wc = TestWidgetsController()
+    assertEq(wc.listAll(), "[]")
+    assertEq(wc.getOne("1"), "1")
+    assertEq(wc.create(), "{}")
+    assertEq(wc.replace(), "{}")
+    assertEq(wc.patchOne(), "{}")
+    assertEq(wc.removeOne(), "")
+    assertEq(wc.headOne(), "")
+    assertEq(wc.opts(), "")
+}

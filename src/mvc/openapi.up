@@ -1,0 +1,420 @@
+##! OpenAPI 3.1.0 specification generator and interactive monochrome HTML documentation renderer driven by up `@` annotations.
+
+import json
+import AnnotationRecord, MvcRegistry, loadReflectAnnotations, toOpenApiPath from mvc.mvc
+
+## Maps an up type name (`str`, `int`, `float`, `bool`, `list<T>`) to its corresponding JSON Schema / OpenAPI 3.1 primitive type.
+## @param upType Declared up field type string.
+## @returns JSON Schema type name (`string`, `integer`, `number`, `boolean`, `array`, or `object`).
+func upTypeToOpenApiType(upType: str) -> str {
+    clean = upType.trim()
+    if clean.endsWith("?") {
+        clean = clean.readN(0, len(clean) - 1).toStr()
+    }
+    if clean == "str" || clean == "StrSpan" { return "string" }
+    if clean == "int" || clean == "byte" { return "integer" }
+    if clean == "float" { return "number" }
+    if clean == "bool" { return "boolean" }
+    if clean.startsWith("list<") || clean.startsWith("array[") { return "array" }
+    return "object"
+}
+
+## Extracts path parameter names (for example `:id` or `*filepath`) from an uplift route path.
+## @param routePath Route pattern such as `/api/v1/users/:id`.
+## @returns List of parameter names in order of appearance.
+func extractPathParamNames(routePath: str) -> list<str> {
+    out = list<str>()
+    segs = routePath.split("/")
+    for i in range(len(segs)) {
+        seg = segs[i]
+        if len(seg) > 1 && (seg.startsWith(":") || seg.startsWith("*")) {
+            out.push(seg.readN(1, len(seg) - 1).toStr())
+        }
+    }
+    return out
+}
+
+## Builds an OpenAPI 3.1.0 JSON document from compiled `@ApiInfo`, `@Controller`, `@ApiTag`, `@ApiParam`, `@ApiRequestBody`, `@ApiResponse`, and `@SchemaField` annotations.
+class OpenApiGenerator {
+    title: str
+    version: str
+    description: str
+    serverUrl: str
+
+    ## Initializes an OpenAPI 3.1.0 generator with fallback metadata overridden by `@ApiInfo` when present.
+    ## @param title API title.
+    ## @param version Semantic API version string.
+    ## @param description High-level API description.
+    ## @param serverUrl Default base server URL (for example `http://127.0.0.1:8080`).
+    func init(title: str, version: str, description: str, serverUrl: str) {
+        this.title = title
+        this.version = version
+        this.description = description
+        this.serverUrl = serverUrl
+    }
+
+    ## Builds the `components.schemas` JSON object from `@SchemaField` and `@ApiSchema` annotations.
+    ## @param records Parsed `AnnotationRecord` list.
+    ## @returns JSON object mapping schema names to JSON Schema 2020-12 definitions.
+    func buildSchemas(records: list<AnnotationRecord>) -> Json {
+        schemas = json.object()
+        schemaDescs = Map<str, str>()
+        fieldRecsByCls = Map<str, list<AnnotationRecord>>()
+        clsOrder = list<str>()
+
+        for i in range(len(records)) {
+            r = records[i]
+            if r.kind == "class" && r.name == "ApiSchema" {
+                d = r.namedStr("description", r.argAt(0, ""))
+                if d != "" { schemaDescs[r.target] = d }
+                if !fieldRecsByCls.has(r.target) {
+                    fieldRecsByCls[r.target] = list<AnnotationRecord>()
+                    clsOrder.push(r.target)
+                }
+            } else if r.kind == "field" && r.name == "SchemaField" {
+                if !fieldRecsByCls.has(r.owner) {
+                    fieldRecsByCls[r.owner] = list<AnnotationRecord>()
+                    clsOrder.push(r.owner)
+                }
+                fieldRecsByCls[r.owner].push(r)
+            }
+        }
+
+        for ci in range(len(clsOrder)) {
+            clsName = clsOrder[ci]
+            fRecs = fieldRecsByCls[clsName]
+            sObj = json.object()
+            sObj.setStr("type", "object")
+            if schemaDescs.has(clsName) {
+                sObj.setStr("description", schemaDescs[clsName])
+            }
+            props = json.object()
+            reqArr = json.array()
+            reqCount = 0
+
+            for fi in range(len(fRecs)) {
+                fr = fRecs[fi]
+                pObj = json.object()
+                pType = fr.namedStr("type", upTypeToOpenApiType(fr.meta))
+                pObj.setStr("type", pType)
+                fmt = fr.namedStr("format", "")
+                if fmt != "" { pObj.setStr("format", fmt) }
+                fDesc = fr.namedStr("description", "")
+                if fDesc != "" { pObj.setStr("description", fDesc) }
+                if fr.named.has("example") {
+                    exTy = fr.namedTypes["example"]
+                    if exTy == "int" {
+                        pObj.setInt("example", fr.namedInt("example", 0))
+                    } else if exTy == "bool" {
+                        pObj.setBool("example", fr.namedBool("example", false))
+                    } else {
+                        pObj.setStr("example", fr.named["example"])
+                    }
+                }
+                if fr.named.has("minimum") {
+                    pObj.setInt("minimum", fr.namedInt("minimum", 0))
+                }
+                if fr.named.has("maximum") {
+                    pObj.setInt("maximum", fr.namedInt("maximum", 0))
+                }
+                props.set(fr.target, pObj)
+                if fr.namedBool("required", false) {
+                    reqArr.pushStr(fr.target)
+                    reqCount += 1
+                }
+            }
+            sObj.set("properties", props)
+            if reqCount > 0 {
+                sObj.set("required", reqArr)
+            }
+            schemas.set(clsName, sObj)
+        }
+        return schemas
+    }
+
+    ## Generates a complete OpenAPI 3.1.0 JSON string for all routes in `registry` and metadata in `records`.
+    ## @param records Parsed `AnnotationRecord` list.
+    ## @param registry Populated `MvcRegistry`.
+    ## @returns Serialized OpenAPI 3.1.0 JSON specification.
+    func generateJson(records: list<AnnotationRecord>, registry: MvcRegistry) -> str {
+        apiTitle = this.title
+        apiVer = this.version
+        apiDesc = this.description
+        apiSrv = this.serverUrl
+
+        tagDescs = Map<str, str>()
+        tagOrder = list<str>()
+        paramsByMethod = Map<str, list<AnnotationRecord>>()
+        reqBodyByMethod = Map<str, AnnotationRecord>()
+        respsByMethod = Map<str, list<AnnotationRecord>>()
+
+        for i in range(len(records)) {
+            r = records[i]
+            if r.name == "ApiInfo" {
+                t = r.namedStr("title", r.argAt(0, ""))
+                if t != "" { apiTitle = t }
+                v = r.namedStr("version", r.argAt(1, ""))
+                if v != "" { apiVer = v }
+                d = r.namedStr("description", "")
+                if d != "" { apiDesc = d }
+                s = r.namedStr("server", "")
+                if s != "" { apiSrv = s }
+            } else if r.name == "ApiTag" {
+                tName = r.argAt(0, r.namedStr("name", ""))
+                if tName != "" && !tagDescs.has(tName) {
+                    tagDescs[tName] = r.namedStr("description", "")
+                    tagOrder.push(tName)
+                }
+            } else if r.kind == "method" {
+                mk = r.owner + "." + r.target
+                if r.name == "ApiParam" {
+                    if !paramsByMethod.has(mk) { paramsByMethod[mk] = list<AnnotationRecord>() }
+                    paramsByMethod[mk].push(r)
+                } else if r.name == "ApiRequestBody" {
+                    reqBodyByMethod[mk] = r
+                } else if r.name == "ApiResponse" {
+                    if !respsByMethod.has(mk) { respsByMethod[mk] = list<AnnotationRecord>() }
+                    respsByMethod[mk].push(r)
+                }
+            }
+        }
+
+        root = json.object()
+        root.setStr("openapi", "3.1.0")
+
+        info = json.object()
+        info.setStr("title", apiTitle)
+        info.setStr("version", apiVer)
+        if apiDesc != "" { info.setStr("description", apiDesc) }
+        root.set("info", info)
+
+        servers = json.array()
+        srvObj = json.object()
+        srvObj.setStr("url", apiSrv)
+        servers.push(srvObj)
+        root.set("servers", servers)
+
+        if len(tagOrder) > 0 {
+            tagsArr = json.array()
+            for ti in range(len(tagOrder)) {
+                tn = tagOrder[ti]
+                tObj = json.object()
+                tObj.setStr("name", tn)
+                if tagDescs[tn] != "" { tObj.setStr("description", tagDescs[tn]) }
+                tagsArr.push(tObj)
+            }
+            root.set("tags", tagsArr)
+        }
+
+        # Group routes by OpenAPI path template
+        pathItems = Map<str, Json>()
+        pathOrder = list<str>()
+
+        for ri in range(len(registry.routes)) {
+            rt = registry.routes[ri]
+            oaPath = toOpenApiPath(rt.path)
+            if !pathItems.has(oaPath) {
+                pathItems[oaPath] = json.object()
+                pathOrder.push(oaPath)
+            }
+            pItem = pathItems[oaPath]
+            op = json.object()
+            op.setStr("operationId", rt.controller + "_" + rt.action)
+            if rt.summary != "" {
+                op.setStr("summary", rt.summary)
+            } else {
+                op.setStr("summary", rt.method + " " + oaPath)
+            }
+            if rt.description != "" { op.setStr("description", rt.description) }
+            if rt.tag != "" {
+                opTags = json.array()
+                opTags.pushStr(rt.tag)
+                op.set("tags", opTags)
+            }
+            if len(rt.middlewares) > 0 {
+                mwArr = json.array()
+                for mi in range(len(rt.middlewares)) { mwArr.pushStr(rt.middlewares[mi]) }
+                op.set("x-uplift-middlewares", mwArr)
+            }
+            if rt.rateLimitRpm > 0 {
+                op.setInt("x-uplift-rate-limit-rpm", rt.rateLimitRpm)
+            }
+
+            mk = rt.controller + "." + rt.action
+            paramsArr = json.array()
+            paramCount = 0
+            declaredParams = Map<str, int>()
+            if paramsByMethod.has(mk) {
+                pList = paramsByMethod[mk]
+                for pi in range(len(pList)) {
+                    pr = pList[pi]
+                    pName = pr.namedStr("name", pr.argAt(0, ""))
+                    if pName == "" { continue }
+                    declaredParams[pName] = 1
+                    pIn = pr.namedStr("in", "query")
+                    pObj = json.object()
+                    pObj.setStr("name", pName)
+                    pObj.setStr("in", pIn)
+                    isReq = pr.namedBool("required", pIn == "path")
+                    pObj.setBool("required", isReq)
+                    pDesc = pr.namedStr("description", "")
+                    if pDesc != "" { pObj.setStr("description", pDesc) }
+                    pSch = json.object()
+                    pSch.setStr("type", pr.namedStr("type", "string"))
+                    if pr.named.has("example") {
+                        pSch.setStr("example", pr.named["example"])
+                    }
+                    pObj.set("schema", pSch)
+                    paramsArr.push(pObj)
+                    paramCount += 1
+                }
+            }
+            # Auto-fill any undeclared :param path segments so the OpenAPI 3.1 spec is always valid
+            autoParams = extractPathParamNames(rt.path)
+            for ai in range(len(autoParams)) {
+                ap = autoParams[ai]
+                if declaredParams.has(ap) { continue }
+                pObj = json.object()
+                pObj.setStr("name", ap)
+                pObj.setStr("in", "path")
+                pObj.setBool("required", true)
+                pSch = json.object()
+                pSch.setStr("type", "string")
+                pObj.set("schema", pSch)
+                paramsArr.push(pObj)
+                paramCount += 1
+            }
+            if paramCount > 0 {
+                op.set("parameters", paramsArr)
+            }
+
+            if reqBodyByMethod.has(mk) {
+                rb = reqBodyByMethod[mk]
+                rbObj = json.object()
+                rbObj.setBool("required", rb.namedBool("required", true))
+                rbDesc = rb.namedStr("description", "")
+                if rbDesc != "" { rbObj.setStr("description", rbDesc) }
+                rbContent = json.object()
+                rbMedia = json.object()
+                rbSchema = json.object()
+                rbRef = rb.namedStr("schema", rb.argAt(0, ""))
+                if rbRef != "" {
+                    rbSchema.setStr("$ref", "#/components/schemas/" + rbRef)
+                } else {
+                    rbSchema.setStr("type", "object")
+                }
+                rbMedia.set("schema", rbSchema)
+                rbContent.set("application/json", rbMedia)
+                rbObj.set("content", rbContent)
+                op.set("requestBody", rbObj)
+            }
+
+            respsObj = json.object()
+            if respsByMethod.has(mk) {
+                rList = respsByMethod[mk]
+                for rsi in range(len(rList)) {
+                    rr = rList[rsi]
+                    stCode = str(rr.namedInt("status", 200))
+                    rObj = json.object()
+                    rObj.setStr("description", rr.namedStr("description", "Response " + stCode))
+                    rRef = rr.namedStr("schema", "")
+                    if rRef != "" {
+                        rContent = json.object()
+                        rMedia = json.object()
+                        rSchema = json.object()
+                        if rRef.endsWith("[]") {
+                            itemRef = rRef.readN(0, len(rRef) - 2).toStr()
+                            rSchema.setStr("type", "array")
+                            itObj = json.object()
+                            itObj.setStr("$ref", "#/components/schemas/" + itemRef)
+                            rSchema.set("items", itObj)
+                        } else {
+                            rSchema.setStr("$ref", "#/components/schemas/" + rRef)
+                        }
+                        rMedia.set("schema", rSchema)
+                        rContent.set("application/json", rMedia)
+                        rObj.set("content", rContent)
+                    }
+                    respsObj.set(stCode, rObj)
+                }
+            } else {
+                defResp = json.object()
+                defResp.setStr("description", "Successful response")
+                respsObj.set("200", defResp)
+            }
+            op.set("responses", respsObj)
+            pItem.set(rt.method.toLower(), op)
+        }
+
+        pathsObj = json.object()
+        for pi in range(len(pathOrder)) {
+            pk = pathOrder[pi]
+            pathsObj.set(pk, pathItems[pk])
+        }
+        root.set("paths", pathsObj)
+
+        components = json.object()
+        components.set("schemas", this.buildSchemas(records))
+        root.set("components", components)
+        return root.stringify()
+    }
+
+    ## Generates an OpenAPI 3.1.0 JSON specification directly from compile-time `reflect.annotationsJson()`.
+    ## @param registry Populated `MvcRegistry`.
+    ## @returns Serialized OpenAPI 3.1.0 JSON string.
+    func generateFromReflect(registry: MvcRegistry) -> str {
+        return this.generateJson(loadReflectAnnotations(), registry)
+    }
+
+    ## Renders a zero-dependency monochrome HTML documentation page that fetches and displays the live OpenAPI 3.1.0 spec.
+    ## @param specPath URL path serving the OpenAPI JSON document (for example `/openapi.json`).
+    ## @returns Self-contained HTML document string.
+    func renderDocsHtml(specPath: str) -> str {
+        sp = specPath
+        if sp == "" { sp = "/openapi.json" }
+        return """<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>uplift OpenAPI 3.1 Documentation</title>
+<style>
+:root{--bg:#fff;--fg:#111;--mut:#555;--ln:#e5e5e5;--cd:#fafafa}
+@media(prefers-color-scheme:dark){:root{--bg:#000;--fg:#f2f2f2;--mut:#999;--ln:#262626;--cd:#0d0d0d}}
+body{margin:0;padding:32px;background:var(--bg);color:var(--fg);font:14px/1.6 ui-monospace,SFMono-Regular,Menlo,monospace}
+main{max-width:920px;margin:0 auto}
+h1{font-size:22px;margin:0 0 6px}
+.mut{color:var(--mut)}
+.ep{border:1px solid var(--ln);border-radius:8px;padding:14px 16px;margin:12px 0;background:var(--cd)}
+.m{display:inline-block;padding:2px 8px;border:1px solid var(--fg);border-radius:4px;font-weight:700;margin-right:10px}
+pre{overflow:auto;padding:12px;border:1px solid var(--ln);border-radius:6px}
+</style>
+</head>
+<body>
+<main>
+<h1 id="t">uplift API</h1>
+<p id="d" class="mut">Loading OpenAPI 3.1.0 specification from """ + sp + """...</p>
+<section id="eps"></section>
+<h2>Schemas</h2>
+<pre id="sch"></pre>
+</main>
+<script>
+fetch('""" + sp + """').then(r=>r.json()).then(s=>{
+  document.getElementById('t').textContent=(s.info&&s.info.title||'uplift API')+' v'+(s.info&&s.info.version||'0.1.0');
+  document.getElementById('d').textContent=(s.info&&s.info.description)||'OpenAPI '+s.openapi;
+  const eps=document.getElementById('eps');
+  Object.entries(s.paths||{}).forEach(([p,ops])=>{
+    Object.entries(ops).forEach(([m,op])=>{
+      const el=document.createElement('div');
+      el.className='ep';
+      el.innerHTML='<span class="m">'+m.toUpperCase()+'</span><strong>'+p+'</strong><div class="mut">'+(op.summary||'')+'</div>';
+      eps.appendChild(el);
+    });
+  });
+  document.getElementById('sch').textContent=JSON.stringify((s.components&&s.components.schemas)||{},null,2);
+});
+</script>
+</body>
+</html>"""
+    }
+}

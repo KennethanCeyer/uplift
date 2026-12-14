@@ -1,4 +1,4 @@
-##! Zero-copy static file server using kernel sendfile(2) with path traversal protection, ETag conditional caching, HTTP Range partial content, and HEAD support.
+##! Zero-copy static file server using kernel sendfile(2), MSG_MORE header coalescing, worker-local open-file caching, path traversal protection, ETag conditional caching, and HTTP Range support.
 
 import file
 import net
@@ -21,6 +21,141 @@ class StaticServeResult {
         this.statusCode = statusCode
         this.bytesSent = bytesSent
         this.servedZeroCopy = servedZeroCopy
+    }
+}
+
+## Cached open read-only file descriptor, pre-formatted HTTP/1.1 200 header blocks, and optional bounded hot-body buffer for a worker thread.
+class CachedStaticFile {
+    fd: int
+    fileSize: int
+    etag: str
+    mime: str
+    hdrKeepAlive: str
+    hdrClose: str
+    cachedBody: str
+    hasBody: bool
+
+    ## Initializes a cached static file descriptor record.
+    ## @param fd Open read-only file descriptor.
+    ## @param fileSize File byte length.
+    ## @param etag Deterministic weak ETag string.
+    ## @param mime Detected MIME content type.
+    ## @param hdrKeepAlive Pre-formatted HTTP/1.1 200 Keep-Alive header block.
+    ## @param hdrClose Pre-formatted HTTP/1.1 200 Connection: close header block.
+    ## @param cachedBody Optional cached payload for hot small files without embedded NUL bytes.
+    ## @param hasBody True when `cachedBody` contains the complete exact file bytes.
+    func init(fd: int, fileSize: int, etag: str, mime: str, hdrKeepAlive: str, hdrClose: str, cachedBody: str, hasBody: bool) {
+        this.fd = fd
+        this.fileSize = fileSize
+        this.etag = etag
+        this.mime = mime
+        this.hdrKeepAlive = hdrKeepAlive
+        this.hdrClose = hdrClose
+        this.cachedBody = cachedBody
+        this.hasBody = hasBody
+    }
+}
+
+## Worker-local bounded open-file descriptor and hot-asset cache avoiding repeated openat/stat/close syscalls on static assets.
+class StaticFileCache {
+    rootDir: str
+    maxEntries: int
+    maxCacheBytes: int
+    cachedBytes: int
+    entries: Map<str, CachedStaticFile>
+
+    ## Initializes a worker-local static file descriptor cache rooted at `rootDir`.
+    ## @param rootDir Static root directory path.
+    ## @param maxEntries Maximum number of open file descriptors retained in this worker.
+    func init(rootDir: str, maxEntries: int) {
+        this.rootDir = rootDir
+        me = maxEntries
+        if me <= 0 { me = 128 }
+        this.maxEntries = me
+        this.maxCacheBytes = 8388608
+        this.cachedBytes = 0
+        this.entries = Map<str, CachedStaticFile>()
+    }
+
+    ## Looks up or opens `relPath` safely under `rootDir`, caching its open fd, pre-formatted 200 headers, and small hot payload bytes.
+    ## @param relPath Relative URL sub-path such as `/payload_64k.bin`.
+    ## @returns CachedStaticFile entry (with `fd < 0` on traversal or missing file).
+    func getOrOpen(relPath: str) -> CachedStaticFile {
+        if this.entries.has(relPath) {
+            return this.entries[relPath]
+        }
+        fullPath = sanitizeStaticPath(this.rootDir, relPath)
+        if fullPath == "" {
+            return CachedStaticFile(-2, 0, "", "", "", "", "", false)
+        }
+        ffd = net.openReadFd(fullPath)
+        if ffd < 0 || file.isDir(fullPath) {
+            if ffd >= 0 { net.closeFd(ffd) }
+            return CachedStaticFile(-1, 0, "", "", "", "", "", false)
+        }
+        fsize = net.fileSizeFd(ffd)
+        etagVal = computeStaticEtag(fullPath, fsize)
+        mime = mimeTypeForPath(fullPath)
+        hKa = "HTTP/1.1 200 OK\r\nServer: uplift/0.1\r\nContent-Type: " + mime + "\r\nETag: " + etagVal + "\r\nAccept-Ranges: bytes\r\nContent-Length: " + str(fsize) + "\r\nConnection: keep-alive\r\n\r\n"
+        hCl = "HTTP/1.1 200 OK\r\nServer: uplift/0.1\r\nContent-Type: " + mime + "\r\nETag: " + etagVal + "\r\nAccept-Ranges: bytes\r\nContent-Length: " + str(fsize) + "\r\nConnection: close\r\n\r\n"
+        cBody = ""
+        hasBody = false
+        if fsize > 0 && fsize <= 262144 && (this.cachedBytes + fsize) <= this.maxCacheBytes {
+            cand = file.tryReadAll(fullPath)
+            if len(cand) == fsize {
+                cBody = cand
+                hasBody = true
+            }
+        }
+        entry = CachedStaticFile(ffd, fsize, etagVal, mime, hKa, hCl, cBody, hasBody)
+        if len(this.entries.keys()) < this.maxEntries {
+            this.entries[relPath] = entry
+            if hasBody {
+                this.cachedBytes += fsize
+            }
+        }
+        return entry
+    }
+
+    ## Serves a standard GET static file directly from the worker cache using single-syscall `writev(2)` for hot small assets or `MSG_MORE` + `sendfile(2)` for large/binary assets.
+    ## @param clientFd Connected client socket descriptor.
+    ## @param relPath Relative path under `rootDir`.
+    ## @param keepAlive True to emit HTTP/1.1 Keep-Alive headers.
+    ## @returns HTTP status code sent (`200`, `403`, or `404`).
+    func serveFastGet(clientFd: int, relPath: str, keepAlive: bool) -> int {
+        entry = this.getOrOpen(relPath)
+        if entry.fd == -2 {
+            res403 = HttpResponse().status(403).setKeepAlive(keepAlive).text("Forbidden")
+            res403.writeToFd(clientFd)
+            return 403
+        }
+        if entry.fd < 0 {
+            res404 = HttpResponse().status(404).setKeepAlive(keepAlive).text("Not Found")
+            res404.writeToFd(clientFd)
+            return 404
+        }
+        hdr = entry.hdrKeepAlive
+        if !keepAlive { hdr = entry.hdrClose }
+        if entry.hasBody {
+            net.writev2Fd(clientFd, hdr, entry.cachedBody)
+        } else {
+            net.sendFileRespFd(clientFd, hdr, entry.fd, 0, entry.fileSize)
+        }
+        if !this.entries.has(relPath) {
+            net.closeFd(entry.fd)
+        }
+        return 200
+    }
+
+    ## Closes all cached open file descriptors when a worker shuts down.
+    func closeAll() -> nil {
+        ks = this.entries.keys()
+        for i in range(len(ks)) {
+            e = this.entries[ks[i]]
+            if e.fd >= 0 { net.closeFd(e.fd) }
+        }
+        this.cachedBytes = 0
+        this.entries = Map<str, CachedStaticFile>()
     }
 }
 
@@ -69,7 +204,7 @@ func computeStaticEtag(resolvedPath: str, fileSize: int) -> str {
     return "W/\"" + str(h) + "-" + str(fileSize) + "\""
 }
 
-## Serves a static file directly from disk to `clientFd` using zero-copy `sendfile(2)` while preserving HTTP/1.1 Keep-Alive.
+## Serves a static file directly from disk to `clientFd` using coalesced MSG_MORE + zero-copy `sendfile(2)` while preserving HTTP/1.1 Keep-Alive.
 ## @param clientFd Connected client TCP socket descriptor.
 ## @param req Parsed HTTP request (supporting `HEAD`, `If-None-Match`, and `Range`).
 ## @param rootDir Static root directory.
@@ -127,32 +262,14 @@ func serveStaticFileZeroCopy(clientFd: int, req: HttpRequest, rootDir: str, relP
         res.header("Content-Range", rangeHdr)
     }
     hdrStr = res.formatHeaderBlock(sendLen)
-    if net.writeAllFd(clientFd, hdrStr) < 0 {
-        net.closeFd(ffd)
-        return StaticServeResult(statusCode, 0, false)
-    }
-
     if req.method == "HEAD" || sendLen == 0 {
+        net.writeAllFd(clientFd, hdrStr)
         net.closeFd(ffd)
         return StaticServeResult(statusCode, 0, true)
     }
 
-    # Stream directly from kernel page cache to socket via zero-copy sendfile(2)
-    sent = 0
-    curOff = sendOff
-    while sent < sendLen {
-        rem = sendLen - sent
-        n = net.sendFileFd(clientFd, ffd, curOff, rem)
-        if n > 0 {
-            sent += n
-            curOff += n
-        } else if n == -2 {
-            # Non-blocking socket buffer momentarily full; retry cleanly
-            continue
-        } else {
-            break
-        }
-    }
+    sent = net.sendFileRespFd(clientFd, hdrStr, ffd, sendOff, sendLen)
     net.closeFd(ffd)
+    if sent < 0 { sent = 0 }
     return StaticServeResult(statusCode, sent, true)
 }

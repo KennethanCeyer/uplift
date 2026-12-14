@@ -85,6 +85,17 @@ class HttpResponse {
         return this
     }
 
+    ## Configures a binary-safe kernel zero-copy file response streamed via `sendfile(2)`.
+    ## @param filePath Path to an existing readable file on disk.
+    ## @param byteLen Exact file byte length (`-1` to query automatically via `openReadFd`/`fileSizeFd`).
+    ## @returns This response for fluent chaining.
+    func file(filePath: str, byteLen: int) -> HttpResponse {
+        this.staticFilePath = filePath
+        this.staticOffset = 0
+        this.staticLength = byteLen
+        return this
+    }
+
     ## Configures a `204 No Content` empty response.
     ## @returns This response for fluent chaining.
     func noContent() -> HttpResponse {
@@ -174,6 +185,29 @@ class HttpResponse {
     ## @param fd Client TCP socket file descriptor.
     ## @returns Total bytes written, or negative on socket error.
     func writeToFd(fd: int) -> int {
+        if this.staticFilePath != "" {
+            ffd = net.openReadFd(this.staticFilePath)
+            if ffd < 0 {
+                errHdr = HttpResponse().status(404).setKeepAlive(false).text("not found").formatHeaderBlock(9)
+                return net.writev2Fd(fd, errHdr, "not found")
+            }
+            fsz = this.staticLength
+            if fsz < 0 { fsz = net.fileSizeFd(ffd) }
+            hdrF = this.formatHeaderBlock(fsz)
+            hw = net.writeAllFd(fd, hdrF)
+            if hw < 0 {
+                net.closeFd(ffd)
+                return -1
+            }
+            sent = 0
+            while sent < fsz {
+                sw = net.sendFileFd(fd, ffd, this.staticOffset + sent, fsz - sent)
+                if sw <= 0 { break }
+                sent += sw
+            }
+            net.closeFd(ffd)
+            return hw + sent
+        }
         if this.isHeadOnly || this.statusCode == 204 || this.statusCode == 304 {
             hdrOnly = this.formatHeaderBlock(len(this.body))
             return net.writeAllFd(fd, hdrOnly)
@@ -182,22 +216,7 @@ class HttpResponse {
         if len(this.body) == 0 {
             return net.writeAllFd(fd, hdr)
         }
-        w = net.writev2Fd(fd, hdr, this.body)
-        total = len(hdr) + len(this.body)
-        if w == total { return w }
-        if w < 0 { return w }
-        # Finish any short non-blocking write cleanly
-        if w < len(hdr) {
-            r1 = net.writeAllFd(fd, hdr.readN(w, len(hdr) - w).toStr())
-            if r1 < 0 { return -1 }
-            r2 = net.writeAllFd(fd, this.body)
-            if r2 < 0 { return -1 }
-            return total
-        }
-        bodyWritten = w - len(hdr)
-        r3 = net.writeAllFd(fd, this.body.readN(bodyWritten, len(this.body) - bodyWritten).toStr())
-        if r3 < 0 { return -1 }
-        return total
+        return net.writev2Fd(fd, hdr, this.body)
     }
 }
 
@@ -245,16 +264,5 @@ func fastWriteJson(fd: int, jsonBody: str, keepAlive: bool) -> int {
     connHdr = "Connection: close\r\n\r\n"
     if keepAlive { connHdr = "Connection: keep-alive\r\n\r\n" }
     hdr = "HTTP/1.1 200 OK\r\nServer: uplift/0.1\r\nContent-Type: application/json; charset=utf-8\r\nContent-Length: " + str(len(jsonBody)) + "\r\n" + connHdr
-    w = net.writev2Fd(fd, hdr, jsonBody)
-    total = len(hdr) + len(jsonBody)
-    if w == total { return w }
-    if w < 0 { return w }
-    if w < len(hdr) {
-        if net.writeAllFd(fd, hdr.readN(w, len(hdr) - w).toStr()) < 0 { return -1 }
-        if net.writeAllFd(fd, jsonBody) < 0 { return -1 }
-        return total
-    }
-    rem = w - len(hdr)
-    if net.writeAllFd(fd, jsonBody.readN(rem, len(jsonBody) - rem).toStr()) < 0 { return -1 }
-    return total
+    return net.writev2Fd(fd, hdr, jsonBody)
 }

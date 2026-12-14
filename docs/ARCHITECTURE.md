@@ -1,15 +1,17 @@
 # Architecture
 
-`uplift` follows a five-layer Clean Architecture where inner layers define pure value types and protocol codecs with zero dependency on sockets or OS runtimes.
+`uplift` follows a six-layer Clean Architecture where inner layers define pure value types and protocol codecs with zero dependency on sockets or OS runtimes.
 
 ## Dependency Graph
 
 ```mermaid
 flowchart TD
     CLI["CLI Entrypoint (src/main.up)"] --> RT["Runtime Layer (src/runtime/)"]
+    RT --> MVC["MVC & OpenAPI Layer (src/mvc/)"]
     RT --> MW["Middleware Layer (src/middleware/)"]
     RT --> ROU["Routing Layer (src/routing/)"]
     RT --> PRO["Protocol Layer (src/protocol/)"]
+    MVC --> ROU
     MW --> PRO
     MW --> CORE["Core Layer (src/core/)"]
     ROU --> CORE
@@ -23,14 +25,16 @@ flowchart TD
 | Core | `src/core/` | `types.up`, `extensions.up`, `cancel.up` | Configuration models, telemetry records, `str`/`int` receiver extensions, lock-free hierarchical cancellation |
 | Protocol | `src/protocol/` | `http_parser.up`, `http_codec.up`, `sse.up`, `socket.up` | Zero-copy `StrSpan` HTTP/1.1 parser, `writev2` response builder, `side` SSE generator, RFC 6455 WebSocket + UDP codecs |
 | Routing | `src/routing/` | `router.up` | O(1) static route map, `:param` / `*wildcard` segment matcher, 405 detection, `RouteGroup`, `upquery` introspection |
+| MVC & OpenAPI | `src/mvc/` | `mvc.up`, `openapi.up`, `builtin_api.up` | Compile-time `@` annotation `reflect` discovery (`@Controller`, `@Get`..`@Patch`, `@SchemaField`), automatic router mounting, live OpenAPI 3.1.0 JSON & `/docs` explorer |
 | Middleware | `src/middleware/` | `middleware.up` | CORS, security headers, request IDs, body limits, fixed-window `RateLimiter`, `upquery` request telemetry |
-| Runtime | `src/runtime/` | `static_files.up`, `event_loop.up`, `server.up` | Kernel `sendfile(2)` static serving, `asyncio` (`epoll`/`WSAPoll`) worker loop, `SO_REUSEPORT` `upflow` server orchestrator |
+| Runtime | `src/runtime/` | `static_files.up`, `event_loop.up`, `server.up` | Worker-local `StaticFileCache` (`writev2` + kernel `sendfile(2)`), `asyncio` (`epoll`/`WSAPoll`) worker loop, `SO_REUSEPORT` `upflow` server orchestrator |
 
 ## Idiomatic `up` Features Used
 
 - **Zero-copy `StrSpan` (`readN`)**: Request lines, headers, query parameters, and URL segments are sliced without intermediate heap copies, verified statically by `up`'s borrow checker.
 - **Type receiver functions (`func T.m`)**: `src/core/extensions.up` extends `str` and `int` with `.mimeType()`, `.jsonEscape()`, `.urlDecode()`, `.isSafeRelPath()`, and `.httpStatusText()`.
-- **Stackful `side` coroutines**: `src/protocol/sse.up` yields SSE frames lazily on demand without buffering full event streams in memory.
+- **Stackful `side` coroutines**: `src/protocol/sse.up` yields SSE frames lazily on demand using a thread-local 64 KiB stack pool and coalesces ready frames with vectored `writev2`.
+- **Declarative `@` annotations & `reflect`**: `src/mvc/` discovers `@Controller`, HTTP verb routes, `@Middleware`, `@RateLimit`, and `@SchemaField` DTOs from compile-time `reflect.annotationsJson()` to auto-mount routes and emit live OpenAPI 3.1.0 specifications.
 - **Native `upflow` parallelism**: `UpliftServer` launches one `SO_REUSEPORT` worker per core and joins workers cleanly on shutdown.
 - **Declarative `upquery`**: `Router` and `MiddlewarePipeline` filter and sort route metadata and request telemetry natively.
 - **Lexical scope reclamation**: Each request turn executes inside a bounded lexical scope `{ ... }` so temporary allocations are freed synchronously without GC pauses.

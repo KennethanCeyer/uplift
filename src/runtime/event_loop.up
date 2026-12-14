@@ -12,7 +12,8 @@ import HttpResponse, fastWriteJson from protocol.http_codec
 import sseEventGenerator, pumpSseSideStream from protocol.sse
 import wsHandshakeResponse, wsDecodeFrame, wsEncodeFrame from protocol.socket
 import Router from routing.router
-import serveStaticFileZeroCopy from runtime.static_files
+import serveStaticFileZeroCopy, StaticFileCache from runtime.static_files
+import buildBuiltInOpenApiJson, buildBuiltInDocsHtml from mvc.builtin_api
 
 ## Per-connection state tracked by a single-threaded asyncio worker event loop.
 class ConnState {
@@ -128,6 +129,17 @@ func dispatchHttpRequest(clientFd: int, req: HttpRequest, router: Router, static
             serveStaticFileZeroCopy(clientFd, req, staticRoot, relP)
             return req.keepAlive
         }
+        if hid == 104 {
+            # GET /openapi.json -> live OpenAPI 3.1.0 spec from @ annotations
+            fastWriteJson(clientFd, buildBuiltInOpenApiJson(), req.keepAlive)
+            return req.keepAlive
+        }
+        if hid == 105 {
+            # GET /docs -> zero-dependency monochrome OpenAPI 3.1 explorer
+            resDocs = HttpResponse().status(200).setKeepAlive(req.keepAlive).html(buildBuiltInDocsHtml())
+            resDocs.writeToFd(clientFd)
+            return req.keepAlive
+        }
         # Generic registered route response
         fastWriteJson(clientFd, "{\"handler\":" + str(hid) + ",\"path\":\"" + req.path.jsonEscape() + "\"}", req.keepAlive)
         return req.keepAlive
@@ -158,6 +170,141 @@ func dispatchHttpRequest(clientFd: int, req: HttpRequest, router: Router, static
     return req.keepAlive
 }
 
+## Extracts a single URL query parameter value from a raw query StrSpan without allocating a map.
+## @param qSp Zero-copy StrSpan view over the query string without leading `?`.
+## @param key Target query key to locate.
+## @param fallback Default value when key is absent.
+## @returns Raw parameter value string or `fallback`.
+func fastQueryParam(qSp: StrSpan, key: str, fallback: str) -> str {
+    qn = len(qSp)
+    kn = len(key)
+    if qn == 0 || kn == 0 { return fallback }
+    pos = 0
+    while pos < qn {
+        amp = qSp.indexOfByte(38, pos)
+        segEnd = amp
+        if segEnd < 0 { segEnd = qn }
+        eq = qSp.indexOfByte(61, pos)
+        if eq > pos && eq < segEnd && (eq - pos) == kn {
+            if qSp.readN(pos, kn).eqStr(key) {
+                return qSp.readN(eq + 1, segEnd - eq - 1).toStr()
+            }
+        }
+        pos = segEnd + 1
+    }
+    return fallback
+}
+
+## Zero-allocation fast path for single-packet HTTP/1.1 GET requests without Upgrade/Range/If-None-Match/Last-Event-ID headers.
+## Returns `1` (handled, keep-alive), `2` (handled, close connection), or `0` (not eligible; fall through to full parser).
+## @param clientFd Connected client socket descriptor.
+## @param raw Single-packet receive buffer.
+## @param fileCache Worker-local StaticFileCache instance.
+## @param staticRoot Configured static file root directory.
+## @param cancelHandle Server cooperative cancellation handle.
+## @returns `0` to fall back, `1` if handled and keep-alive, `2` if handled and close.
+func tryFastHttpGet(clientFd: int, raw: str, fileCache: StaticFileCache, staticRoot: str, cancelHandle: int) -> int {
+    n = len(raw)
+    if n < 18 { return 0 }
+    sp = raw.readN(0, n)
+    # Require "GET /" prefix and exact single-request "\r\n\r\n" terminator at end of chunk
+    if sp.byteAt(0) != 71 || sp.byteAt(1) != 69 || sp.byteAt(2) != 84 || sp.byteAt(3) != 32 || sp.byteAt(4) != 47 {
+        return 0
+    }
+    if sp.byteAt(n - 4) != 13 || sp.byteAt(n - 3) != 10 || sp.byteAt(n - 2) != 13 || sp.byteAt(n - 1) != 10 {
+        return 0
+    }
+    lineEnd = sp.indexOfByte(13, 4)
+    if lineEnd <= 13 || lineEnd + 1 >= n || sp.byteAt(lineEnd + 1) != 10 { return 0 }
+    sp2 = sp.indexOfByte(32, 4)
+    if sp2 <= 4 || sp2 >= lineEnd { return 0 }
+    if !sp.readN(sp2 + 1, lineEnd - sp2 - 1).eqStr("HTTP/1.1") { return 0 }
+
+    # Reject fast path if request contains Upgrade, Range, If-None-Match, Last-Event-ID, or pipelined second request
+    hdrBlock = sp.readN(lineEnd + 2, n - lineEnd - 4)
+    keepAlive = true
+    pos = 0
+    hn = len(hdrBlock)
+    while pos < hn {
+        nl = hdrBlock.indexOfByte(13, pos)
+        if nl < 0 { break }
+        if nl == pos {
+            # Another \r\n\r\n appeared before end -> pipelined request, fall back
+            return 0
+        }
+        b0 = hdrBlock.byteAt(pos)
+        # Check U/u (Upgrade), R/r (Range), I/i (If-None-Match), L/l (Last-Event-ID), C/c (Connection)
+        if b0 == 85 || b0 == 117 || b0 == 82 || b0 == 114 || b0 == 73 || b0 == 105 || b0 == 76 || b0 == 108 {
+            return 0
+        }
+        if b0 == 67 || b0 == 99 {
+            col = hdrBlock.indexOfByte(58, pos)
+            if col > pos && col < nl && hdrBlock.readN(pos, col - pos).eqIgnoreCase("connection") {
+                vs = col + 1
+                while vs < nl && hdrBlock.byteAt(vs) == 32 { vs += 1 }
+                vSp = hdrBlock.readN(vs, nl - vs)
+                if vSp.eqIgnoreCase("close") { keepAlive = false }
+                else if !vSp.eqIgnoreCase("keep-alive") { return 0 }
+            }
+        }
+        pos = nl + 2
+    }
+
+    if cancelHandle != 0 && cancel.isCancelled(cancelHandle) { return 0 }
+
+    targetLen = sp2 - 4
+    targetSp = sp.readN(4, targetLen)
+    qIdx = targetSp.indexOfByte(63, 0)
+    pathLen = targetLen
+    if qIdx >= 0 { pathLen = qIdx }
+    pathSp = targetSp.readN(0, pathLen)
+
+    if pathSp.eqStr("/health") {
+        fastWriteJson(clientFd, "{\"status\":\"ok\",\"server\":\"uplift\"}", keepAlive)
+        if keepAlive { return 1 }
+        return 2
+    }
+    if pathSp.eqStr("/api/json") || pathSp.eqStr("/json") {
+        fastWriteJson(clientFd, "{\"message\":\"Hello from uplift\",\"framework\":\"uplift\",\"zeroCopy\":true}", keepAlive)
+        if keepAlive { return 1 }
+        return 2
+    }
+    if pathLen > 11 && pathSp.readN(0, 11).eqStr("/api/users/") {
+        idSp = pathSp.readN(11, pathLen - 11)
+        if idSp.indexOfByte(47, 0) < 0 {
+            uid = idSp.toStr()
+            qFmt = "full"
+            if qIdx >= 0 {
+                qFmt = fastQueryParam(targetSp.readN(qIdx + 1, targetLen - qIdx - 1), "format", "full")
+            }
+            body = "{\"id\":\"" + uid.jsonEscape() + "\",\"name\":\"user-" + uid.jsonEscape() + "\",\"format\":\"" + qFmt.jsonEscape() + "\",\"ok\":true}"
+            fastWriteJson(clientFd, body, keepAlive)
+            if keepAlive { return 1 }
+            return 2
+        }
+    }
+    if pathSp.eqStr("/events") || pathSp.eqStr("/sse") {
+        cnt = 10
+        if qIdx >= 0 {
+            cStr = fastQueryParam(targetSp.readN(qIdx + 1, targetLen - qIdx - 1), "count", "")
+            if cStr != "" {
+                pc = cStr.toInt()
+                if pc > 0 && pc <= 10000 { cnt = pc }
+            }
+        }
+        gen = side sseEventGenerator("tick", cnt, 1)
+        pumpSseSideStream(clientFd, gen, cancelHandle)
+        return 2
+    }
+    if staticRoot != "" && pathLen > 8 && pathSp.readN(0, 8).eqStr("/static/") {
+        rel = pathSp.readN(7, pathLen - 7).toStr()
+        fileCache.serveFastGet(clientFd, rel, keepAlive)
+        if keepAlive { return 1 }
+        return 2
+    }
+    return 0
+}
+
 ## Creates the default Router populated with REST, echo, route introspection, and static file endpoints.
 ## @param hasStatic True when static file serving should be mounted on `/static/*filepath`.
 ## @returns Populated Router instance.
@@ -169,6 +316,8 @@ func buildDefaultRouter(hasStatic: bool) -> Router {
     r.addRoute("GET", "/api/users/:id", 100, "api", 80)
     r.addRoute("POST", "/api/echo", 101, "api", 80)
     r.addRoute("GET", "/api/routes", 102, "system", 70)
+    r.addRoute("GET", "/openapi.json", 104, "system", 70)
+    r.addRoute("GET", "/docs", 105, "system", 70)
     if hasStatic {
         r.addRoute("GET", "/static/*filepath", 103, "static", 50)
     }
@@ -199,12 +348,18 @@ func runAsyncWorkerLoop(workerId: int, listenFd: int, wakeFd: int, modeVal: int,
     }
 
     router = buildDefaultRouter(staticRoot != "")
+    fileCache = StaticFileCache(staticRoot, 128)
     conns = Map<int, ConnState>()
     localReqs = 0
+    pendingReqs = 0
     lastSweepMs = time.nowMs()
 
     while !cancel.isCancelled(cancelHandle) {
         nEv = asyncio.loopWait(loopId, 25)
+        if nEv == 0 && pendingReqs > 0 {
+            if reqCountHandle != 0 { atomic.add(reqCountHandle, pendingReqs) }
+            pendingReqs = 0
+        }
         nowMs = time.nowMs()
 
         for ei in range(nEv) {
@@ -262,87 +417,126 @@ func runAsyncWorkerLoop(workerId: int, listenFd: int, wakeFd: int, modeVal: int,
                         if w < 0 { shouldClose = true }
                         else {
                             localReqs += 1
-                            if reqCountHandle != 0 { atomic.add(reqCountHandle, 1) }
+                            pendingReqs += 1
                         }
                     } else if st.mode == 2 {
                         # Upgraded RFC 6455 WebSocket connection
-                        if len(st.readBuf) == 0 {
-                            st.readBuf = chunk
-                        } else {
-                            st.readBuf = st.readBuf + chunk
+                        fastWsHandled = false
+                        if len(st.readBuf) == 0 && len(chunk) >= 6 {
+                            csp = chunk.readN(0, len(chunk))
+                            b0 = csp.byteAt(0)
+                            b1 = csp.byteAt(1)
+                            opc = b0 & 15
+                            if (b0 & 128) != 0 && (opc == 1 || opc == 2) && (b1 & 128) != 0 {
+                                plen = b1 & 127
+                                if plen < 126 && len(chunk) == 6 + plen {
+                                    pay = net.wsUnmask(chunk, 6, plen, 2)
+                                    if net.writeWsFrameFd(tagFd, opc, true, pay) < 0 {
+                                        shouldClose = true
+                                    } else {
+                                        localReqs += 1
+                                        pendingReqs += 1
+                                    }
+                                    fastWsHandled = true
+                                }
+                            }
                         }
-                        while len(st.readBuf) > 0 {
-                            wf = wsDecodeFrame(st.readBuf)
-                            if !wf.valid {
-                                shouldClose = true
-                                break
-                            }
-                            if !wf.complete { break }
-                            if wf.consumedBytes >= len(st.readBuf) {
-                                st.readBuf = ""
+                        if !fastWsHandled {
+                            if len(st.readBuf) == 0 {
+                                st.readBuf = chunk
                             } else {
-                                st.readBuf = st.readBuf.readN(wf.consumedBytes, len(st.readBuf) - wf.consumedBytes).toStr()
+                                st.readBuf = st.readBuf + chunk
                             }
-                            if wf.opcode == 8 {
-                                net.writeAllFd(tagFd, wsEncodeFrame(8, "", true))
-                                shouldClose = true
-                                break
-                            }
-                            if wf.opcode == 9 {
-                                net.writeAllFd(tagFd, wsEncodeFrame(10, wf.payload, true))
-                            } else if wf.opcode == 1 || wf.opcode == 2 {
-                                w2 = net.writeAllFd(tagFd, wsEncodeFrame(wf.opcode, wf.payload, true))
-                                if w2 < 0 {
+                            while len(st.readBuf) > 0 {
+                                wf = wsDecodeFrame(st.readBuf)
+                                if !wf.valid {
                                     shouldClose = true
                                     break
                                 }
-                                localReqs += 1
-                                if reqCountHandle != 0 { atomic.add(reqCountHandle, 1) }
+                                if !wf.complete { break }
+                                if wf.consumedBytes >= len(st.readBuf) {
+                                    st.readBuf = ""
+                                } else {
+                                    st.readBuf = st.readBuf.readN(wf.consumedBytes, len(st.readBuf) - wf.consumedBytes).toStr()
+                                }
+                                if wf.opcode == 8 {
+                                    net.writeWsFrameFd(tagFd, 8, true, "")
+                                    shouldClose = true
+                                    break
+                                }
+                                if wf.opcode == 9 {
+                                    net.writeWsFrameFd(tagFd, 10, true, wf.payload)
+                                } else if wf.opcode == 1 || wf.opcode == 2 {
+                                    w2 = net.writeWsFrameFd(tagFd, wf.opcode, true, wf.payload)
+                                    if w2 < 0 {
+                                        shouldClose = true
+                                        break
+                                    }
+                                    localReqs += 1
+                                    pendingReqs += 1
+                                }
                             }
                         }
                     } else {
                         # HTTP/1.1 Keep-Alive & Pipelining + WebSocket upgrade
+                        fastRc = 0
                         if len(st.readBuf) == 0 {
-                            st.readBuf = chunk
-                        } else {
-                            st.readBuf = st.readBuf + chunk
+                            fastRc = tryFastHttpGet(tagFd, chunk, fileCache, staticRoot, cancelHandle)
                         }
-                        while len(st.readBuf) > 0 {
-                            req = parseHttpRequest(st.readBuf, maxBodyBytes)
-                            if !req.valid {
-                                res400 = HttpResponse().status(400).setKeepAlive(false).json("{\"error\":\"malformed http request\"}")
-                                res400.writeToFd(tagFd)
-                                shouldClose = true
-                                break
-                            }
-                            if !req.complete { break }
-
-                            if req.consumedBytes >= len(st.readBuf) {
-                                st.readBuf = ""
-                            } else {
-                                st.readBuf = st.readBuf.readN(req.consumedBytes, len(st.readBuf) - req.consumedBytes).toStr()
-                            }
-
-                            if req.isWebSocketUpgrade && req.wsKey != "" {
-                                hs = wsHandshakeResponse(req.wsKey)
-                                if net.writeAllFd(tagFd, hs) < 0 {
-                                    shouldClose = true
-                                } else {
-                                    st.mode = 2
-                                }
-                                break
-                            }
-
-                            keepOpen = dispatchHttpRequest(tagFd, req, router, staticRoot, cancelHandle, reqCountHandle, cancelCountHandle)
+                        if fastRc > 0 {
                             localReqs += 1
+                            pendingReqs += 1
                             st.requestsHandled += 1
-                            if !keepOpen {
-                                shouldClose = true
-                                break
+                            if fastRc == 2 { shouldClose = true }
+                        } else {
+                            if len(st.readBuf) == 0 {
+                                st.readBuf = chunk
+                            } else {
+                                st.readBuf = st.readBuf + chunk
+                            }
+                            while len(st.readBuf) > 0 {
+                                req = parseHttpRequest(st.readBuf, maxBodyBytes)
+                                if !req.valid {
+                                    res400 = HttpResponse().status(400).setKeepAlive(false).json("{\"error\":\"malformed http request\"}")
+                                    res400.writeToFd(tagFd)
+                                    shouldClose = true
+                                    break
+                                }
+                                if !req.complete { break }
+
+                                if req.consumedBytes >= len(st.readBuf) {
+                                    st.readBuf = ""
+                                } else {
+                                    st.readBuf = st.readBuf.readN(req.consumedBytes, len(st.readBuf) - req.consumedBytes).toStr()
+                                }
+
+                                if req.isWebSocketUpgrade && req.wsKey != "" {
+                                    hs = wsHandshakeResponse(req.wsKey)
+                                    if net.writeAllFd(tagFd, hs) < 0 {
+                                        shouldClose = true
+                                    } else {
+                                        st.mode = 2
+                                    }
+                                    break
+                                }
+
+                                keepOpen = dispatchHttpRequest(tagFd, req, router, staticRoot, cancelHandle, 0, cancelCountHandle)
+                                localReqs += 1
+                                pendingReqs += 1
+                                st.requestsHandled += 1
+                                if !keepOpen {
+                                    shouldClose = true
+                                    break
+                                }
                             }
                         }
                     }
                 }
+            }
+
+            if pendingReqs >= 64 {
+                if reqCountHandle != 0 { atomic.add(reqCountHandle, pendingReqs) }
+                pendingReqs = 0
             }
 
             if shouldClose {
@@ -370,7 +564,11 @@ func runAsyncWorkerLoop(workerId: int, listenFd: int, wakeFd: int, modeVal: int,
         }
     }
 
-    # Graceful teardown of remaining worker sockets
+    # Graceful teardown of remaining worker sockets and cached static fds
+    if pendingReqs > 0 && reqCountHandle != 0 {
+        atomic.add(reqCountHandle, pendingReqs)
+    }
+    fileCache.closeAll()
     remKeys = conns.keys()
     for ki in range(len(remKeys)) {
         kfd = remKeys[ki]

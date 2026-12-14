@@ -1,0 +1,153 @@
+##! Built-in annotated REST API DTOs and MVC controllers powering uplift's live `/openapi.json` and `/docs` endpoints.
+
+import MvcRegistry from mvc.mvc
+import OpenApiGenerator from mvc.openapi
+
+## Health check response DTO.
+@ApiSchema(description = "Server health status payload")
+class HealthDto {
+    @SchemaField(type = "string", required = true, example = "ok", description = "Service availability state")
+    status: str
+    @SchemaField(type = "string", required = true, example = "uplift", description = "Server engine identifier")
+    server: str
+
+    ## Initializes a HealthDto instance.
+    ## @param status Service health status.
+    ## @param server Server engine name.
+    func init(status: str, server: str) {
+        this.status = status
+        this.server = server
+    }
+}
+
+## User projection DTO returned by `/api/users/:id`.
+@ApiSchema(description = "User record projection")
+class UserDto {
+    @SchemaField(type = "string", required = true, example = "42", description = "Unique user identifier")
+    id: str
+    @SchemaField(type = "string", required = true, example = "user-42", description = "Display name")
+    name: str
+    @SchemaField(type = "string", required = true, example = "full", description = "Requested response format")
+    format: str
+    @SchemaField(type = "boolean", required = true, example = true, description = "Operation success flag")
+    ok: bool
+
+    ## Initializes a UserDto instance.
+    ## @param id Unique user identifier.
+    ## @param name Display name.
+    ## @param format Output format.
+    ## @param ok Operation status flag.
+    func init(id: str, name: str, format: str, ok: bool) {
+        this.id = id
+        this.name = name
+        this.format = format
+        this.ok = ok
+    }
+}
+
+## Echo request body DTO for `POST /api/echo`.
+@ApiSchema(description = "Raw echo payload")
+class EchoPayloadDto {
+    @SchemaField(type = "string", required = true, example = "hello", description = "Payload message")
+    message: str
+
+    ## Initializes an EchoPayloadDto instance.
+    ## @param message Payload text.
+    func init(message: str) {
+        this.message = message
+    }
+}
+
+## Standard JSON error DTO.
+@ApiSchema(description = "Error detail payload")
+class ErrorDto {
+    @SchemaField(type = "string", required = true, example = "not found", description = "Machine-readable error message")
+    error: str
+    @SchemaField(type = "string", required = false, example = "/unknown", description = "Request path")
+    path: str
+
+    ## Initializes an ErrorDto instance.
+    ## @param error Error reason.
+    ## @param path Request path.
+    func init(error: str, path: str) {
+        this.error = error
+        this.path = path
+    }
+}
+
+## Built-in system and REST MVC controller describing uplift's default HTTP routes for live OpenAPI 3.1 generation.
+@ApiInfo(title = "uplift HTTP Framework API", version = "0.1.0", description = "Zero-copy async multi-worker REST, SSE, WebSocket, and static file API built in up", server = "http://127.0.0.1:8080")
+@Controller("/")
+@ApiTag("system", description = "Health, route introspection, and OpenAPI endpoints")
+class BuiltInSystemController {
+    ## Returns service health metadata.
+    @Get("/health")
+    @ApiSummary("Health check", description = "Returns HTTP 200 when the uplift worker pool is ready")
+    @ApiResponse(status = 200, schema = HealthDto, description = "Server healthy")
+    func health() -> str {
+        return "{\"status\":\"ok\",\"server\":\"uplift\"}"
+    }
+
+    ## Lists registered routes with optional HTTP method filtering.
+    @Get("/api/routes")
+    @ApiSummary("List registered routes")
+    @ApiParam(name = "method", in = "query", type = "string", required = false, description = "Filter routes by HTTP verb")
+    @ApiResponse(status = 200, description = "Registered route list")
+    func listRoutes() -> str {
+        return "{\"routes\":[]}"
+    }
+}
+
+## Built-in REST API controller exposing user lookup and payload echo endpoints.
+@Controller("/api")
+@ApiTag("api", description = "REST API endpoints")
+class BuiltInRestController {
+    ## Returns a zero-copy benchmark JSON greeting.
+    @Get("/json")
+    @ApiSummary("JSON greeting")
+    @ApiResponse(status = 200, description = "JSON greeting payload")
+    func apiJson() -> str {
+        return "{\"message\":\"Hello from uplift\",\"framework\":\"uplift\",\"zeroCopy\":true}"
+    }
+
+    ## Looks up a user projection by path identifier.
+    @Get("/users/:id")
+    @ApiSummary("Get user by ID")
+    @ApiParam(name = "id", in = "path", type = "string", required = true, example = "42", description = "User identifier")
+    @ApiParam(name = "format", in = "query", type = "string", required = false, example = "compact", description = "Projection format")
+    @ApiResponse(status = 200, schema = UserDto, description = "User projection found")
+    @ApiResponse(status = 404, schema = ErrorDto, description = "User not found")
+    func getUser(id: str) -> str {
+        return "{\"id\":\"" + id + "\"}"
+    }
+
+    ## Echoes the raw request body back with its byte length.
+    @Post("/echo")
+    @ApiSummary("Echo request payload")
+    @ApiRequestBody(schema = EchoPayloadDto, required = true, description = "Arbitrary JSON or text body")
+    @ApiResponse(status = 200, description = "Echoed body and byte count")
+    func echoBody(body: str) -> str {
+        return body
+    }
+}
+
+## Builds the live OpenAPI 3.1.0 JSON specification from all compiled `@Controller` and `@SchemaField` annotations.
+## @returns Serialized OpenAPI 3.1.0 JSON string.
+func buildBuiltInOpenApiJson() -> str {
+    reg = MvcRegistry()
+    reg.registerFromReflect(1000)
+    gen = OpenApiGenerator(
+        "uplift HTTP Framework API",
+        "0.1.0",
+        "Zero-copy async multi-worker REST, SSE, WebSocket, and static file API",
+        "http://127.0.0.1:8080"
+    )
+    return gen.generateFromReflect(reg)
+}
+
+## Builds the monochrome HTML documentation explorer bound to `/openapi.json`.
+## @returns Self-contained HTML page string.
+func buildBuiltInDocsHtml() -> str {
+    gen = OpenApiGenerator("uplift HTTP Framework API", "0.1.0", "", "http://127.0.0.1:8080")
+    return gen.renderDocsHtml("/openapi.json")
+}

@@ -205,7 +205,7 @@ Returns a comment-only SSE keep-alive heartbeat frame (`: heartbeat\n\n`).
 func pumpSseSideStream(fd: int, gen: side<str>, cancelHandle: int) -> int
 ```
 
-Streams every frame produced by a `side<str>` SSE generator to `fd` while enforcing cooperative cancellation and disconnect checks.
+Streams every frame produced by a `side<str>` SSE generator to `fd` while enforcing cooperative cancellation and coalescing ready frames via vectored `writev2Fd`.
 
 | Parameter | Description |
 | --- | --- |

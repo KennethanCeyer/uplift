@@ -1,0 +1,428 @@
+##! Declarative MVC controller discovery and routing built on up's compile-time `@` annotation specification and `reflect` module.
+
+import reflect
+import json
+import Router from routing.router
+
+## Structured compile-time annotation record loaded from `reflect.annotationsJson()`.
+class AnnotationRecord {
+    name: str
+    kind: str
+    owner: str
+    target: str
+    meta: str
+    file: str
+    line: int
+    args: list<str>
+    named: Map<str, str>
+    namedTypes: Map<str, str>
+
+    ## Initializes an annotation metadata record.
+    ## @param name Annotation identifier (for example `Controller`, `Get`, `ApiParam`).
+    ## @param kind Declaration kind (`class`, `method`, `field`, `func`, `enum`).
+    ## @param owner Enclosing class name for methods and fields, or empty string for top-level declarations.
+    ## @param target Declaration identifier name.
+    ## @param meta Additional declaration metadata such as return type, field type, or parent class.
+    ## @param file Source file path where the annotation was declared.
+    ## @param line 1-based source line number.
+    func init(name: str, kind: str, owner: str, target: str, meta: str, file: str, line: int) {
+        this.name = name
+        this.kind = kind
+        this.owner = owner
+        this.target = target
+        this.meta = meta
+        this.file = file
+        this.line = line
+        this.args = list<str>()
+        this.named = Map<str, str>()
+        this.namedTypes = Map<str, str>()
+    }
+
+    ## Returns the positional argument at `idx`, or `fallback` when absent.
+    ## @param idx Zero-based positional argument index.
+    ## @param fallback Default string when the argument is missing.
+    ## @returns Argument value as string.
+    func argAt(idx: int, fallback: str) -> str {
+        if idx < 0 || idx >= len(this.args) { return fallback }
+        return this.args[idx]
+    }
+
+    ## Returns a named argument string value, or `fallback` when absent.
+    ## @param key Named argument key.
+    ## @param fallback Default value when key is not present.
+    ## @returns Named argument value.
+    func namedStr(key: str, fallback: str) -> str {
+        if !this.named.has(key) { return fallback }
+        return this.named[key]
+    }
+
+    ## Returns a named argument parsed as an integer, or `fallback` when absent.
+    ## @param key Named argument key.
+    ## @param fallback Default integer value.
+    ## @returns Parsed integer value.
+    func namedInt(key: str, fallback: int) -> int {
+        if !this.named.has(key) { return fallback }
+        v = this.named[key]
+        if v == "" { return fallback }
+        return v.toInt()
+    }
+
+    ## Returns a named argument parsed as a boolean, or `fallback` when absent.
+    ## @param key Named argument key.
+    ## @param fallback Default boolean value.
+    ## @returns Parsed boolean value.
+    func namedBool(key: str, fallback: bool) -> bool {
+        if !this.named.has(key) { return fallback }
+        v = this.named[key].toLower()
+        if v == "true" || v == "1" { return true }
+        if v == "false" || v == "0" { return false }
+        return fallback
+    }
+}
+
+## Converts a parsed `Json` value into its string representation for annotation argument storage.
+## @param val Parsed JSON value node.
+## @returns Stringified scalar representation.
+func mvcJsonValToStr(val: Json) -> str {
+    k = val.kind()
+    if k == "string" { return val.asStr() }
+    if k == "bool" {
+        if val.asBool() { return "true" }
+        return "false"
+    }
+    if k == "int" { return str(val.asInt()) }
+    if k == "float" { return val.stringify() }
+    return ""
+}
+
+## Parses a JSON array produced by `reflect.annotationsJson()` into typed `AnnotationRecord` instances.
+## @param rawJson Raw JSON string emitted by `reflect.annotationsJson()`.
+## @returns List of structured `AnnotationRecord` items.
+func parseAnnotationsJson(rawJson: str) -> list<AnnotationRecord> {
+    out = list<AnnotationRecord>()
+    if rawJson == "" { return out }
+    arr = json.parse(rawJson)
+    if !arr.isValid() || arr.kind() != "array" { return out }
+    n = arr.len()
+    for i in range(n) {
+        item = arr.at(i)
+        if !item.isValid() || item.kind() != "object" { continue }
+        rec = AnnotationRecord(
+            item.get("name").asStr(),
+            item.get("kind").asStr(),
+            item.get("owner").asStr(),
+            item.get("target").asStr(),
+            item.get("meta").asStr(),
+            item.get("file").asStr(),
+            item.get("line").asInt()
+        )
+        argsNode = item.get("args")
+        if argsNode.isValid() && argsNode.kind() == "array" {
+            for ai in range(argsNode.len()) {
+                rec.args.push(mvcJsonValToStr(argsNode.at(ai)))
+            }
+        }
+        namedNode = item.get("named")
+        if namedNode.isValid() && namedNode.kind() == "object" {
+            ks = namedNode.keys()
+            for ki in range(len(ks)) {
+                k = ks[ki]
+                vNode = namedNode.get(k)
+                rec.named[k] = mvcJsonValToStr(vNode)
+                rec.namedTypes[k] = vNode.kind()
+            }
+        }
+        out.push(rec)
+    }
+    return out
+}
+
+## Loads every compile-time `@` annotation compiled into the current binary via `reflect`.
+## @returns List of all compiled `AnnotationRecord` objects.
+func loadReflectAnnotations() -> list<AnnotationRecord> {
+    return parseAnnotationsJson(reflect.annotationsJson())
+}
+
+## Normalizes and joins a controller base path prefix and an action sub-path into a canonical route path.
+## @param prefix Controller prefix such as `/api/v1/users`.
+## @param subPath Action path such as `/:id` or `/`.
+## @returns Canonical path without duplicate slashes.
+func normalizeMvcPath(prefix: str, subPath: str) -> str {
+    p = prefix.trim()
+    s = subPath.trim()
+    if p != "" && !p.startsWith("/") { p = "/" + p }
+    while len(p) > 1 && p.endsWith("/") {
+        p = p.readN(0, len(p) - 1).toStr()
+    }
+    if s == "" || s == "/" {
+        if p == "" { return "/" }
+        return p
+    }
+    if !s.startsWith("/") { s = "/" + s }
+    while len(s) > 1 && s.endsWith("/") {
+        s = s.readN(0, len(s) - 1).toStr()
+    }
+    if p == "" || p == "/" { return s }
+    return p + s
+}
+
+## Converts uplift router path syntax (`/users/:id`, `/files/*filepath`) into OpenAPI 3.1 path templates (`/users/{id}`, `/files/{filepath}`).
+## @param routePath Uplift route pattern.
+## @returns OpenAPI path template string.
+func toOpenApiPath(routePath: str) -> str {
+    if routePath == "" || routePath == "/" { return "/" }
+    segs = routePath.split("/")
+    sb = StrBuf()
+    for i in range(len(segs)) {
+        seg = segs[i]
+        if seg == "" { continue }
+        sb.append("/")
+        if seg.startsWith(":") || seg.startsWith("*") {
+            sb.append("{")
+            sb.append(seg.readN(1, len(seg) - 1).toStr())
+            sb.append("}")
+        } else {
+            sb.append(seg)
+        }
+    }
+    res = sb.str()
+    if res == "" { return "/" }
+    return res
+}
+
+## Maps HTTP method annotation names (`Get`, `Post`, `Put`, `Delete`, `Patch`, `Head`, `Options`) to uppercase HTTP verbs.
+## @param annName Annotation identifier name.
+## @returns Uppercase HTTP method verb, or empty string if `annName` is not a route annotation.
+func mvcHttpVerbForAnnotation(annName: str) -> str {
+    match annName {
+        "Get" => return "GET"
+        "Post" => return "POST"
+        "Put" => return "PUT"
+        "Delete" => return "DELETE"
+        "Patch" => return "PATCH"
+        "Head" => return "HEAD"
+        "Options" => return "OPTIONS"
+        _ => return ""
+    }
+}
+
+## Compiled MVC route entry discovered from `@Controller` and HTTP verb annotations.
+class MvcRouteSpec {
+    controller: str
+    action: str
+    method: str
+    path: str
+    handlerId: int
+    tag: str
+    summary: str
+    description: str
+    middlewares: list<str>
+    rateLimitRpm: int
+    returnType: str
+
+    ## Initializes a discovered MVC route entry.
+    ## @param controller Controller class name.
+    ## @param action Controller method name.
+    ## @param method Uppercase HTTP verb (`GET`, `POST`, `PUT`, `DELETE`, `PATCH`).
+    ## @param path Normalized uplift route path.
+    ## @param handlerId Assigned integer handler ID for radix router dispatch.
+    ## @param tag Logical route group/OpenAPI tag.
+    ## @param returnType Declared method return type metadata.
+    func init(controller: str, action: str, method: str, path: str, handlerId: int, tag: str, returnType: str) {
+        this.controller = controller
+        this.action = action
+        this.method = method
+        this.path = path
+        this.handlerId = handlerId
+        this.tag = tag
+        this.summary = ""
+        this.description = ""
+        this.middlewares = list<str>()
+        this.rateLimitRpm = 0
+        this.returnType = returnType
+    }
+}
+
+## Registry that scans `@Controller` classes and method annotations to mount MVC routes into an uplift `Router`.
+class MvcRegistry {
+    controllers: Map<str, str>
+    controllerTags: Map<str, str>
+    controllerMiddlewares: Map<str, list<str>>
+    routes: list<MvcRouteSpec>
+    nextHandlerId: int
+
+    ## Creates an empty MVC registry.
+    func init() {
+        this.controllers = Map<str, str>()
+        this.controllerTags = Map<str, str>()
+        this.controllerMiddlewares = Map<str, list<str>>()
+        this.routes = list<MvcRouteSpec>()
+        this.nextHandlerId = 1000
+    }
+
+    ## Discovers `@Controller`, `@ApiTag`, `@Middleware`, `@RateLimit`, `@ApiSummary`, and HTTP verb annotations from `records`.
+    ## @param records Parsed `AnnotationRecord` list.
+    ## @param baseHandlerId Starting handler ID assigned to discovered routes.
+    ## @returns Number of MVC routes discovered and registered.
+    func registerFromRecords(records: list<AnnotationRecord>, baseHandlerId: int) -> int {
+        if baseHandlerId > 0 { this.nextHandlerId = baseHandlerId }
+        # Pass 1: discover @Controller classes, class-level @ApiTag and @Middleware
+        for i in range(len(records)) {
+            r = records[i]
+            if r.kind != "class" { continue }
+            if r.name == "Controller" {
+                pfx = r.argAt(0, r.namedStr("prefix", ""))
+                this.controllers[r.target] = pfx
+                if !this.controllerTags.has(r.target) {
+                    this.controllerTags[r.target] = r.namedStr("tag", r.target.toLower())
+                }
+            } else if r.name == "ApiTag" {
+                t = r.argAt(0, r.namedStr("name", ""))
+                if t != "" { this.controllerTags[r.target] = t }
+            } else if r.name == "Middleware" {
+                mw = r.argAt(0, r.namedStr("name", ""))
+                if mw != "" {
+                    if !this.controllerMiddlewares.has(r.target) {
+                        this.controllerMiddlewares[r.target] = list<str>()
+                    }
+                    this.controllerMiddlewares[r.target].push(mw)
+                }
+            }
+        }
+
+        # Pass 2: collect method-level metadata (@ApiSummary, @ApiDescription, @ApiTag, @Middleware, @RateLimit)
+        mSummary = Map<str, str>()
+        mDesc = Map<str, str>()
+        mTag = Map<str, str>()
+        mRate = Map<str, int>()
+        mMws = Map<str, list<str>>()
+        for i in range(len(records)) {
+            r = records[i]
+            if r.kind != "method" { continue }
+            mk = r.owner + "." + r.target
+            if r.name == "ApiSummary" {
+                mSummary[mk] = r.argAt(0, r.namedStr("summary", ""))
+                d = r.namedStr("description", "")
+                if d != "" { mDesc[mk] = d }
+            } else if r.name == "ApiDescription" {
+                mDesc[mk] = r.argAt(0, r.namedStr("description", ""))
+            } else if r.name == "ApiTag" {
+                t = r.argAt(0, r.namedStr("name", ""))
+                if t != "" { mTag[mk] = t }
+            } else if r.name == "RateLimit" {
+                rpm = r.namedInt("rpm", 0)
+                if rpm <= 0 && len(r.args) > 0 { rpm = r.args[0].toInt() }
+                if rpm > 0 { mRate[mk] = rpm }
+            } else if r.name == "Middleware" {
+                mw = r.argAt(0, r.namedStr("name", ""))
+                if mw != "" {
+                    if !mMws.has(mk) { mMws[mk] = list<str>() }
+                    mMws[mk].push(mw)
+                }
+            }
+        }
+
+        # Pass 3: register HTTP verb annotations on methods of @Controller classes
+        added = 0
+        for i in range(len(records)) {
+            r = records[i]
+            if r.kind != "method" { continue }
+            if !this.controllers.has(r.owner) { continue }
+            verb = mvcHttpVerbForAnnotation(r.name)
+            if verb == "" { continue }
+            subPath = r.argAt(0, r.namedStr("path", ""))
+            fullPath = normalizeMvcPath(this.controllers[r.owner], subPath)
+            mk = r.owner + "." + r.target
+            tag = this.controllerTags[r.owner]
+            if mTag.has(mk) { tag = mTag[mk] }
+            hid = this.nextHandlerId
+            this.nextHandlerId += 1
+            spec = MvcRouteSpec(r.owner, r.target, verb, fullPath, hid, tag, r.meta)
+            if mSummary.has(mk) { spec.summary = mSummary[mk] }
+            if mDesc.has(mk) { spec.description = mDesc[mk] }
+            if mRate.has(mk) { spec.rateLimitRpm = mRate[mk] }
+            if this.controllerMiddlewares.has(r.owner) {
+                cm = this.controllerMiddlewares[r.owner]
+                for ci in range(len(cm)) { spec.middlewares.push(cm[ci]) }
+            }
+            if mMws.has(mk) {
+                mm = mMws[mk]
+                for mi in range(len(mm)) { spec.middlewares.push(mm[mi]) }
+            }
+            this.routes.push(spec)
+            added += 1
+        }
+        return added
+    }
+
+    ## Discovers all MVC routes compiled into the current binary via `reflect.annotationsJson()`.
+    ## @param baseHandlerId Starting handler ID assigned to discovered routes.
+    ## @returns Number of MVC routes discovered.
+    func registerFromReflect(baseHandlerId: int) -> int {
+        return this.registerFromRecords(loadReflectAnnotations(), baseHandlerId)
+    }
+
+    ## Mounts every discovered MVC route into the given uplift radix `Router`.
+    ## @param router Target `Router` instance.
+    ## @returns Total number of routes mounted.
+    func mountIntoRouter(router: Router) -> int {
+        for i in range(len(this.routes)) {
+            rt = this.routes[i]
+            router.addRoute(rt.method, rt.path, rt.handlerId, rt.tag, 85)
+        }
+        return len(this.routes)
+    }
+
+    ## Looks up a discovered route specification by its assigned router `handlerId`.
+    ## @param handlerId Integer handler identifier returned by `Router.matchRoute`.
+    ## @returns Matching `MvcRouteSpec`, or `nil` when not found.
+    func findByHandlerId(handlerId: int) -> MvcRouteSpec? {
+        for i in range(len(this.routes)) {
+            if this.routes[i].handlerId == handlerId {
+                return this.routes[i]
+            }
+        }
+        return nil
+    }
+
+    ## Looks up a discovered route specification by controller class and method name.
+    ## @param controller Controller class name.
+    ## @param action Method name.
+    ## @returns Matching `MvcRouteSpec`, or `nil` when not found.
+    func findByAction(controller: str, action: str) -> MvcRouteSpec? {
+        for i in range(len(this.routes)) {
+            rt = this.routes[i]
+            if rt.controller == controller && rt.action == action {
+                return rt
+            }
+        }
+        return nil
+    }
+
+    ## Returns all routes belonging to a specific controller class using upquery.
+    ## @param controller Controller class name.
+    ## @returns Filtered list of `MvcRouteSpec` entries.
+    func routesForController(controller: str) -> list<MvcRouteSpec> {
+        return from rt in this.routes where rt.controller == controller select rt
+    }
+
+    ## Serializes all registered MVC routes into a compact JSON manifest string.
+    ## @returns JSON array string describing every discovered MVC route.
+    func summaryJson() -> str {
+        arr = json.array()
+        for i in range(len(this.routes)) {
+            rt = this.routes[i]
+            obj = json.object()
+            obj.setStr("controller", rt.controller)
+            obj.setStr("action", rt.action)
+            obj.setStr("method", rt.method)
+            obj.setStr("path", rt.path)
+            obj.setInt("handlerId", rt.handlerId)
+            obj.setStr("tag", rt.tag)
+            if rt.summary != "" { obj.setStr("summary", rt.summary) }
+            if rt.rateLimitRpm > 0 { obj.setInt("rateLimitRpm", rt.rateLimitRpm) }
+            arr.push(obj)
+        }
+        return arr.stringify()
+    }
+}

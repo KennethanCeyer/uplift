@@ -154,3 +154,25 @@ test "http response builder chunk encoding and writev2 socket transmission" {
     net.closeFd(cfd)
     net.closeFd(lfd)
 }
+
+test "HttpResponse.file streams zero-copy binary file with exact Content-Length" {
+    binP = "/tmp/uplift_resp_file_test.bin"
+    # Includes raw text and zero bytes verified via file.writeHex
+    file.writeHex(binP, "55504c494654000102ff")
+    lfd = net.listenBlocking("127.0.0.1", 0, 16)
+    port = net.port(lfd)
+    cfd = net.connect("127.0.0.1", port)
+    sfd = net.accept(lfd)
+
+    res = HttpResponse().status(200).setKeepAlive(false).contentType("application/octet-stream").file(binP, -1)
+    written = res.writeToFd(sfd)
+    assertTrue(written > 10)
+    got = net.readFd(cfd, 4096)
+    assertTrue(got.contains("Content-Length: 10"))
+    assertTrue(got.contains("UPLIFT"))
+
+    net.closeFd(sfd)
+    net.closeFd(cfd)
+    net.closeFd(lfd)
+    file.remove(binP)
+}
