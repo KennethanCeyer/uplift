@@ -1,0 +1,731 @@
+import { useState } from 'react'
+
+const OPENAPI_ENDPOINTS = [
+    {
+        id: "health",
+        group: "SYSTEM",
+        method: "GET",
+        path: "/health",
+        summary: "Health check",
+        desc: "Returns liveness status, active worker count, and zero-GC flat RSS snapshot.",
+        requiresAuth: false,
+        params: [],
+        defaultBody: "",
+        responses: [
+            { status: "200", desc: "Server healthy", schema: "HealthDto" }
+        ]
+    },
+    {
+        id: "routes",
+        group: "SYSTEM",
+        method: "GET",
+        path: "/api/routes",
+        summary: "List compiled routes",
+        desc: "Introspects registered routes via Router upquery metadata.",
+        requiresAuth: false,
+        params: [],
+        defaultBody: "",
+        responses: [
+            { status: "200", desc: "Route table metadata", schema: "RouteMeta[]" }
+        ]
+    },
+    {
+        id: "user_by_id",
+        group: "API",
+        method: "GET",
+        path: "/api/users/{id}",
+        summary: "Get user by ID",
+        desc: "Resolves dynamic path segment :id and optional query format using zero-copy StrSpan parsing.",
+        requiresAuth: false,
+        params: [
+            { name: "id", in: "path", required: true, defaultVal: "42", desc: "User identifier" },
+            { name: "format", in: "query", required: false, defaultVal: "compact", desc: "Response verbosity (compact | full)" }
+        ],
+        defaultBody: "",
+        responses: [
+            { status: "200", desc: "User profile payload", schema: "UserDto" },
+            { status: "404", desc: "User not found", schema: "ErrorDto" }
+        ]
+    },
+    {
+        id: "echo",
+        group: "API",
+        method: "POST",
+        path: "/api/echo",
+        summary: "Echo request payload",
+        desc: "Validates JSON body via c.jsonBody() and echoes payload with request metadata.",
+        requiresAuth: false,
+        params: [],
+        defaultBody: "{\n  \"hello\": \"uplift\",\n  \"workers\": 4\n}",
+        responses: [
+            { status: "200", desc: "Echoed JSON body", schema: "EchoPayloadDto" },
+            { status: "400", desc: "Malformed JSON body", schema: "ErrorDto" }
+        ]
+    },
+    {
+        id: "me",
+        group: "API",
+        method: "GET",
+        path: "/api/me",
+        summary: "Inspect authenticated JWT principal",
+        desc: "Requires a valid HS256 Bearer JWT with the read scope. Acquire one via Authorize or POST /oauth/token.",
+        requiresAuth: true,
+        scope: "read",
+        params: [],
+        defaultBody: "",
+        responses: [
+            { status: "200", desc: "Verified JWT principal claims", schema: "AuthPrincipalDto" },
+            { status: "401", desc: "Missing, expired, revoked, or insufficient-scope Bearer token", schema: "ErrorDto" }
+        ]
+    },
+    {
+        id: "oauth_token",
+        group: "AUTH",
+        method: "POST",
+        path: "/oauth/token",
+        summary: "Issue HS256 JWT access token",
+        desc: "RFC 6749 token endpoint supporting client_credentials, authorization_code + PKCE S256, and refresh_token rotation.",
+        requiresAuth: false,
+        params: [],
+        defaultBody: "{\n  \"grant_type\": \"client_credentials\",\n  \"client_id\": \"uplift-demo\",\n  \"client_secret\": \"uplift-secret\",\n  \"scope\": \"read write mcp\"\n}",
+        responses: [
+            { status: "200", desc: "Signed HS256 JWT token response", schema: "TokenResponseDto" },
+            { status: "401", desc: "Invalid client credentials", schema: "ErrorDto" }
+        ]
+    },
+    {
+        id: "mcp",
+        group: "MCP",
+        method: "POST",
+        path: "/mcp",
+        summary: "Streamable HTTP MCP 2025-03-26 endpoint",
+        desc: "Executes single or batch JSON-RPC 2.0 requests (initialize, tools/list, tools/call, resources/read) with Mcp-Session-Id negotiation.",
+        requiresAuth: false,
+        params: [],
+        defaultBody: "{\n  \"jsonrpc\": \"2.0\",\n  \"id\": 1,\n  \"method\": \"tools/list\"\n}",
+        responses: [
+            { status: "200", desc: "JSON-RPC 2.0 MCP response", schema: "McpResponseDto" }
+        ]
+    }
+]
+
+const OPENAPI_SCHEMAS = [
+    {
+        name: "HealthDto",
+        desc: "Server health and runtime telemetry snapshot.",
+        fields: [
+            { name: "status", type: "string", req: true, example: "\"ok\"" },
+            { name: "engine", type: "string", req: true, example: "\"uplift\"" },
+            { name: "workers", type: "integer", req: true, example: "4" },
+            { name: "rssMb", type: "number", req: true, example: "4.68" }
+        ]
+    },
+    {
+        name: "UserDto",
+        desc: "User profile returned by GET /api/users/{id}.",
+        fields: [
+            { name: "id", type: "string", req: true, example: "\"42\"" },
+            { name: "name", type: "string", req: true, example: "\"Ada Lovelace\"" },
+            { name: "format", type: "string", req: false, example: "\"compact\"" }
+        ]
+    },
+    {
+        name: "AuthPrincipalDto",
+        desc: "Decoded HS256 JWT principal claims returned by GET /api/me.",
+        fields: [
+            { name: "sub", type: "string", req: true, example: "\"client:uplift-demo\"" },
+            { name: "iss", type: "string", req: true, example: "\"http://127.0.0.1:8080\"" },
+            { name: "aud", type: "string", req: true, example: "\"uplift-api\"" },
+            { name: "scope", type: "string", req: true, example: "\"read write mcp\"" },
+            { name: "authenticated", type: "boolean", req: true, example: "true" }
+        ]
+    },
+    {
+        name: "McpRequestDto",
+        desc: "JSON-RPC 2.0 envelope for Streamable HTTP MCP 2025-03-26.",
+        fields: [
+            { name: "jsonrpc", type: "string", req: true, example: "\"2.0\"" },
+            { name: "id", type: "integer", req: true, example: "1" },
+            { name: "method", type: "string", req: true, example: "\"tools/list\"" }
+        ]
+    },
+    {
+        name: "ErrorDto",
+        desc: "Structured error payload returned on 4xx/5xx responses.",
+        fields: [
+            { name: "error", type: "string", req: true, example: "\"unauthorized\"" },
+            { name: "message", type: "string", req: false, example: "\"Valid Bearer JWT required\"" }
+        ]
+    }
+]
+
+const SPEC_JSON_PREVIEW = JSON.stringify({
+    openapi: "3.1.0",
+    jsonSchemaDialect: "https://json-schema.org/draft/2020-12/schema",
+    info: {
+        title: "uplift HTTP Framework API",
+        version: "0.1.0",
+        description: "Compiled from @route.group, @apiSummary, @apiSecurity, and @apiSchema decorators"
+    },
+    servers: [{ url: "http://127.0.0.1:8080" }],
+    components: {
+        securitySchemes: {
+            bearerAuth: { type: "http", scheme: "bearer", bearerFormat: "JWT" },
+            oauth2: {
+                type: "oauth2",
+                flows: {
+                    clientCredentials: {
+                        tokenUrl: "/oauth/token",
+                        scopes: { read: "Read API resources", write: "Mutate resources", mcp: "Invoke MCP tools" }
+                    }
+                }
+            }
+        }
+    }
+}, null, 2)
+
+func buildSimulatedResponse(ep, paramVals, bodyText, authorized) {
+    if ep.id === "health" {
+        return {
+            status: 200,
+            statusText: "OK",
+            ms: "0.09",
+            headers: {
+                "content-type": "application/json; charset=utf-8",
+                "x-powered-by": "uplift",
+                "x-content-type-options": "nosniff"
+            },
+            body: JSON.stringify({ status: "ok", engine: "uplift", version: "0.1.0", workers: 4, rssMb: 4.68 }, null, 2)
+        }
+    }
+    if ep.id === "routes" {
+        return {
+            status: 200,
+            statusText: "OK",
+            ms: "0.12",
+            headers: {
+                "content-type": "application/json; charset=utf-8",
+                "x-route-count": "7"
+            },
+            body: JSON.stringify({
+                count: 7,
+                routes: [
+                    { method: "GET", pattern: "/health", tag: "system" },
+                    { method: "GET", pattern: "/api/users/:id", tag: "api" },
+                    { method: "POST", pattern: "/api/echo", tag: "api" },
+                    { method: "GET", pattern: "/api/me", tag: "api", auth: "bearerAuth" },
+                    { method: "POST", pattern: "/oauth/token", tag: "auth" },
+                    { method: "POST", pattern: "/mcp", tag: "mcp" }
+                ]
+            }, null, 2)
+        }
+    }
+    if ep.id === "user_by_id" {
+        const idVal = paramVals.id || "42"
+        const fmtVal = paramVals.format || "compact"
+        return {
+            status: 200,
+            statusText: "OK",
+            ms: "0.11",
+            headers: {
+                "content-type": "application/json; charset=utf-8",
+                "x-matched-route": "/api/users/:id"
+            },
+            body: JSON.stringify({
+                id: idVal,
+                name: "Ada Lovelace",
+                role: "maintainer",
+                format: fmtVal
+            }, null, 2)
+        }
+    }
+    if ep.id === "echo" {
+        let parsed = null
+        try {
+            parsed = JSON.parse(bodyText || "{}")
+        } catch (e) {
+            return {
+                status: 400,
+                statusText: "Bad Request",
+                ms: "0.08",
+                headers: { "content-type": "application/json; charset=utf-8" },
+                body: JSON.stringify({ error: "invalid_json", message: "Request body must be valid JSON" }, null, 2)
+            }
+        }
+        return {
+            status: 200,
+            statusText: "OK",
+            ms: "0.15",
+            headers: { "content-type": "application/json; charset=utf-8" },
+            body: JSON.stringify({ echoed: parsed, bytes: (bodyText || "").length }, null, 2)
+        }
+    }
+    if ep.id === "me" {
+        if !authorized {
+            return {
+                status: 401,
+                statusText: "Unauthorized",
+                ms: "0.07",
+                headers: {
+                    "content-type": "application/json; charset=utf-8",
+                    "www-authenticate": "Bearer realm=\"uplift\", error=\"invalid_token\""
+                },
+                body: JSON.stringify({
+                    error: "unauthorized",
+                    message: "Missing Bearer HS256 JWT. Click Authorize above to acquire a demo token."
+                }, null, 2)
+            }
+        }
+        return {
+            status: 200,
+            statusText: "OK",
+            ms: "0.14",
+            headers: {
+                "content-type": "application/json; charset=utf-8",
+                "x-auth-alg": "HS256"
+            },
+            body: JSON.stringify({
+                sub: "client:uplift-demo",
+                iss: "http://127.0.0.1:8080",
+                aud: "uplift-api",
+                scope: "read write mcp",
+                jti: "a69f4c41c96a50586ea228df",
+                authenticated: true
+            }, null, 2)
+        }
+    }
+    if ep.id === "oauth_token" {
+        return {
+            status: 200,
+            statusText: "OK",
+            ms: "0.24",
+            headers: {
+                "content-type": "application/json; charset=utf-8",
+                "cache-control": "no-store"
+            },
+            body: JSON.stringify({
+                token_type: "Bearer",
+                expires_in: 3600,
+                scope: "read write mcp",
+                access_token: "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiJjbGllbnQ6dXBsaWZ0LWRlbW8iLCJzY29wZSI6InJlYWQgd3JpdGUgbWNwIn0.sig_constEq"
+            }, null, 2)
+        }
+    }
+    return {
+        status: 200,
+        statusText: "OK",
+        ms: "0.18",
+        headers: {
+            "content-type": "application/json; charset=utf-8",
+            "mcp-session-id": "sess_01j9uplift_mcp"
+        },
+        body: JSON.stringify({
+            jsonrpc: "2.0",
+            id: 1,
+            result: {
+                tools: [
+                    { name: "uplift_health", description: "Check server health and worker status" },
+                    { name: "uplift_list_routes", description: "List compiled HTTP routes" },
+                    { name: "uplift_openapi_spec", description: "Return OpenAPI 3.1.0 specification" },
+                    { name: "uplift_echo", description: "Echo a structured payload" }
+                ]
+            }
+        }, null, 2)
+    }
+}
+
+func buildCurl(ep, paramVals, bodyText, authorized) {
+    let url = "http://127.0.0.1:8080" + ep.path
+    const qParts = []
+    for (let i = 0; i < ep.params.length; i = i + 1) {
+        const p = ep.params[i]
+        const v = paramVals[p.name] !== undefined ? paramVals[p.name] : p.defaultVal
+        if p.in === "path" {
+            url = url.split("{" + p.name + "}").join(encodeURIComponent(v || p.defaultVal))
+        } else if p.in === "query" && v !== "" {
+            qParts.push(encodeURIComponent(p.name) + "=" + encodeURIComponent(v))
+        }
+    }
+    if qParts.length > 0 {
+        url = url + "?" + qParts.join("&")
+    }
+    let cmd = "curl -s -X " + ep.method + " \"" + url + "\""
+    if authorized && ep.requiresAuth {
+        cmd = cmd + " \\\n  -H \"Authorization: Bearer $UPLIFT_TOKEN\""
+    }
+    if ep.method === "POST" && bodyText && bodyText.trim() !== "" {
+        const compact = bodyText.replace(/\s+/g, " ").trim()
+        cmd = cmd + " \\\n  -H \"Content-Type: application/json\" \\\n  -d '" + compact + "'"
+    }
+    return cmd
+}
+
+export func OpenApiPreview({ compact }) {
+    const [filter, setFilter] = useState("")
+    const [selectedType, setSelectedType] = useState("endpoint")
+    const [selectedId, setSelectedId] = useState("me")
+    const [authorized, setAuthorized] = useState(true)
+    const [showSpec, setShowSpec] = useState(false)
+    const [respTab, setRespTab] = useState("body")
+    const [copiedCurl, setCopiedCurl] = useState(false)
+    const [paramMap, setParamMap] = useState({ id: "42", format: "compact" })
+    const [bodyMap, setBodyMap] = useState({
+        echo: OPENAPI_ENDPOINTS[3].defaultBody,
+        oauth_token: OPENAPI_ENDPOINTS[5].defaultBody,
+        mcp: OPENAPI_ENDPOINTS[6].defaultBody
+    })
+    const [lastResp, setLastResp] = useState(() =>
+        buildSimulatedResponse(OPENAPI_ENDPOINTS[4], { id: "42", format: "compact" }, "", true)
+    )
+    const [reqCount, setReqCount] = useState(1)
+
+    const q = filter.trim().toLowerCase()
+    const visibleEndpoints = OPENAPI_ENDPOINTS.filter((ep) => {
+        if q === "" { return true }
+        return ep.path.toLowerCase().indexOf(q) >= 0 ||
+            ep.summary.toLowerCase().indexOf(q) >= 0 ||
+            ep.group.toLowerCase().indexOf(q) >= 0
+    })
+    const visibleSchemas = OPENAPI_SCHEMAS.filter((sc) => {
+        if q === "" { return true }
+        return sc.name.toLowerCase().indexOf(q) >= 0 || sc.desc.toLowerCase().indexOf(q) >= 0
+    })
+
+    let activeEp = OPENAPI_ENDPOINTS[4]
+    for (let i = 0; i < OPENAPI_ENDPOINTS.length; i = i + 1) {
+        if OPENAPI_ENDPOINTS[i].id === selectedId {
+            activeEp = OPENAPI_ENDPOINTS[i]
+            break
+        }
+    }
+
+    let activeSchema = OPENAPI_SCHEMAS[0]
+    for (let i = 0; i < OPENAPI_SCHEMAS.length; i = i + 1) {
+        if OPENAPI_SCHEMAS[i].name === selectedId {
+            activeSchema = OPENAPI_SCHEMAS[i]
+            break
+        }
+    }
+
+    const selectEndpoint = (ep) => {
+        setShowSpec(false)
+        setSelectedType("endpoint")
+        setSelectedId(ep.id)
+        const bText = bodyMap[ep.id] !== undefined ? bodyMap[ep.id] : ep.defaultBody
+        setLastResp(buildSimulatedResponse(ep, paramMap, bText, authorized))
+    }
+
+    const selectSchema = (scName) => {
+        setShowSpec(false)
+        setSelectedType("schema")
+        setSelectedId(scName)
+    }
+
+    const toggleAuth = () => {
+        const next = !authorized
+        setAuthorized(next)
+        if selectedType === "endpoint" {
+            const bText = bodyMap[activeEp.id] !== undefined ? bodyMap[activeEp.id] : activeEp.defaultBody
+            setLastResp(buildSimulatedResponse(activeEp, paramMap, bText, next))
+        }
+    }
+
+    const sendRequest = () => {
+        const bText = bodyMap[activeEp.id] !== undefined ? bodyMap[activeEp.id] : activeEp.defaultBody
+        if activeEp.id === "oauth_token" {
+            setAuthorized(true)
+        }
+        setLastResp(buildSimulatedResponse(activeEp, paramMap, bText, activeEp.id === "oauth_token" ? true : authorized))
+        setReqCount((n) => n + 1)
+    }
+
+    const activeBody = bodyMap[activeEp.id] !== undefined ? bodyMap[activeEp.id] : activeEp.defaultBody
+    const curlStr = buildCurl(activeEp, paramMap, activeBody, authorized)
+    const headerKeys = Object.keys(lastResp.headers)
+    const groups = ["SYSTEM", "API", "AUTH", "MCP"]
+
+    const copyCurl = () => {
+        if typeof navigator !== "undefined" && navigator.clipboard {
+            navigator.clipboard.writeText(curlStr).catch(() => {})
+        }
+        setCopiedCurl(true)
+        setTimeout(() => setCopiedCurl(false), 1500)
+    }
+
+    return <div className={compact ? "oapi-shell is-compact" : "oapi-shell"} aria-label="Interactive OpenAPI 3.1.0 Explorer Preview">
+        <div className="oapi-topbar">
+            <div className="oapi-brand">
+                <span className="oapi-brand-title">uplift HTTP Framework API</span>
+                <span className="oapi-chip">v0.1.0</span>
+                <span className="oapi-chip">OpenAPI 3.1.0</span>
+            </div>
+            <div className="oapi-topbar-actions">
+                <button
+                    type="button"
+                    className={authorized ? "oapi-btn is-auth" : "oapi-btn"}
+                    onClick={toggleAuth}
+                    title="Toggle HS256 Bearer JWT authorization"
+                >
+                    <i className={authorized ? "ri-lock-unlock-line" : "ri-lock-line"} aria-hidden="true" />
+                    <span>{authorized ? "Authorized (client:uplift-demo)" : "Authorize"}</span>
+                </button>
+                <button
+                    type="button"
+                    className={showSpec ? "oapi-btn is-active" : "oapi-btn"}
+                    onClick={() => setShowSpec((prev) => !prev)}
+                >
+                    <i className="ri-braces-line" aria-hidden="true" />
+                    <span>openapi.json</span>
+                </button>
+            </div>
+        </div>
+
+        <div className="oapi-body">
+            <aside className="oapi-sidebar" aria-label="OpenAPI endpoints and schemas">
+                <div className="oapi-filter">
+                    <i className="ri-search-line" aria-hidden="true" />
+                    <input
+                        type="search"
+                        value={filter}
+                        onChange={(e) => setFilter(e.target.value)}
+                        placeholder="Filter routes or schemas..."
+                        aria-label="Filter OpenAPI routes or schemas"
+                    />
+                </div>
+
+                {groups.map((grp) => {
+                    const items = visibleEndpoints.filter((e) => e.group === grp)
+                    if items.length === 0 { return null }
+                    return <div key={grp} className="oapi-nav-group">
+                        <p className="oapi-nav-label">{grp}</p>
+                        {items.map((ep) => {
+                            const isAct = !showSpec && selectedType === "endpoint" && selectedId === ep.id
+                            return <button
+                                key={ep.id}
+                                type="button"
+                                className={isAct ? "oapi-nav-item is-active" : "oapi-nav-item"}
+                                onClick={() => selectEndpoint(ep)}
+                            >
+                                <span className="oapi-method-tag">{ep.method}</span>
+                                <span className="oapi-nav-path">{ep.path}</span>
+                                {ep.requiresAuth && <span className="oapi-jwt-tag">JWT</span>}
+                            </button>
+                        })}
+                    </div>
+                })}
+
+                {visibleSchemas.length > 0 && <div className="oapi-nav-group">
+                    <p className="oapi-nav-label">SCHEMAS</p>
+                    {visibleSchemas.map((sc) => {
+                        const isAct = !showSpec && selectedType === "schema" && selectedId === sc.name
+                        return <button
+                            key={sc.name}
+                            type="button"
+                            className={isAct ? "oapi-nav-item is-active" : "oapi-nav-item"}
+                            onClick={() => selectSchema(sc.name)}
+                        >
+                            <i className="ri-brackets-line" aria-hidden="true" />
+                            <span className="oapi-nav-path">{sc.name}</span>
+                        </button>
+                    })}
+                </div>}
+            </aside>
+
+            <div className="oapi-main">
+                {showSpec ? <div className="oapi-spec-view">
+                    <div className="oapi-op-head">
+                        <span className="oapi-method-tag">GET</span>
+                        <code className="oapi-op-path">/openapi.json</code>
+                        <span className="oapi-op-summary">JSON Schema 2020-12 Document</span>
+                    </div>
+                    <pre className="oapi-json-pre"><code>{SPEC_JSON_PREVIEW}</code></pre>
+                </div> : selectedType === "schema" ? <div className="oapi-schema-view">
+                    <div className="oapi-op-head">
+                        <span className="oapi-method-tag">SCHEMA</span>
+                        <code className="oapi-op-path">{activeSchema.name}</code>
+                    </div>
+                    <p className="oapi-op-desc">{activeSchema.desc}</p>
+                    <div style={{ overflowX: "auto" }}>
+                        <table className="docs-table" style={{ margin: "12px 0 0 0" }}>
+                            <thead>
+                                <tr>
+                                    <th>Property</th>
+                                    <th>Type</th>
+                                    <th>Required</th>
+                                    <th>Example</th>
+                                </tr>
+                            </thead>
+                            <tbody>
+                                {activeSchema.fields.map((f) => <tr key={f.name}>
+                                    <td><code>{f.name}</code></td>
+                                    <td><code>{f.type}</code></td>
+                                    <td>{f.req ? "yes" : "optional"}</td>
+                                    <td><code>{f.example}</code></td>
+                                </tr>)}
+                            </tbody>
+                        </table>
+                    </div>
+                </div> : <div className="oapi-op-view">
+                    <div className="oapi-op-head">
+                        <span className="oapi-method-tag">{activeEp.method}</span>
+                        <code className="oapi-op-path">{activeEp.path}</code>
+                        {activeEp.requiresAuth && <span className="oapi-jwt-tag">Auth</span>}
+                        <span className="oapi-op-summary">{activeEp.summary}</span>
+                    </div>
+                    <p className="oapi-op-desc">{activeEp.desc}</p>
+
+                    {activeEp.requiresAuth && <div className="oapi-auth-banner">
+                        <i className={authorized ? "ri-shield-check-line" : "ri-shield-keyhole-line"} aria-hidden="true" />
+                        <span>
+                            Requires: <code>bearerAuth ({activeEp.scope || "read"})</code>
+                            {authorized ? " — active token attached automatically" : " — click Authorize to attach token"}
+                        </span>
+                    </div>}
+
+                    {activeEp.params.length > 0 && <div className="oapi-params-box">
+                        <span className="oapi-sub-label">Parameters</span>
+                        <div className="oapi-param-grid">
+                            {activeEp.params.map((p) => <label key={p.name} className="oapi-param-row">
+                                <span className="oapi-param-meta">
+                                    <code>{p.name}</code>
+                                    <span className="oapi-param-in">{p.in}{p.required ? " *" : ""}</span>
+                                </span>
+                                <input
+                                    type="text"
+                                    className="oapi-param-input"
+                                    value={paramMap[p.name] !== undefined ? paramMap[p.name] : p.defaultVal}
+                                    onChange={(e) => {
+                                        const val = e.target.value
+                                        setParamMap((prev) => {
+                                            const copy = Object.assign({}, prev)
+                                            copy[p.name] = val
+                                            return copy
+                                        })
+                                    }}
+                                />
+                            </label>)}
+                        </div>
+                    </div>}
+
+                    {activeEp.method === "POST" && <div className="oapi-params-box">
+                        <span className="oapi-sub-label">JSON Request Body</span>
+                        <textarea
+                            className="oapi-body-input"
+                            value={activeBody}
+                            spellCheck={false}
+                            onChange={(e) => {
+                                const val = e.target.value
+                                setBodyMap((prev) => {
+                                    const copy = Object.assign({}, prev)
+                                    copy[activeEp.id] = val
+                                    return copy
+                                })
+                            }}
+                        />
+                    </div>}
+
+                    <div className="oapi-action-row">
+                        <button type="button" className="btn-primary oapi-send-btn" onClick={sendRequest}>
+                            <i className="ri-send-plane-fill" aria-hidden="true" />
+                            <span>Send Request</span>
+                        </button>
+                        <button type="button" className="oapi-btn" onClick={copyCurl}>
+                            <i className={copiedCurl ? "ri-check-line" : "ri-file-copy-line"} aria-hidden="true" />
+                            <span>{copiedCurl ? "Copied cURL" : "Copy cURL"}</span>
+                        </button>
+                        {activeEp.requiresAuth && <button type="button" className="oapi-btn" onClick={toggleAuth}>
+                            <i className={authorized ? "ri-logout-box-r-line" : "ri-key-2-line"} aria-hidden="true" />
+                            <span>{authorized ? "Clear Token" : "Authorize"}</span>
+                        </button>}
+                    </div>
+
+                    <div className="oapi-response-card">
+                        <div className="oapi-resp-bar tnum">
+                            <span className={lastResp.status >= 400 ? "oapi-status-pill is-error" : "oapi-status-pill"}>
+                                HTTP {lastResp.status} {lastResp.statusText}
+                            </span>
+                            <span className="oapi-resp-meta">
+                                {lastResp.ms} ms · {lastResp.body.length} B · run #{reqCount}
+                            </span>
+                        </div>
+
+                        <div className="tab-strip oapi-resp-tabs" role="tablist">
+                            <button
+                                type="button"
+                                role="tab"
+                                aria-selected={respTab === "body"}
+                                className={respTab === "body" ? "tab-btn is-active" : "tab-btn"}
+                                onClick={() => setRespTab("body")}
+                            >
+                                Response Body
+                            </button>
+                            <button
+                                type="button"
+                                role="tab"
+                                aria-selected={respTab === "headers"}
+                                className={respTab === "headers" ? "tab-btn is-active" : "tab-btn"}
+                                onClick={() => setRespTab("headers")}
+                            >
+                                Headers ({headerKeys.length})
+                            </button>
+                            <button
+                                type="button"
+                                role="tab"
+                                aria-selected={respTab === "curl"}
+                                className={respTab === "curl" ? "tab-btn is-active" : "tab-btn"}
+                                onClick={() => setRespTab("curl")}
+                            >
+                                cURL
+                            </button>
+                        </div>
+
+                        {respTab === "body" && <pre className="oapi-json-pre"><code>{lastResp.body}</code></pre>}
+                        {respTab === "headers" && <div className="oapi-headers-grid">
+                            {headerKeys.map((k) => <span key={k} style={{ display: "contents" }}>
+                                <span className="resp-header-key">{k}</span>
+                                <span className="resp-header-val">{lastResp.headers[k]}</span>
+                            </span>)}
+                        </div>}
+                        {respTab === "curl" && <pre className="oapi-json-pre"><code>{curlStr}</code></pre>}
+                    </div>
+
+                    <div className="oapi-doc-resps">
+                        <span className="oapi-sub-label">Documented Responses</span>
+                        <table className="docs-table" style={{ margin: "6px 0 0 0" }}>
+                            <thead>
+                                <tr>
+                                    <th>Status</th>
+                                    <th>Description</th>
+                                    <th>Schema</th>
+                                </tr>
+                            </thead>
+                            <tbody>
+                                {activeEp.responses.map((r) => <tr key={r.status}>
+                                    <td><strong>{r.status}</strong></td>
+                                    <td>{r.desc}</td>
+                                    <td>
+                                        <button
+                                            type="button"
+                                            className="oapi-schema-link"
+                                            onClick={() => {
+                                                const clean = r.schema.replace("[]", "")
+                                                for (let j = 0; j < OPENAPI_SCHEMAS.length; j = j + 1) {
+                                                    if OPENAPI_SCHEMAS[j].name === clean {
+                                                        selectSchema(clean)
+                                                        return
+                                                    }
+                                                }
+                                            }}
+                                        >
+                                            <code>{r.schema}</code>
+                                        </button>
+                                    </td>
+                                </tr>)}
+                            </tbody>
+                        </table>
+                    </div>
+                </div>}
+            </div>
+        </div>
+    </div>
+}

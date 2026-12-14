@@ -2,12 +2,15 @@ import { useEffect, useState } from 'react'
 import { Header } from './components/Header.upx'
 import { Footer } from './components/Footer.upx'
 import { ScrollToTop } from './components/ScrollToTop.upx'
+import { SearchModal } from './components/SearchModal.upx'
 import { HomePage } from './pages/HomePage.upx'
 import { DocsPage } from './pages/DocsPage.upx'
+import { ReferencePage } from './pages/ReferencePage.upx'
 import { BenchmarksPage } from './pages/BenchmarksPage.upx'
 import { PlaygroundPage } from './pages/PlaygroundPage.upx'
 import { InstallPage } from './pages/InstallPage.upx'
 import { DOC_CHAPTERS } from './data/docs.upx'
+import { UPLIFT_REF_MODULES } from './data/reference.upx'
 
 func normalizePath(p) {
     if !p || p === "" { return "/" }
@@ -22,24 +25,39 @@ export func getRouteMeta(route) {
     const p = normalizePath(route)
     if p === "/install" {
         return {
-            title: "Install | uplift",
-            description: "Install the uplift CLI binary in one command or add uplift to your up web app via up pkg."
+            title: "Install | uplift Web Framework",
+            description: "Install the uplift CLI binary in one command or add the uplift web framework to your up project via up pkg."
         }
     }
     if p === "/benchmarks" {
         return {
-            title: "Benchmarks | uplift",
+            title: "Benchmarks | uplift Web Framework",
             description: "Interactive server benchmarks comparing uplift against fiber, .NET Minimal API, nginx, actix, express, Rails, and FastAPI across REST, File Serving, SSE, and WebSockets."
         }
     }
     if p === "/playground" {
         return {
-            title: "Pipeline Simulator | uplift",
-            description: "Interactive client-side HTTP request and interceptor onion pipeline simulator for uplift."
+            title: "Playground | uplift Web Framework",
+            description: "Interactive HTTP request lifecycle Playground and live OpenAPI 3.1.0 API Explorer for uplift."
+        }
+    }
+    if p === "/reference" || p.startsWith("/reference/") {
+        const slug = p === "/reference" ? "app-app" : p.slice(11)
+        for (let i = 0; i < UPLIFT_REF_MODULES.length; i = i + 1) {
+            if UPLIFT_REF_MODULES[i].slug === slug {
+                return {
+                    title: UPLIFT_REF_MODULES[i].name + " | uplift API Reference",
+                    description: UPLIFT_REF_MODULES[i].summary
+                }
+            }
+        }
+        return {
+            title: "API Reference | uplift Web Framework",
+            description: "Searchable module and symbol reference for UpliftApp, Context, Router, WsHub, SseBroker, JwtService, OAuth2Provider, McpServer, and TestApp."
         }
     }
     if p === "/docs" || p.startsWith("/docs/") {
-        const slug = p === "/docs" ? "routing" : p.slice(6)
+        const slug = p === "/docs" ? "quickstart" : p.slice(6)
         for (let i = 0; i < DOC_CHAPTERS.length; i = i + 1) {
             if DOC_CHAPTERS[i].slug === slug {
                 return {
@@ -49,13 +67,13 @@ export func getRouteMeta(route) {
             }
         }
         return {
-            title: "Documentation | uplift",
-            description: "Reference documentation for uplift routing, middleware, interceptors, WebSockets, SSE, JWT/OAuth 2.0, OpenAPI 3.1.0, MCP, and TestApp."
+            title: "Documentation | uplift Web Framework",
+            description: "Quickstart, runnable examples, routing, middleware, interceptors, WebSockets, SSE, static files, JWT/OAuth 2.0, OpenAPI 3.1.0, MCP, and TestApp guides."
         }
     }
     return {
         title: "uplift | Native Web Framework for up",
-        description: "A fast, lightweight web framework for up with 4.68 to 11.93 MB flat RSS, 95,801 req/s REST, 115,281 msg/s WebSockets, OpenAPI 3.1.0, JWT/OAuth 2.0, built-in MCP, and zero-socket testing."
+        description: "The native web framework for up: 95,801 req/s REST, 115,281 msg/s WebSockets, 4.68 to 11.93 MB flat RSS, interactive OpenAPI 3.1.0, JWT/OAuth 2.0, built-in MCP, and zero-socket testing."
     }
 }
 
@@ -66,7 +84,9 @@ export func App({ initialPath }) {
         return "/"
     })
     const [theme, setTheme] = useState("light")
-    const [simPresetId, setSimPresetId] = useState("")
+    const [pgPresetId, setPgPresetId] = useState("")
+    const [pgInitialTab, setPgInitialTab] = useState("pipeline")
+    const [searchOpen, setSearchOpen] = useState(false)
 
     useEffect(() => {
         if typeof window === "undefined" { return }
@@ -88,8 +108,26 @@ export func App({ initialPath }) {
         const onPop = () => {
             setRoute(normalizePath(window.location.pathname))
         }
+        const onGlobalKey = (e) => {
+            if (e.metaKey || e.ctrlKey) && e.key && e.key.toLowerCase() === "k" {
+                e.preventDefault()
+                setSearchOpen((prev) => !prev)
+                return
+            }
+            if e.key === "/" && !e.metaKey && !e.ctrlKey && !e.altKey {
+                const tag = e.target && e.target.tagName ? e.target.tagName.toLowerCase() : ""
+                if tag !== "input" && tag !== "textarea" && tag !== "select" && !(e.target && e.target.isContentEditable) {
+                    e.preventDefault()
+                    setSearchOpen(true)
+                }
+            }
+        }
         window.addEventListener("popstate", onPop)
-        return () => window.removeEventListener("popstate", onPop)
+        window.addEventListener("keydown", onGlobalKey)
+        return () => {
+            window.removeEventListener("popstate", onPop)
+            window.removeEventListener("keydown", onGlobalKey)
+        }
     }, [])
 
     useEffect(() => {
@@ -109,36 +147,64 @@ export func App({ initialPath }) {
         } catch (e) {}
     }
 
-    const navigate = (nextPath) => {
+    const navigate = (nextPath, hash) => {
+        let resolvedHash = hash || ""
+        if !resolvedHash && nextPath && nextPath.indexOf("#") >= 0 {
+            resolvedHash = nextPath.slice(nextPath.indexOf("#") + 1)
+        }
         const target = normalizePath(nextPath)
-        if typeof window !== "undefined" && window.location.pathname !== target {
-            window.history.pushState({}, "", target)
-            window.scrollTo(0, 0)
+        if typeof window !== "undefined" {
+            const fullUrl = resolvedHash ? (target + "#" + resolvedHash) : target
+            if window.location.pathname !== target || (resolvedHash && window.location.hash !== "#" + resolvedHash) {
+                window.history.pushState({}, "", fullUrl)
+            }
+            if !resolvedHash {
+                window.scrollTo(0, 0)
+            } else {
+                setTimeout(() => {
+                    const el = document.getElementById(resolvedHash)
+                    if el && el.scrollIntoView {
+                        el.scrollIntoView({ behavior: "smooth", block: "start" })
+                    } else {
+                        window.scrollTo(0, 0)
+                    }
+                }, 60)
+            }
         }
         setRoute(target)
     }
 
-    const openSimulatorWith = (presetId) => {
-        setSimPresetId(presetId || "users_get")
+    const openPlaygroundWith = (presetId, tab) => {
+        setPgPresetId(presetId || "users_get")
+        setPgInitialTab(tab || "pipeline")
         navigate("/playground")
     }
 
-    let page = <HomePage navigate={navigate} openSimulatorWith={openSimulatorWith} theme={theme} />
+    let page = <HomePage navigate={navigate} openPlaygroundWith={openPlaygroundWith} theme={theme} />
     if route === "/install" {
         page = <InstallPage navigate={navigate} />
     } else if route === "/benchmarks" {
         page = <BenchmarksPage />
     } else if route === "/playground" {
-        page = <PlaygroundPage initialPresetId={simPresetId} />
+        page = <PlaygroundPage initialPresetId={pgPresetId} initialTab={pgInitialTab} />
+    } else if route === "/reference" || route.startsWith("/reference/") {
+        const rslug = route === "/reference" ? "app-app" : route.slice(11)
+        page = <ReferencePage slug={rslug} navigate={navigate} openPlaygroundWith={openPlaygroundWith} />
     } else if route === "/docs" || route.startsWith("/docs/") {
-        const slug = route === "/docs" ? "routing" : route.slice(6)
-        page = <DocsPage slug={slug} navigate={navigate} openSimulatorWith={openSimulatorWith} />
+        const slug = route === "/docs" ? "quickstart" : route.slice(6)
+        page = <DocsPage slug={slug} navigate={navigate} openPlaygroundWith={openPlaygroundWith} />
     }
 
     return <div>
-        <Header route={route} navigate={navigate} theme={theme} toggleTheme={toggleTheme} />
+        <Header route={route} navigate={navigate} theme={theme} toggleTheme={toggleTheme} onOpenSearch={() => setSearchOpen(true)} />
         <main>{page}</main>
         <Footer navigate={navigate} />
         <ScrollToTop />
+        <SearchModal
+            open={searchOpen}
+            onClose={() => setSearchOpen(false)}
+            navigate={navigate}
+            openPlaygroundWith={openPlaygroundWith}
+        />
     </div>
 }

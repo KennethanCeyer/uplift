@@ -27,7 +27,7 @@ export func InstallPage({ navigate }) {
             <p className="section-eyebrow">Install</p>
             <h1 className="section-title">Install uplift</h1>
             <p className="section-lead">
-                Run the standalone uplift CLI binary in one command or add uplift to any up web project via up pkg.
+                Run the standalone uplift CLI binary in one command or add the uplift web framework to any up project via up pkg.
             </p>
 
             <h2 style={{ fontSize: "20px", marginTop: "32px" }}>1. Install the uplift CLI (v0.1.0)</h2>
@@ -87,12 +87,15 @@ export func InstallPage({ navigate }) {
             </div>
 
             <div className="btn-row" style={{ marginTop: "32px" }}>
-                <a href="/docs/routing" className="btn-primary" onClick={(e) => go(e, "/docs/routing")}>
-                    <span>Read Reference Docs</span>
+                <a href="/docs/quickstart" className="btn-primary" onClick={(e) => go(e, "/docs/quickstart")}>
+                    <span>Follow Quickstart Guide</span>
                     <i className="ri-arrow-right-line" aria-hidden="true" />
                 </a>
+                <a href="/reference" className="btn-secondary" onClick={(e) => go(e, "/reference")}>
+                    <span>Browse API Reference</span>
+                </a>
                 <a href="/playground" className="btn-secondary" onClick={(e) => go(e, "/playground")}>
-                    <span>Open Pipeline Simulator</span>
+                    <span>Open Playground</span>
                 </a>
             </div>
         </div>

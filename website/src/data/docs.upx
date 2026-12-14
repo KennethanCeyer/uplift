@@ -1,16 +1,316 @@
-// Reference documentation chapters sourced from uplift/docs/guides/*
+// Comprehensive uplift web framework documentation chapters
+// Sourced from uplift/docs/GETTING_STARTED.md, docs/ARCHITECTURE.md, docs/guides/*, and examples/*
+
+export const DOC_GROUPS = [
+    "Getting Started",
+    "Core Framework",
+    "Real-Time & Runtime",
+    "Security, API & Testing"
+]
 
 export const DOC_CHAPTERS = [
     {
+        slug: "quickstart",
+        group: "Getting Started",
+        title: "Quickstart",
+        subtitle: "Install and launch your first server in 2 minutes",
+        description: "Go from zero to a multi-worker REST, OpenAPI 3.1.0, WebSocket, and SSE web server with `uplift` in minutes.",
+        editUrl: "https://github.com/KennethanCeyer/uplift/edit/main/docs/GETTING_STARTED.md",
+        sections: [
+            {
+                id: "choose-setup",
+                heading: "1. Install the CLI or Add as a Package",
+                body: "You can run `uplift` immediately as a standalone prebuilt CLI server, or add it as a native library dependency inside any `up` web application.",
+                steps: [
+                    {
+                        title: "Install the standalone uplift CLI (no compiler required)",
+                        text: "Download the native `v0.1.0` binary onto your `PATH` and start a 4-worker HTTP/WS/SSE server right away."
+                    },
+                    {
+                        title: "Or add uplift to an up project via up pkg",
+                        text: "Run `up pkg add uplift github.com/KennethanCeyer/uplift@v0.1.0` and `up pkg install` to pin `uplift` in `upkg.toml` and `up.lock`."
+                    },
+                    {
+                        title: "Verify live endpoints and /docs",
+                        text: "Query `/health`, `/api/users/42`, and `/events?count=5`, or open `/docs` in your browser for the built-in OpenAPI 3.1.0 explorer."
+                    }
+                ],
+                codeTitle: "shell",
+                codeLang: "bash",
+                code: `# Option A: Install standalone CLI binary and serve immediately
+curl -fsSL https://raw.githubusercontent.com/KennethanCeyer/uplift/main/install.sh | sh
+uplift serve --host 127.0.0.1 --port 8080 --workers 4
+
+# Option B: Add uplift to an existing up project
+up pkg add uplift github.com/KennethanCeyer/uplift@v0.1.0
+up pkg install`
+            },
+            {
+                id: "first-api",
+                heading: "2. Build Your First Web Application",
+                body: "Create `main.up` using declarative `@route.group`, `@middleware`, and `@apiSummary` decorators. `uplift` compiles route dispatch down to an O(1) LLVM switch jump table via `reflect.invokeId` and generates `/openapi.json` plus an interactive `/docs` console automatically.",
+                codeTitle: "main.up",
+                codeLang: "up",
+                simPreset: "users_get",
+                code: `import UpliftApp from uplift.app.app
+import Context from uplift.app.context
+
+@middleware("auth")
+func requireToken(c: Context) -> nil {
+    if c.header("x-api-token") == "" {
+        c.abort(401, "{\\"error\\":\\"unauthorized\\"}")
+        return
+    }
+    c.setLocal("caller", c.header("x-api-token"))
+}
+
+@route.group("/api/v1/tasks", tag = "tasks")
+@middleware("auth")
+class TasksController {
+    @get("/")
+    @apiSummary("List tasks")
+    func list(c: Context) -> nil {
+        c.json("{\\"caller\\":\\"" + c.local("caller", "") + "\\",\\"items\\":[{\\"id\\":\\"1\\",\\"title\\":\\"Ship v0.1.0\\"}]}")
+    }
+
+    @get("/:id")
+    @apiSummary("Get task by ID")
+    func getOne(c: Context) -> nil {
+        c.json("{\\"id\\":\\"" + c.param("id") + "\\",\\"status\\":\\"open\\"}")
+    }
+}
+
+@get("/health")
+@apiSummary("Health check")
+func health(c: Context) -> nil {
+    c.json("{\\"status\\":\\"ok\\"}")
+}
+
+func main() {
+    UpliftApp()
+        .workers(4)
+        .useCors("*")
+        .useOpenApi("/openapi.json", "/docs")
+        .listen("127.0.0.1", 8080)
+}`
+            },
+            {
+                id: "run-and-verify",
+                heading: "3. Run and Verify with curl",
+                body: "Run `main.up` directly with `up run` (or compile a standalone native binary with `up build main.up -O3 -o server`). Press `Ctrl+C` at any time to drain active connections cleanly.",
+                codeTitle: "shell",
+                codeLang: "bash",
+                code: `up run main.up
+
+# In a second terminal:
+curl -s http://127.0.0.1:8080/health
+curl -s http://127.0.0.1:8080/api/v1/tasks/42 -H "X-Api-Token: ada"
+curl -s http://127.0.0.1:8080/openapi.json | head -c 240`
+            },
+            {
+                id: "raii-cleanup",
+                heading: "4. Deterministic Lifecycle Cleanup with with and out",
+                body: "Every server, socket, WebSocket session, SSE stream, and cancellation context in `uplift` implements `close()`. Manage resources with `up`'s lexical `with` and `out {}` blocks rather than manual release calls.",
+                codeTitle: "server_raii.up",
+                codeLang: "up",
+                code: `import newHttpServer from uplift.runtime.server
+
+func main() {
+    with newHttpServer("127.0.0.1", 8080, 4) as srv {
+        srv.config.staticRoot = "./public"
+        srv.bind()
+        srv.serveBlocking(true)
+    }
+}`,
+                note: "**TLS Deployment Note:** `uplift` focuses on raw HTTP/1.1, SSE, WebSocket, and TCP speed and does not terminate TLS directly. Place `uplift` behind nginx, Caddy, or Envoy when serving public HTTPS traffic."
+            }
+        ]
+    },
+    {
+        slug: "examples",
+        group: "Getting Started",
+        title: "Examples Gallery",
+        subtitle: "7 complete runnable .up server programs",
+        description: "Every example in `uplift/examples/` is self-contained and runs directly with `up run` from the repository root with zero build configuration.",
+        editUrl: "https://github.com/KennethanCeyer/uplift/edit/main/examples/README.md",
+        sections: [
+            {
+                id: "examples-overview",
+                heading: "Runnable Examples Index",
+                body: "Clone the repository and execute any example directly. Non-blocking examples (`02`, `04`, `05`, `06`, `07`) exercise the framework and exit immediately with diagnostic output; server examples (`01`, `03`, `04 --serve`, `05 --ws`, `05 --tcp`) print ready-to-run `curl` or `nc` commands.",
+                table: {
+                    headers: ["File", "Topic", "Command"],
+                    rows: [
+                        ["01_hello_rest.up", "Multi-worker REST API server using `with` cleanup", "`up run examples/01_hello_rest.up`"],
+                        ["02_routing_middleware.up", "Router, `RouteGroup`, `upquery`, `MiddlewarePipeline`", "`up run examples/02_routing_middleware.up`"],
+                        ["03_static_files.up", "Zero-copy `sendfile(2)`, ETag `304`, Range `206`", "`up run examples/03_static_files.up`"],
+                        ["04_sse_stream.up", "`side` SSE generator, `SseBroker` topic pub/sub, `Last-Event-ID`", "`up run examples/04_sse_stream.up`"],
+                        ["05_websocket_tcp.up", "`WsHub` rooms & casts, `pollMessages`, raw TCP echo", "`up run examples/05_websocket_tcp.up`"],
+                        ["06_cancellation.up", "Hierarchical `CancelContext` deadlines with `with`", "`up run examples/06_cancellation.up`"],
+                        ["07_mvc_rest_openapi.up", "Nested `@route.group`, `@middleware`, `@interceptor`, OpenAPI 3.1.0", "`UP_PATH=src up run examples/07_mvc_rest_openapi.up`"]
+                    ]
+                }
+            },
+            {
+                id: "ex-mvc-openapi",
+                heading: "Declarative REST API + OpenAPI 3.1.0 (07_mvc_rest_openapi.up)",
+                body: "Complete example combining `@apiSchema` DTOs, `@middleware`, `@interceptor`, nested `@route.group` inheritance, in-process `app.handle(req)` verification, and live `/openapi.json` generation.",
+                codeTitle: "examples/07_mvc_rest_openapi.up",
+                codeLang: "up",
+                simPreset: "users_get",
+                code: `import json
+import UpliftApp from uplift.app.app
+import Context from uplift.app.context
+import TestRequest from uplift.testing.testing
+
+@apiSchema(description = "A tracked task item managed by the REST API")
+class TaskDto {
+    @schemaField(type = "string", required = true, example = "t-1", description = "Unique task identifier")
+    id: str
+    @schemaField(type = "string", required = true, example = "Ship @route.group", description = "Task title")
+    title: str
+    @schemaField(type = "boolean", required = true, example = false, description = "Completion flag")
+    done: bool
+}
+
+@middleware("auth")
+func requireToken(c: Context) -> nil {
+    tok = c.header("x-api-token")
+    if tok == "" {
+        c.abort(401, "{\\"error\\":\\"missing x-api-token\\"}")
+        return
+    }
+    c.setLocal("caller", tok)
+}
+
+@interceptor("api-envelope")
+class ApiEnvelopeInterceptor {
+    func before(c: Context) -> nil {
+        c.setHeader("X-Powered-By", "uplift")
+    }
+    func onError(c: Context) -> nil {
+        c.clearError().status(500).json("{\\"ok\\":false,\\"error\\":\\"" + c.error() + "\\"}")
+    }
+}
+
+@apiInfo(title = "Tasks REST API", version = "1.0.0", server = "http://127.0.0.1:8080")
+@route.group("/api/v1", tag = "api")
+@middleware("auth")
+@intercept("api-envelope")
+@rateLimit(120)
+class ApiV1Group {}
+
+@route.group("/tasks", parent = ApiV1Group, tag = "tasks")
+class TasksRoutes {
+    @get("/:id")
+    @apiSummary("Get task by ID")
+    @apiParam(name = "id", in = "path", type = "string", required = true, example = "t-1")
+    @apiResponse(status = 200, schema = TaskDto, description = "Task found")
+    func getOne(c: Context) -> nil {
+        c.json("{\\"id\\":\\"" + c.param("id") + "\\",\\"caller\\":\\"" + c.local("caller", "") + "\\"}")
+    }
+}
+
+func main() {
+    app = UpliftApp().useCors("*").useOpenApi("/openapi.json", "/docs")
+    rOne = app.handle(TestRequest("GET", "/api/v1/tasks/t-42").header("X-Api-Token", "ada").toHttpRequest())
+    print("GET /api/v1/tasks/t-42 ->", rOne.statusCode, rOne.body)
+}`
+            },
+            {
+                id: "ex-ws-hub",
+                heading: "WebSocket Room Hub & Structured Frames (05_websocket_tcp.up)",
+                body: "Demonstrates `WsHub`, scoped `with hub.openSession(...)` cleanup, `unicastEvent`, `roomcastOthers`, `broadcastEvent`, and non-blocking `pollMessages` batching.",
+                codeTitle: "examples/05_websocket_tcp.up",
+                codeLang: "up",
+                code: `import net
+import WsConn, WsHub, wsEncodeFrame from uplift.protocol.socket
+
+func runRoomHubDemo() -> nil {
+    lfd = net.listenBlocking("127.0.0.1", 0, 16)
+    out { net.closeFd(lfd) }
+    port = net.port(lfd)
+
+    cAlice = net.connect("127.0.0.1", port)
+    sAlice = net.accept(lfd)
+    cBob = net.connect("127.0.0.1", port)
+    sBob = net.accept(lfd)
+    out { net.closeFd(cAlice); net.closeFd(cBob) }
+
+    with WsHub() as hub {
+        with hub.openSession(WsConn("alice", sAlice), "lobby") as alice {
+            with hub.openSession(WsConn("bob", sBob), "lobby") as bob {
+                alice.join("alerts")
+                hub.unicastEvent("alice", "welcome", "{\\"role\\":\\"host\\"}")
+                sentRoom = alice.roomcastOthers("lobby", "{\\"from\\":\\"alice\\",\\"text\\":\\"hi lobby\\"}")
+                sentAll = hub.broadcastEvent("system.notice", "maintenance at 02:00 UTC")
+                print("WsHub: rooms=" + str(hub.roomCount()) + " roomcast=" + str(sentRoom) + " all=" + str(sentAll))
+            }
+        }
+    }
+}`
+            },
+            {
+                id: "ex-sse-replay",
+                heading: "SSE Coroutine Generator & Topic Replay (04_sse_stream.up)",
+                body: "Pulls frames lazily from a stackful `side` coroutine and replays missed topic events to reconnecting clients via `Last-Event-ID`.",
+                codeTitle: "examples/04_sse_stream.up",
+                codeLang: "up",
+                code: `import sseEventGenerator, SseBroker, parseLastEventId from uplift.protocol.sse
+
+func main() {
+    # Pull 3 SSE frames lazily from a stackful side coroutine
+    stream = side sseEventGenerator("metrics", 3, 1)
+    while !stream.done() {
+        frame = down stream
+        if len(frame) > 0 { print(frame.trim()) }
+    }
+
+    # Replay missed topic events via Last-Event-ID
+    with SseBroker(32) as broker {
+        broker.publishTopic("orders", "created", "{\\"id\\":101}")
+        broker.publishTopic("orders", "paid", "{\\"id\\":101}")
+        lastId = parseLastEventId("1")
+        print("Ready to replay from event ID:", lastId)
+    }
+}`
+            },
+            {
+                id: "ex-static-cancel",
+                heading: "Zero-Copy Static Files & Scoped Cancellation (03 & 06)",
+                body: "Serve directories directly from kernel page cache with `sendfile(2)` and derive hierarchical request deadlines using nested `with` blocks.",
+                codeTitle: "examples/06_cancellation.up",
+                codeLang: "up",
+                code: `import time
+import newCancelContext from uplift.core.cancel
+
+func main() {
+    with newCancelContext() as rootCtx {
+        with rootCtx.deriveTimeout(60) as reqCtx {
+            with reqCtx.deriveChild() as subCtx {
+                print("remainingMs:", reqCtx.remainingMs())
+                time.sleepMs(75)
+                print("req cancelled:", reqCtx.isCancelled(), "reason:", reqCtx.reason())
+                print("sub propagated:", subCtx.isCancelled(), "reason:", subCtx.reason())
+            }
+        }
+    }
+}`
+            }
+        ]
+    },
+    {
         slug: "routing",
-        group: "Core",
+        group: "Core Framework",
         title: "Routing & @route.group",
-        description: "Declare route groups, nested prefixes, dynamic path parameters, and compile-time dispatched HTTP endpoints.",
+        subtitle: "Declarative route groups, params, wildcards, and upquery",
+        description: "Declare nested route groups, dynamic `:param` and `*wildcard` routes, fluent programmatic `AppGroup` trees, and compile-time O(1) HTTP dispatch.",
+        editUrl: "https://github.com/KennethanCeyer/uplift/edit/main/docs/guides/routing_and_middleware.md",
         sections: [
             {
                 id: "declarative-groups",
                 heading: "Declarative Route Groups",
-                body: "uplift wires annotated classes and methods at compile time using up's reflect.invokeId, which compiles down to an O(1) LLVM switch jump table. Child route groups inherit their parent's URL prefix, middleware stack, interceptor stack, and rate limit automatically.",
+                body: "`uplift` wires annotated classes and methods at compile time using `up`'s `reflect.invokeId`, lowering route dispatch to an O(1) LLVM `switch` jump table with zero runtime reflection overhead. Child route groups inherit their parent's URL prefix, `@middleware` stack, `@intercept` stack, and `@rateLimit` automatically.",
                 codeTitle: "tasks_routes.up",
                 codeLang: "up",
                 simPreset: "users_get",
@@ -47,24 +347,56 @@ class TasksRoutes {
             },
             {
                 id: "programmatic-groups",
-                heading: "Fluent Programmatic Groups",
-                body: "When building dynamic or plugin-driven routers, UpliftApp.group(...) provides nestable programmatic route registration without raw integer handler IDs.",
+                heading: "Fluent Programmatic Groups (AppGroup)",
+                body: "When building dynamic or plugin-driven routers, `UpliftApp.group(...)` provides nestable programmatic route registration without raw integer handler IDs.",
                 codeTitle: "programmatic.up",
                 codeLang: "up",
                 code: `app = UpliftApp().useCors("*")
-v2 = app.group("/api/v2").tag("v2").use("auth").intercept("envelope").rateLimit(100)
+v2 = app.group("/api/v2")
+    .tag("v2")
+    .use("auth")
+    .intercept("envelope")
+    .rateLimit(100)
+
 items = v2.group("/items")
-items.get("/:id", "ItemHandlers.show")`
+items.get("/:id", "ItemHandlers.show")
+items.post("/", "ItemHandlers.create")`
+            },
+            {
+                id: "low-level-router",
+                heading: "Low-Level Router & upquery Introspection",
+                body: "Under the hood, `Router` resolves static routes via an O(1) hash map and matches dynamic `:param` and `*wildcard` segments with automatic `405 Method Not Allowed` (`Allow:` header) computation. Query route metadata declaratively with `upquery`.",
+                codeTitle: "router_introspect.up",
+                codeLang: "up",
+                code: `import Router, RouteGroup from uplift.routing.router
+
+router = Router()
+router.get("/health", 1)
+
+api = RouteGroup(router, "/api/v1", "users")
+api.get("/users/:id", 2)
+api.post("/users", 3)
+router.addRoute("GET", "/assets/*filepath", 4, "static", 1)
+
+m = router.matchRoute("GET", "/api/v1/users/42")
+if m.matched {
+    userId = m.params["id"]
+} else if m.methodNotAllowed {
+    # Respond 405 with Allow: m.allowedMethods
+}
+
+getRoutes = router.routesForMethod("GET")
+patterns = router.dynamicPatterns()`
             },
             {
                 id: "routing-decorators",
-                heading: "Routing Decorators",
-                body: "Static paths resolve in O(1) via hash lookup; dynamic routes support :param segments and trailing *wildcard segments.",
+                heading: "Routing Decorators Reference",
+                body: "All routing annotations work on `@route.group` classes, methods, or standalone top-level functions.",
                 table: {
                     headers: ["Decorator", "Target", "Purpose"],
                     rows: [
-                        ["@route.group(\"/prefix\", parent, tag)", "class", "Declares a route group inheriting parent prefix, middleware, interceptors, and rate limits."],
-                        ["@get / @post / @put / @delete / @patch", "method, func", "Maps a method or standalone function to an HTTP method and path pattern."],
+                        ["@route.group(\"/prefix\", parent, tag)", "class", "Declares a route group inheriting parent prefix, middleware, interceptors, and rate limits (aliases: `@routeGroup`, `@controller`)."],
+                        ["@get / @post / @put / @delete / @patch", "method, func", "Maps a method or standalone function to an HTTP verb and path pattern."],
                         ["@head / @options", "method, func", "Handles HEAD metadata checks and OPTIONS preflight routes."],
                         ["@rateLimit(120)", "class, method, func", "Enforces per-minute fixed-window rate limiting (method overrides group)."]
                     ]
@@ -74,14 +406,16 @@ items.get("/:id", "ItemHandlers.show")`
     },
     {
         slug: "middleware-interceptors",
-        group: "Core",
+        group: "Core Framework",
         title: "Middleware & Interceptors",
-        description: "Compose unified @middleware guards and onion-ordered @interceptor hooks with clean error recovery.",
+        subtitle: "Unified @middleware guards and onion @interceptor recovery",
+        description: "Compose reusable `@middleware` guards, reverse-onion `@interceptor` hooks, global `@before` / `@after` lifecycle callbacks, and `MiddlewarePipeline` telemetry.",
+        editUrl: "https://github.com/KennethanCeyer/uplift/edit/main/docs/guides/mvc_and_openapi.md",
         sections: [
             {
                 id: "unified-middleware",
                 heading: "Unified @middleware Decorator",
-                body: "Annotate a top-level func(c: Context) -> nil with @middleware(\"name\") to register a reusable guard. Apply the same @middleware(\"name\") decorator on any @route.group or route method to attach it. Call c.abort(status, body) to short-circuit immediately before downstream interceptors or the handler run.",
+                body: "Annotate a top-level `func(c: Context) -> nil` with `@middleware(\"name\")` to register a reusable guard. Apply the exact same `@middleware(\"name\")` decorator on any `@route.group` or route method to attach it. Call `c.abort(status, body)` to short-circuit immediately before downstream interceptors or the route handler run.",
                 codeTitle: "middleware.up",
                 codeLang: "up",
                 simPreset: "admin_audit",
@@ -93,12 +427,21 @@ func requireToken(c: Context) -> nil {
         return
     }
     c.setLocal("caller", tok)
+}
+
+@route.group("/api/admin", tag = "admin")
+@middleware("auth")
+class AdminRoutes {
+    @get("/audit")
+    func audit(c: Context) -> nil {
+        c.json("{\\"caller\\":\\"" + c.local("caller", "") + "\\"}")
+    }
 }`
             },
             {
                 id: "around-interceptors",
                 heading: "Onion Interceptors & Error Recovery",
-                body: "Interceptors wrap handler execution in an onion model: before hooks run outer-to-inner, while after and onError hooks unwind inner-to-outer. You can declare a class with @interceptor(\"name\") or register standalone functions with @intercept.before, @intercept.after, and @intercept.error.",
+                body: "Interceptors wrap handler execution in an onion model: `before` hooks run outer-to-inner, while `after` and `onError` hooks unwind inner-to-outer. Declare a class with `@interceptor(\"name\")` or register standalone hooks with `@intercept.before`, `@intercept.after`, and `@intercept.error`.",
                 codeTitle: "interceptor.up",
                 codeLang: "up",
                 simPreset: "pay_error",
@@ -121,32 +464,109 @@ class ResponseEnvelope {
             },
             {
                 id: "execution-order",
-                heading: "Pipeline Execution Order",
-                body: "Every HTTP request traverses a deterministic lifecycle. Global @after hooks always execute for telemetry and response flushing, even when middleware aborts early.",
+                heading: "Deterministic Pipeline Execution Order",
+                body: "Every HTTP request traverses a predictable lifecycle. Global `@after` hooks always run for telemetry and vectored response flushing, even when middleware aborts early.",
                 table: {
                     headers: ["Stage", "Order", "Behavior"],
                     rows: [
                         ["@before", "Global first", "Runs before route-scoped middleware for request IDs, CORS, and parsing."],
-                        ["@middleware(\"name\")", "Outer to inner", "Runs group and endpoint guards; c.abort() short-circuits downstream stages."],
+                        ["@middleware(\"name\")", "Outer to inner", "Runs group and endpoint guards; `c.abort()` short-circuits downstream stages."],
                         ["@intercept.before(\"name\")", "Outer to inner", "Runs immediately before the matched route handler."],
-                        ["Handler", "Innermost", "Executes route logic and writes response or sets Context error."],
-                        ["@intercept.after / .error", "Inner to outer", "Wraps responses or recovers errors via c.clearError()."],
-                        ["@after", "Global last", "Records latency telemetry and flushes HTTP wire frames via writev2Fd."]
+                        ["Handler", "Innermost", "Executes route logic and writes response or marks Context fault via `c.fail()`."],
+                        ["@intercept.after / .error", "Inner to outer", "Wraps 2xx payloads or recovers errors via `c.clearError()`."],
+                        ["@after", "Global last", "Records latency telemetry and flushes HTTP wire frames via `writev2Fd`."]
                     ]
-                }
+                },
+                note: "You can step through every stage interactively—including 401 short-circuits, 429 rate-limit cutoffs, and 502 error recovery—inside the **Playground**."
+            },
+            {
+                id: "middleware-telemetry",
+                heading: "Chainable MiddlewarePipeline & Telemetry",
+                body: "When working directly with `HttpRequest` and `HttpResponse`, `MiddlewarePipeline` applies CORS, security headers, request IDs, body limits, and fixed-window rate limits while capturing queryable telemetry.",
+                codeTitle: "pipeline_telemetry.up",
+                codeLang: "up",
+                code: `import MiddlewarePipeline, MiddlewareContext from uplift.middleware.middleware
+import HttpResponse from uplift.protocol.http_codec
+
+pipe = MiddlewarePipeline()
+    .withCors("*")
+    .withRateLimit(100, 60000)
+    .withMaxBodyBytes(1048576)
+
+if pipe.runBefore(ctx) {
+    ctx.res.status(200).json("{\\"ok\\":true}")
+}
+rec = pipe.runAfter(ctx, len(ctx.res.body))
+
+# Inspect telemetry with upquery helpers
+slow = pipe.slowestRequests(5000, 10)
+errs = pipe.errorPaths()`
+            }
+        ]
+    },
+    {
+        slug: "static-files",
+        group: "Core Framework",
+        title: "Static Files & SPA Serving",
+        subtitle: "Kernel sendfile(2), hot cache, ETag 304, and Range 206",
+        description: "Serve static assets and single-page web applications at 36,915 req/s directly from kernel page cache with `sendfile(2)`, weak ETag `304`, and byte-range `206`.",
+        editUrl: "https://github.com/KennethanCeyer/uplift/edit/main/docs/guides/zero_copy_files.md",
+        sections: [
+            {
+                id: "mount-static",
+                heading: "Mounting Static Directories & SPAs",
+                body: "Use `.useStatic(prefix, dir)` on `UpliftApp` for asset directories, or `.useStaticSpa(primaryDir, fallbackDir)` to serve pre-bundled web apps with automatic `index.html` client-side route fallback and primary-to-fallback failover.",
+                codeTitle: "static_app.up",
+                codeLang: "up",
+                code: `import UpliftApp from uplift.app.app
+
+func main() {
+    UpliftApp()
+        .workers(4)
+        .useSecurityHeaders()
+        .useStatic("/assets", "./public/assets")
+        .useStaticSpa("./dist", "./dist-fallback")
+        .listen("127.0.0.1", 8080)
+}`
+            },
+            {
+                id: "cli-static",
+                heading: "Serving Directly via the CLI",
+                body: "For instant local static hosting or benchmarking without writing code, pass `--static` to `uplift serve`.",
+                codeTitle: "shell",
+                codeLang: "bash",
+                code: `uplift serve --port 8081 --workers 4 --static ./public
+
+# Verify ETag caching and partial byte-range streaming
+curl -i http://127.0.0.1:8081/static/app.js
+curl -i -H "Range: bytes=0-63" http://127.0.0.1:8081/static/bundle.bin`
+            },
+            {
+                id: "static-capabilities",
+                heading: "Built-In Zero-Copy Capabilities",
+                body: "Every static handler hardens filesystem access and minimizes user-space copies automatically.",
+                bullets: [
+                    "**Path Traversal Guard:** Rejects `..`, null bytes, and backslashes before touching the filesystem (`403 Forbidden`).",
+                    "**Hot File Cache & Kernel `sendfile(2)`:** Worker-local `StaticFileCache` caches frequently accessed files under 256 KiB for single-call vectored writes and streams larger files directly from kernel page cache via `net.sendFileFd`.",
+                    "**ETag Conditional Caching:** Computes weak ETags and replies `304 Not Modified` with zero body bytes when `If-None-Match` matches.",
+                    "**Byte-Range Streaming (`206 Partial Content`):** Parses `Range: bytes=start-end`, returns `416 Range Not Satisfiable` on invalid bounds, and streams only the requested slice.",
+                    "**Automatic MIME Detection:** Resolves `.html`, `.css`, `.js`, `.json`, `.svg`, `.png`, `.woff2`, `.wasm`, `.txt`, and `.bin` out of the box."
+                ]
             }
         ]
     },
     {
         slug: "websockets-sse",
-        group: "Real-Time",
-        title: "WebSockets & SSE",
-        description: "Build room-based WebSockets with WsHub, deterministic with/out cleanup, and topic-scoped SSE with SseBroker.",
+        group: "Real-Time & Runtime",
+        title: "WebSockets, SSE & Sockets",
+        subtitle: "WsHub rooms, 7 cast modes, SseBroker replay, and TCP/UDP",
+        description: "Build room-based RFC 6455 WebSockets at 115,281 msg/s with `WsHub`, deterministic `with` / `out {}` teardown, topic-scoped `SseBroker` streams, and raw TCP/UDP servers.",
+        editUrl: "https://github.com/KennethanCeyer/uplift/edit/main/docs/guides/sse_and_sockets.md",
         sections: [
             {
                 id: "ws-hub-sessions",
-                heading: "WsHub Rooms & Deterministic Cleanup",
-                body: "WsHub pre-encodes each RFC 6455 wire frame once before fanning it out to recipients and prunes dead sockets automatically. Pairing with hub.openSession(...) as sess with an out {} block guarantees room departure, presence notifications, and socket closure on normal exit or early return.",
+                heading: "WsHub Rooms & Safe Teardown (with + out)",
+                body: "`WsHub` pre-encodes each RFC 6455 wire frame once before fanning it out to recipients and prunes dead sockets automatically. Pairing `with hub.openSession(ws, initialRoom) as sess` with an `out {}` block guarantees room departure, presence notifications, and socket closure on normal exit or early return.",
                 codeTitle: "chat_ws.up",
                 codeLang: "up",
                 code: `import WsHub, wsAccept from uplift.protocol.socket
@@ -156,9 +576,11 @@ func handleChat(hub: WsHub, clientFd: int, wsKey: str, userId: str) -> nil {
     if wsOpt == nil { return }
 
     with hub.openSession(wsOpt.expect("ws"), "lobby") as sess {
-        sess.roomcastOthers("lobby", "{\\"event\\":\\"join\\",\\"user\\":\\"" + userId + "\\"}")
+        sess.replyEvent("welcome", "{\\"id\\":\\"" + userId + "\\",\\"room\\":\\"lobby\\"}")
+        sess.roomcastOthers("lobby", "{\\"event\\":\\"presence.join\\",\\"user\\":\\"" + userId + "\\"}")
+
         out {
-            hub.roomcastExceptEvent("lobby", userId, "leave", "{\\"user\\":\\"" + userId + "\\"}")
+            hub.roomcastExceptEvent("lobby", userId, "presence.leave", "{\\"user\\":\\"" + userId + "\\"}")
         }
 
         while sess.isOpen() {
@@ -176,28 +598,60 @@ func handleChat(hub: WsHub, clientFd: int, wsKey: str, userId: str) -> nil {
             },
             {
                 id: "ws-cast-modes",
-                heading: "Targeted Cast Modes",
-                body: "WsHub supports seven delivery modes covering direct replies, echo-free room chat, and deduplicated cross-room alerts.",
+                heading: "Seven Targeted Cast Modes",
+                body: "Inspect live room state anytime with `hub.members(room)`, `hub.roomsOf(userId)`, `hub.memberCount(room)`, and `hub.roomCount()`.",
                 table: {
-                    headers: ["Mode", "Method", "Use Case"],
+                    headers: ["Mode", "Methods", "Use Case"],
                     rows: [
-                        ["Unicast", "hub.unicast / unicastEvent / unicastJson", "Direct messages and private acknowledgements."],
-                        ["Broadcast", "hub.broadcast / broadcastEvent", "System-wide announcements to every connected client."],
-                        ["Broadcast Except", "hub.broadcastExcept / sess.broadcastOthers", "Global presence updates without echoing to the sender."],
-                        ["Roomcast", "hub.roomcast / roomcastEvent / roomcastBinary", "Chat and shared state updates for every room member."],
-                        ["Roomcast Except", "hub.roomcastExcept / sess.roomcastOthers", "Typing indicators, cursors, and echo-free chat."],
-                        ["Multicast (IDs)", "hub.multicast(idList, payload)", "Deduplicated alerts for an explicit user ID list."],
-                        ["Multicast (Rooms)", "hub.multicastRooms(roomList, excludeId, payload)", "Cross-channel alerts delivered once per member."]
+                        ["Unicast", "`hub.unicast` / `unicastEvent` / `unicastJson` / `unicastBinary`", "Direct messages and private acknowledgements."],
+                        ["Broadcast", "`hub.broadcast` / `broadcastEvent` / `broadcastJson`", "System-wide announcements to every connected client."],
+                        ["Broadcast Except", "`hub.broadcastExcept` / `sess.broadcastOthers`", "Global presence updates without echoing to the sender."],
+                        ["Roomcast", "`hub.roomcast` / `roomcastEvent` / `roomcastBinary`", "Chat and shared state updates for every room member."],
+                        ["Roomcast Except", "`hub.roomcastExcept` / `sess.roomcastOthers`", "Typing indicators, cursors, and echo-free room chat."],
+                        ["Multicast (IDs)", "`hub.multicast(idList, payload)` / `multicastEvent`", "Deduplicated alerts for an explicit user ID list."],
+                        ["Multicast (Rooms)", "`hub.multicastRooms(roomList, excludeId, payload)`", "Cross-channel alerts delivered once per member."]
                     ]
                 }
             },
             {
+                id: "ws-epoll-loop",
+                heading: "Non-Blocking epoll Reactor Loops (pollMessages)",
+                body: "Multiplex thousands of persistent sockets per worker thread by draining coalesced TCP frames in batches with `pollMessages(64)`.",
+                codeTitle: "ws_reactor.up",
+                codeLang: "up",
+                code: `import asyncio
+import WsConn, WsHub from uplift.protocol.socket
+
+func runWsReactor(hub: WsHub, conns: Map<int, WsConn>, loopId: int) -> nil {
+    out { asyncio.loopClose(loopId) }
+
+    while true {
+        nEv = asyncio.loopWait(loopId, 25)
+        for i in range(nEv) {
+            fd = asyncio.loopEventTag(loopId, i)
+            if !conns.has(fd) { continue }
+            ws = conns[fd]
+
+            msgs = ws.pollMessages(64)
+            for mi in range(len(msgs)) {
+                hub.roomcastExcept("lobby", ws.id, msgs[mi].data)
+            }
+            if !ws.isOpen() {
+                asyncio.loopDel(loopId, fd)
+                hub.disconnect(ws.id)
+                conns.delete(fd)
+            }
+        }
+    }
+}`
+            },
+            {
                 id: "sse-broker",
-                heading: "SSE Topic Pub/Sub & Replay",
-                body: "SseBroker manages text/event-stream headers, topic pub/sub, keep-alive heartbeats, and bounded Last-Event-ID replay buffers for browsers reconnecting via EventSource.",
+                heading: "SSE Streams, Topic Pub/Sub & Last-Event-ID Replay",
+                body: "`openSseStream` writes `text/event-stream` headers automatically, while `SseBroker` fans out structured JSON/Map events to topic subscribers, sends `: heartbeat` keep-alives, and replays missed events for browsers reconnecting via `EventSource`.",
                 codeTitle: "orders_sse.up",
                 codeLang: "up",
-                code: `import SseBroker, parseLastEventId from uplift.protocol.sse
+                code: `import SseBroker, parseLastEventId, sseEventGenerator, pumpSseSideStream from uplift.protocol.sse
 
 with SseBroker(128) as broker {
     lastId = parseLastEventId(req.header("last-event-id"))
@@ -209,20 +663,187 @@ with SseBroker(128) as broker {
     ev["status"] = "shipped"
     broker.publishTopicMap("orders", "order.updated", ev)
     broker.broadcastHeartbeat()
+}
+
+# Or yield lazily from a stackful side coroutine with cooperative cancellation:
+stream = side sseEventGenerator("metrics", 20, 1)
+sent = pumpSseSideStream(clientFd, stream, ctx.handle)`
+            },
+            {
+                id: "raw-tcp-udp",
+                heading: "Raw TCP & UDP Sockets",
+                body: "For custom binary protocols, proxies, or internal RPC without HTTP framing, wrap `TcpSocket`, `UdpSocket`, or `newTcpEchoServer` in `with` blocks.",
+                codeTitle: "tcp_udp.up",
+                codeLang: "up",
+                code: `import newTcpEchoServer from uplift.runtime.server
+import UdpSocket from uplift.protocol.socket
+
+with newTcpEchoServer("127.0.0.1", 9000, 4) as srv {
+    srv.bind()
+    srv.serveBlocking(true)
+}
+
+with UdpSocket("127.0.0.1", 9100) as udp {
+    pkt = udp.recv(1024)
+    udp.sendTo("127.0.0.1", 9101, pkt)
 }`
             }
         ]
     },
     {
+        slug: "cancellation",
+        group: "Real-Time & Runtime",
+        title: "Cancellation & Shutdown",
+        subtitle: "Hierarchical tokens, deadlines, and zero-drop draining",
+        description: "Enforce per-request deadlines, detect client disconnects via non-blocking socket probes, and drain in-flight requests cleanly on `SIGINT` / `SIGTERM`.",
+        editUrl: "https://github.com/KennethanCeyer/uplift/edit/main/docs/guides/cancellation.md",
+        sections: [
+            {
+                id: "scoped-cancel",
+                heading: "Hierarchical Tokens with Scoped with Cleanup",
+                body: "`CancelContext` is backed by Sendable lock-free atomics. Cancelling a parent immediately cancels every derived child context, while cancelling a child leaves its parent and sibling contexts untouched.",
+                codeTitle: "cancel_tree.up",
+                codeLang: "up",
+                code: `import newCancelContext from uplift.core.cancel
+
+func handleJob() -> nil {
+    with newCancelContext() as root {
+        with root.deriveTimeout(250) as req {
+            with req.deriveChild() as sub {
+                if req.isCancelled() {
+                    print("aborted: " + req.reason())
+                    return
+                }
+            }
+        }
+    }
+}`
+            },
+            {
+                id: "graceful-draining",
+                heading: "Tracking In-Flight Work with GracefulShutdown",
+                body: "Combine `GracefulShutdown` with `out { gs.leaveRequest() }` so in-flight counters stay balanced even when a handler returns early or errors.",
+                codeTitle: "graceful_drain.up",
+                codeLang: "up",
+                code: `import GracefulShutdown from uplift.core.cancel
+
+func handleRequest(gs: GracefulShutdown) -> int {
+    if !gs.enterRequest() {
+        return 503
+    }
+    out {
+        gs.leaveRequest()
+    }
+    return 200
+}`
+            },
+            {
+                id: "cancel-sources",
+                heading: "Cancellation Sources & Shutdown Flow",
+                body: "On `SIGINT`/`SIGTERM` or `srv.stop()`, `uplift` triggers the root token, writes to every worker's `eventfd` wakeup descriptor to unblock idle `epoll_wait` calls immediately, stops accepting new sockets, drains active handlers, and joins every worker cleanly.",
+                table: {
+                    headers: ["Source", "Reason String", "Mechanism"],
+                    rows: [
+                        ["Explicit cancel", "`cancelled` or custom text", "`ctx.trigger()` or `ctx.triggerWithReason(msg)`"],
+                        ["Deadline expiry", "`deadline_exceeded`", "Evaluated against monotonic nanoseconds on `isCancelled()`"],
+                        ["Client disconnect", "`client_disconnected`", "Non-blocking `MSG_PEEK | MSG_DONTWAIT` probe via `net.peerClosed(fd)`"],
+                        ["Graceful shutdown", "`shutdown`", "Signal watcher or `srv.stop(\"shutdown\")` wakes every worker `eventfd`"]
+                    ]
+                }
+            }
+        ]
+    },
+    {
+        slug: "workers-architecture",
+        group: "Real-Time & Runtime",
+        title: "Workers & Architecture",
+        subtitle: "6-layer clean design, SO_REUSEPORT, and flat RSS",
+        description: "Understand how `uplift` distributes connections evenly across CPU cores using `upflow`, `asyncio`, and lexical scope memory reclamation.",
+        editUrl: "https://github.com/KennethanCeyer/uplift/edit/main/docs/ARCHITECTURE.md",
+        sections: [
+            {
+                id: "multi-worker-dispatch",
+                heading: "Multi-Worker Round-Robin Dispatch",
+                body: "`UpliftServer` scales linearly across CPU cores by pairing non-blocking `asyncio` (`epoll` / `WSAPoll`) reactors with lock-free round-robin descriptor queues.",
+                steps: [
+                    {
+                        title: "Bind non-blocking listener",
+                        text: "Primary thread opens a non-blocking socket via `net.listenReuse(host, port, backlog)`."
+                    },
+                    {
+                        title: "Spawn upflow worker pool",
+                        text: "`serveBlocking` spawns one `upflow` worker per configured core (`--workers N` or `os.cpuCount()`)."
+                    },
+                    {
+                        title: "Even 1/N connection fan-out",
+                        text: "The acceptor dispatches incoming descriptors round-robin into per-worker `asyncio.fdq` queues with batched `eventfd` wakeups so persistent WebSockets never skew onto one core."
+                    },
+                    {
+                        title: "Lexical per-request teardown",
+                        text: "Each read/dispatch turn runs inside a `{ ... }` lexical block, freeing headers, strings, and responses synchronously with 0 ms GC pauses."
+                    }
+                ],
+                codeTitle: "workers_stats.up",
+                codeLang: "up",
+                code: `import os
+import newHttpServer from uplift.runtime.server
+
+with newHttpServer("127.0.0.1", 8080, os.cpuCount()) as srv {
+    srv.config.keepAliveTimeoutMs = 30000
+    srv.config.maxBodyBytes = 1048576
+    srv.bind()
+    stats = srv.stats()
+    print("reqs=" + str(stats.requestsTotal) + " active=" + str(stats.activeConns))
+    srv.serveBlocking(true)
+}`
+            },
+            {
+                id: "clean-layers",
+                heading: "Six-Layer Clean Architecture",
+                body: "Inner protocol and core layers define pure value types and zero-copy codecs with zero dependency on sockets or OS reactors.",
+                table: {
+                    headers: ["Layer", "Directory", "Modules & Responsibilities"],
+                    rows: [
+                        ["Core", "`src/core/`", "`types.up`, `extensions.up`, `cancel.up` — config, receiver helpers, hierarchical cancellation."],
+                        ["Protocol", "`src/protocol/`", "`http_parser.up`, `http_codec.up`, `sse.up`, `socket.up` — zero-copy `StrSpan` parser, `writev2`, SSE, RFC 6455 WS."],
+                        ["Routing", "`src/routing/`", "`router.up` — O(1) static map, `:param` / `*wildcard` matcher, 405 detection, `upquery` introspection."],
+                        ["MVC & OpenAPI", "`src/mvc/`", "`mvc.up`, `openapi.up`, `builtin_api.up` — compile-time `@route.group` discovery, OpenAPI 3.1.0 JSON & `/docs`."],
+                        ["Application", "`src/app/`", "`app.up`, `context.up` — `UpliftApp`, fluent `AppGroup`, `Context`, `reflect.invokeId` dispatch, `app.handle(req)`."],
+                        ["Runtime & Security", "`src/runtime/`, `src/security/`, `src/mcp/`", "`StaticFileCache`, `UpliftServer`, `JwtService`, `OAuth2Provider`, `McpServer`, `TestApp`."]
+                    ]
+                }
+            },
+            {
+                id: "server-config-table",
+                heading: "ServerConfig Options",
+                body: "Configure `srv.config` before calling `srv.bind()`.",
+                table: {
+                    headers: ["Field", "Default", "Purpose"],
+                    rows: [
+                        ["host", "`127.0.0.1`", "Bind IPv4 address (`0.0.0.0` for all interfaces)."],
+                        ["port", "`8080`", "TCP listen port (`0` selects an ephemeral OS-assigned port)."],
+                        ["workers", "`4`", "Number of parallel `upflow` worker loops."],
+                        ["backlog", "`1024`", "Kernel `listen()` queue depth."],
+                        ["keepAliveTimeoutMs", "`30000`", "Idle HTTP/1.1 Keep-Alive sweep timeout."],
+                        ["maxBodyBytes", "`1048576`", "Maximum accepted request payload size (1 MiB)."],
+                        ["staticRoot", "`\"\"`", "Filesystem root directory for zero-copy `/static/*` serving."]
+                    ]
+                }
+            }
+        ]
+    },
+    {
         slug: "auth",
-        group: "Security & API",
+        group: "Security, API & Testing",
         title: "Auth: JWT & OAuth 2.0",
-        description: "Zero-dependency HS256 JWT signing, constant-time validation, OAuth 2.0 grants, PKCE S256, and token revocation.",
+        subtitle: "Constant-time HS256 JWT, PKCE S256, and revocation",
+        description: "Zero-dependency RFC 7519 HS256 JWT signing, constant-time validation, OAuth 2.0 grants, PKCE `S256`, refresh token rotation, introspection, and immediate `jti` revocation.",
+        editUrl: "https://github.com/KennethanCeyer/uplift/edit/main/docs/guides/auth_and_oauth.md",
         sections: [
             {
                 id: "jwt-service",
-                heading: "HS256 JWT Signing & Verification",
-                body: "uplift implements RFC 7519 HS256 JWTs on top of up's native crypto module. Signature verification uses constant-time crypto.constEq, pins alg strictly to HS256 (rejecting alg: none), and enforces exp, nbf, iss, aud, and space-delimited scope checks.",
+                heading: "HS256 JWT Signing & Constant-Time Verification",
+                body: "`uplift` builds RFC 7519 HS256 JWTs on `up`'s native `crypto` module (`hmacSha256`, `sha256`, `constEq`). Verification strictly pins `alg` to `HS256` (rejecting `alg: none`), compares MACs in constant time, and enforces `exp`, `nbf`, `iss`, `aud`, and space-delimited `scope` rules.",
                 codeTitle: "jwt_auth.up",
                 codeLang: "up",
                 simPreset: "orders_post",
@@ -230,7 +851,7 @@ with SseBroker(128) as broker {
 
 cfg = JwtConfig("your-32-byte-secret", "https://api.example.com", "my-api")
 cfg.defaultTtlSec = 3600
-cfg.leewaySec = 10
+cfg.clockSkewSec = 10
 jwt = JwtService(cfg)
 
 claims = JwtClaims("user:42")
@@ -244,54 +865,96 @@ if res.ok {
 }`
             },
             {
+                id: "oauth2-provider",
+                heading: "Registering Confidential & PKCE OAuth 2.0 Clients",
+                body: "Configure `UPLIFT_JWT_SECRET` in production and register machine-to-machine (`client_credentials`) or public SPA (`authorization_code` + PKCE `S256`) clients on `OAuth2Provider`.",
+                codeTitle: "oauth_clients.up",
+                codeLang: "up",
+                code: `import OAuth2Provider, OAuthClient from uplift.security.oauth2
+
+provider = OAuth2Provider("https://api.example.com", jwt)
+
+svc = OAuthClient("billing-worker", "secret-key", true)
+svc.allowedGrants = ["client_credentials"]
+svc.allowedScopes = ["read", "billing:write"]
+provider.registerClient(svc)
+
+spa = OAuthClient("web-app", "", false)
+spa.requirePkce = true
+spa.allowedGrants = ["authorization_code", "refresh_token"]
+spa.allowedScopes = ["read", "write"]
+spa.redirectUris = ["https://app.example.com/callback"]
+provider.registerClient(spa)`
+            },
+            {
                 id: "oauth2-endpoints",
                 heading: "Built-In OAuth 2.0 Endpoints",
-                body: "Configure UPLIFT_JWT_SECRET in production and register confidential or public PKCE clients via OAuth2Provider. Every server can expose RFC-compliant discovery, token issuance, introspection, and immediate jti revocation.",
+                body: "Every `uplift` HTTP server exposes RFC-compliant discovery, token issuance, introspection, and immediate `jti` revocation endpoints out of the box.",
                 table: {
                     headers: ["Endpoint", "Standard", "Purpose"],
                     rows: [
                         ["GET /.well-known/oauth-authorization-server", "RFC 8414", "Authorization server discovery metadata."],
-                        ["POST /oauth/token", "RFC 6749", "Issues HS256 JWTs for client_credentials, authorization_code, and refresh_token grants."],
-                        ["GET /oauth/authorize", "RFC 6749 + 7636", "Issues single-use authorization codes with PKCE S256 or plain verification."],
-                        ["POST /oauth/introspect", "RFC 7662", "Returns active status and verified JWT claims."],
-                        ["POST /oauth/revoke", "RFC 7009", "Revokes refresh tokens or active JWT jti identifiers immediately."]
+                        ["POST /oauth/token", "RFC 6749", "Issues HS256 JWTs for `client_credentials`, `authorization_code`, and `refresh_token` grants."],
+                        ["GET /oauth/authorize", "RFC 6749 + 7636", "Issues single-use authorization codes with PKCE `S256` or `plain` verification."],
+                        ["POST /oauth/introspect", "RFC 7662", "Returns `active` status and verified JWT claims."],
+                        ["POST /oauth/revoke", "RFC 7009", "Revokes refresh tokens or active JWT `jti` identifiers immediately."]
                     ]
                 }
             },
             {
                 id: "curl-oauth",
-                heading: "Quick Verification with curl",
-                body: "Acquire a Bearer token with Client Credentials and call a protected route directly against a running server.",
+                heading: "Verify OAuth 2.0 & Revocation with curl",
+                body: "Acquire a Bearer token, inspect `/api/me`, introspect claims, and revoke the token immediately.",
                 codeTitle: "shell",
                 codeLang: "bash",
                 code: `TOKEN=$(curl -s -X POST http://127.0.0.1:8080/oauth/token \\
   -d "grant_type=client_credentials&client_id=uplift-demo&client_secret=uplift-secret&scope=read%20write%20mcp" \\
   | python3 -c "import sys, json; print(json.load(sys.stdin)['access_token'])")
 
-curl -s http://127.0.0.1:8080/api/me -H "Authorization: Bearer $TOKEN"`
+curl -s http://127.0.0.1:8080/api/me -H "Authorization: Bearer $TOKEN"
+curl -s -X POST http://127.0.0.1:8080/oauth/introspect -d "token=$TOKEN"
+curl -s -X POST http://127.0.0.1:8080/oauth/revoke -d "token=$TOKEN"`
             }
         ]
     },
     {
         slug: "openapi-mcp",
-        group: "Security & API",
-        title: "OpenAPI 3.1.0 & Built-in MCP",
-        description: "Generate live OpenAPI 3.1.0 docs with interactive Try-It-Out and expose native MCP 2025-03-26 over HTTP and stdio.",
+        group: "Security, API & Testing",
+        title: "OpenAPI 3.1.0 & Built-In MCP",
+        subtitle: "Interactive /docs API console and MCP 2025-03-26 server",
+        description: "Publish JSON Schema 2020-12 OpenAPI 3.1.0 specs with a zero-CDN interactive `/docs` explorer, and expose native MCP `2025-03-26` tools over Streamable HTTP and stdio.",
+        editUrl: "https://github.com/KennethanCeyer/uplift/edit/main/docs/guides/mcp.md",
         sections: [
             {
                 id: "openapi-explorer",
-                heading: "OpenAPI 3.1.0 & Zero-CDN /docs Explorer",
-                body: "Call .useOpenApi(\"/openapi.json\", \"/docs\") on UpliftApp to publish a JSON Schema 2020-12 spec and a self-contained light/dark API console. Annotate DTOs and handlers with @apiInfo, @apiSummary, @apiParam, @apiRequestBody, @apiResponse, and @apiSecurity.",
+                heading: "Interactive /docs OpenAPI 3.1.0 Explorer",
+                body: "Call `.useOpenApi(\"/openapi.json\", \"/docs\")` on `UpliftApp` to publish a live OpenAPI 3.1.0 specification and a self-contained Light/Dark API console with sidebar route search, one-click OAuth 2.0 / Bearer JWT `Authorize`, editable parameters, copyable `cURL` commands, and live Try-It-Out execution. Try the interactive preview below:",
+                widget: "openapi-preview"
+            },
+            {
+                id: "openapi-decorators",
+                heading: "Annotating Endpoints & Schemas",
+                body: "Attach OpenAPI metadata directly onto DTO classes, fields, and route handlers so documentation stays synchronized with compiled code.",
                 codeTitle: "openapi_app.up",
                 codeLang: "up",
-                code: `@apiInfo(title = "Tasks API", version = "1.0.0", server = "http://127.0.0.1:8080")
+                code: `@apiSchema(description = "Task record")
+class TaskDto {
+    @schemaField(type = "string", required = true, example = "t-42")
+    id: str
+    @schemaField(type = "string", required = true, example = "Deploy uplift")
+    title: str
+}
+
+@apiInfo(title = "Tasks API", version = "1.0.0", server = "http://127.0.0.1:8080")
 @route.group("/api/v1", tag = "tasks")
 class TasksApi {
     @get("/:id")
     @apiSummary("Fetch a task")
+    @apiParam(name = "id", in = "path", type = "string", required = true, example = "t-42")
+    @apiResponse(status = 200, schema = TaskDto, description = "Task found")
     @apiSecurity("bearerAuth", scopes = "read")
     func show(c: Context) -> nil {
-        c.json("{\\"id\\":\\"" + c.param("id") + "\\"}")
+        c.json("{\\"id\\":\\"" + c.param("id") + "\\",\\"title\\":\\"Deploy uplift\\"}")
     }
 }
 
@@ -303,12 +966,30 @@ func main() {
 }`
             },
             {
+                id: "openapi-decorator-table",
+                heading: "OpenAPI 3.1.0 Decorators",
+                body: "All decorators compile into read-only metadata queried once at worker startup.",
+                table: {
+                    headers: ["Decorator", "Target", "Purpose"],
+                    rows: [
+                        ["@apiInfo(title, version, description, server)", "class", "Sets top-level OpenAPI `info` and `servers` metadata."],
+                        ["@apiTag(\"name\", description)", "class, method, func", "Groups operations under an OpenAPI tag."],
+                        ["@apiSummary(\"summary\", description)", "method, func", "Sets operation `summary` and detailed description."],
+                        ["@apiParam(name, in, type, required, example)", "method, func", "Documents path, query, or header parameters (`:param` segments auto-infer)."],
+                        ["@apiRequestBody(schema, required)", "method, func", "Links JSON request bodies to `components.schemas`."],
+                        ["@apiResponse(status, schema, description)", "method, func", "Documents response status codes and DTO schemas (`\"Dto[]\"` for arrays)."],
+                        ["@apiSecurity(\"bearerAuth\", scopes)", "class, method, func", "Attaches security requirements and displays the `JWT` / `Auth` badge in `/docs`."],
+                        ["@apiSchema / @schemaField", "class / field", "Generates JSON Schema 2020-12 definitions under `components.schemas`."]
+                    ]
+                }
+            },
+            {
                 id: "mcp-server",
                 heading: "Built-In MCP 2025-03-26 Server",
-                body: "uplift ships a native Model Context Protocol server over both Streamable HTTP (POST /mcp with Mcp-Session-Id negotiation) and stdio (uplift mcp) for local AI coding agents. Built-in tools include uplift_health, uplift_list_routes, uplift_openapi_spec, and uplift_echo.",
+                body: "`uplift` ships a native Model Context Protocol server over both Streamable HTTP (`POST /mcp` with `Mcp-Session-Id` negotiation) and stdio (`uplift mcp`) for local AI coding agents. Built-in tools include `uplift_health`, `uplift_list_routes`, `uplift_openapi_spec`, and `uplift_echo`.",
                 codeTitle: "custom_mcp.up",
                 codeLang: "up",
-                code: `import McpServer, McpToolSpec, McpResourceSpec from uplift.mcp.mcp
+                code: `import McpServer, McpToolSpec, McpResourceSpec, McpPromptSpec, McpPromptArg from uplift.mcp.mcp
 
 srv = McpServer("orders-mcp", "1.0.0")
 srv.registerTool(McpToolSpec(
@@ -323,12 +1004,16 @@ srv.registerResource(McpResourceSpec(
     "application/json",
     "{\\"type\\":\\"object\\"}"
 ))
+prompt = McpPromptSpec("triage_order", "Order triage checklist", "Inspect order {{order_id}}.")
+prompt.args.push(McpPromptArg("order_id", "Order identifier", true))
+srv.registerPrompt(prompt)
+
 srv.serveStdio()`
             },
             {
                 id: "mcp-cli",
-                heading: "Querying MCP over HTTP or Stdio",
-                body: "Test JSON-RPC 2.0 tool discovery and invocation directly against your server or attach uplift mcp to any MCP host.",
+                heading: "Connecting MCP Clients (HTTP & Stdio)",
+                body: "Query `POST /mcp` directly with JSON-RPC 2.0 or register `uplift mcp` inside your local MCP host configuration.",
                 codeTitle: "shell",
                 codeLang: "bash",
                 code: `# Streamable HTTP transport
@@ -343,14 +1028,16 @@ uplift mcp`
     },
     {
         slug: "testing",
-        group: "Testing",
-        title: "Testing with TestApp",
-        description: "Run zero-socket in-process route tests, JWT checks, nested JSON path assertions, and deterministic mocks.",
+        group: "Security, API & Testing",
+        title: "Testing & Mocking",
+        subtitle: "Zero-socket TestApp, live TestClient, and MockResponse",
+        description: "Test routes, JWT guards, OAuth 2.0 flows, MCP tools, SSE frames, and WebSockets in milliseconds using zero-socket `TestApp` and live `TestClient`.",
+        editUrl: "https://github.com/KennethanCeyer/uplift/edit/main/docs/guides/testing.md",
         sections: [
             {
                 id: "zero-socket-testapp",
-                heading: "Zero-Socket In-Process Tests",
-                body: "TestApp wraps UpliftApp directly in memory without opening a TCP port. Combine it with up's scoped with mock.fn(...) handles to assert status codes, headers, nested JSON paths, and call counts in milliseconds.",
+                heading: "Zero-Socket In-Process Tests (TestApp)",
+                body: "`TestApp` wraps `UpliftApp` directly in memory without opening a TCP port. Combine it with `up`'s scoped `with mock.fn(...)` handles to assert status codes, headers, nested JSON paths, and call counts in milliseconds.",
                 codeTitle: "app_test.up",
                 codeLang: "up",
                 code: `import mock
@@ -383,17 +1070,41 @@ test "in-process routes and JWT authentication" {
 }`
             },
             {
+                id: "stubbing-mock-response",
+                heading: "Deterministic Stubbing with MockResponse",
+                body: "Pair `with mock.fn(...)` RAII handles with `MockResponse`, `mockOkJson`, and `mockError` for offline upstream verification.",
+                codeTitle: "upstream_mock_test.up",
+                codeLang: "up",
+                code: `import mock
+import TestClient, MockResponse, mockOkJson, mockError from uplift.testing.testing
+
+test "stubbed upstream responses" {
+    with mock.fn("api.upstream") as upstream {
+        upstream
+            .when("GET /api/status", mockOkJson("{\\"status\\":\\"ok\\"}"))
+            .whenPrefix("GET /admin/", mockError(403, "forbidden"))
+            .whenContains("created", MockResponse(201, "{\\"id\\":9}").header("X-Stub", "yes").encode())
+
+        cli = TestClient("127.0.0.1", 1).withMock(upstream)
+        cli.get("/api/status").assertOk().assertJsonStr("status", "ok")
+        cli.get("/admin/panel").assertForbidden()
+        cli.get("/items?created=1").assertCreated().assertHeader("X-Stub", "yes")
+        upstream.expectTimes(3)
+    }
+}`
+            },
+            {
                 id: "testing-helpers",
-                heading: "Testing Primitives",
-                body: "Switch seamlessly between zero-socket unit tests (TestApp, TestRouterHarness) and live TCP integration tests (TestClient) covering HTTP, OAuth 2.0, MCP, SSE, and WebSockets.",
+                heading: "Testing Primitives Reference",
+                body: "Switch seamlessly between zero-socket unit tests (`TestApp`, `TestRouterHarness`) and live TCP integration tests (`TestClient`).",
                 table: {
                     headers: ["Type", "Scope", "Key Assertions & Helpers"],
                     rows: [
-                        ["TestApp", "In-process (0 sockets)", ".get, .postJson, .withHeader, .withBearer, .withJwt, .withMock"],
-                        ["TestClient", "Live TCP", ".authenticateClientCredentials, .mcpCallTool, .readSseFrames, .wsEcho"],
-                        ["TestResponse", "Assertions", ".assertOk, .assertUnauthorized, .assertLatencyUnderMs, .assertJsonPathStr, .assertJsonLen"],
-                        ["MockResponse", "Stubbing", "mockOkJson, mockJson, mockError paired with scoped with mock.fn(...) handles"],
-                        ["TestRouterHarness", "Router & Middleware", ".assertMatches, .assertNotFound, .assertMethodNotAllowed, .runMiddleware"]
+                        ["TestApp", "In-process (0 sockets)", "`.get`, `.postJson`, `.putJson`, `.delete`, `.withHeader`, `.withBearer`, `.withJwt`, `.withMock`"],
+                        ["TestClient", "Live TCP", "`.authenticateClientCredentials`, `.mcpCall`, `.mcpCallTool`, `.readSseFrames`, `.wsEcho`"],
+                        ["TestResponse", "Assertions", "`.assertOk`, `.assertUnauthorized`, `.assertLatencyUnderMs`, `.assertJsonPathStr`, `.assertJsonLen`"],
+                        ["MockResponse", "Stubbing", "`mockOkJson`, `mockJson`, `mockError` paired with scoped `with mock.fn(...)` handles"],
+                        ["TestRouterHarness", "Router & Middleware", "`.assertMatches`, `.assertNotFound`, `.assertMethodNotAllowed`, `.runMiddleware`"]
                     ]
                 }
             }

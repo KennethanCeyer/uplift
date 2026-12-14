@@ -1,0 +1,647 @@
+// Complete searchable API Reference for uplift web framework modules
+// Grounded in uplift/docs/api/*.md and uplift/docs/REFERENCE.md (100% doc coverage)
+
+export const REF_GROUPS = [
+    "Application & MVC",
+    "Routing & Core",
+    "Protocols",
+    "Runtime",
+    "Security, MCP & Testing"
+]
+
+export const UPLIFT_REF_MODULES = [
+    {
+        slug: "app-app",
+        name: "uplift.app.app",
+        group: "Application & MVC",
+        source: "src/app/app.up",
+        summary: "High-level UpliftApp web application, fluent nested AppGroup, and worker-local AppEngine powered by compile-time @route.group, @middleware, @interceptor, and O(1) reflect.invokeId dispatch.",
+        symbols: [
+            {
+                kind: "class",
+                name: "UpliftApp",
+                sig: "class UpliftApp",
+                summary: "High-level uplift web application combining declarative decorators, fluent AppGroup nesting, OpenAPI 3.1.0, zero-copy static/SPA serving, in-process handle(req), and multi-worker SO_REUSEPORT asyncio execution.",
+                methods: [
+                    { sig: "init()", desc: "Creates a new UpliftApp with sensible defaults (1 worker, 1 MiB body limit)." },
+                    { sig: "workers(count: int) -> UpliftApp", desc: "Sets parallel SO_REUSEPORT upflow worker loop count (>= 1)." },
+                    { sig: "set(key: str, val: str) -> UpliftApp", desc: "Stores an app-level config value readable in handlers via c.config(key, fallback)." },
+                    { sig: "maxBody(bytes: int) -> UpliftApp", desc: "Sets maximum accepted HTTP request payload size in bytes." },
+                    { sig: "useCors(origin: str) -> UpliftApp", desc: "Enables CORS headers and automatic OPTIONS preflight responses." },
+                    { sig: "useSecurityHeaders() -> UpliftApp", desc: "Enables HSTS, nosniff, X-Frame-Options: DENY, and Referrer-Policy." },
+                    { sig: "useRateLimit(maxReqs: int, windowMs: int) -> UpliftApp", desc: "Enables a global fixed-window rate limiter across clients." },
+                    { sig: "useOpenApi(specPath: str, docsPath: str) -> UpliftApp", desc: "Mounts OpenAPI 3.1.0 JSON at specPath and interactive HTML explorer at docsPath." },
+                    { sig: "openApiInfo(title: str, version: str, desc: str, serverUrl: str) -> UpliftApp", desc: "Sets fallback OpenAPI info metadata (overridden by @apiInfo)." },
+                    { sig: "useStatic(prefix: str, dir: str) -> UpliftApp", desc: "Mounts zero-copy sendfile(2) static file serving under URL prefix." },
+                    { sig: "useStaticSpa(primaryDir: str, fallbackDir: str) -> UpliftApp", desc: "Mounts SPA static bundle serving with index.html fallback and ETag 304." },
+                    { sig: "group(prefix: str) -> AppGroup", desc: "Creates a fluent programmatic route group rooted at prefix." },
+                    { sig: "handle(req: HttpRequest) -> HttpResponse", desc: "Executes a single HttpRequest in-process without opening any TCP socket." },
+                    { sig: "bind(host: str, port: int) -> int", desc: "Binds the TCP listen socket (pass 0 for ephemeral OS-assigned port)." },
+                    { sig: "listen(host: str, port: int) -> int", desc: "Binds host:port, serves until SIGINT/SIGTERM, and closes cleanly." },
+                    { sig: "stop(reason: str)", desc: "Triggers cooperative graceful shutdown across all worker loops." },
+                    { sig: "close()", desc: "Releases listen socket, cancellation token, and atomic counters idempotently." }
+                ],
+                example: `import UpliftApp from uplift.app.app
+
+func main() {
+    UpliftApp()
+        .workers(4)
+        .useCors("*")
+        .useSecurityHeaders()
+        .useOpenApi("/openapi.json", "/docs")
+        .useStatic("/static", "./public")
+        .listen("127.0.0.1", 8080)
+}`
+            },
+            {
+                kind: "class",
+                name: "AppGroup",
+                sig: "class AppGroup",
+                summary: "Fluent, nestable route group for programmatic route registration on UpliftApp without raw integer handler IDs.",
+                methods: [
+                    { sig: "tag(t: str) -> AppGroup", desc: "Sets OpenAPI and telemetry tag for routes in this group." },
+                    { sig: "use(name: str) -> AppGroup", desc: "Attaches a named @middleware to every route in this group and child groups." },
+                    { sig: "intercept(name: str) -> AppGroup", desc: "Attaches a named @interceptor / @intercept.* hook to this group." },
+                    { sig: "rateLimit(rpm: int) -> AppGroup", desc: "Sets per-minute fixed-window rate limit for the group." },
+                    { sig: "group(subPrefix: str) -> AppGroup", desc: "Creates a nested child group inheriting prefix, middleware, and interceptors." },
+                    { sig: "get(subPath: str, handlerKey: str) -> AppGroup", desc: "Registers a GET route bound to an annotated callable key." },
+                    { sig: "post / put / patch / delete(subPath: str, handlerKey: str) -> AppGroup", desc: "Registers POST, PUT, PATCH, or DELETE routes on this group." }
+                ],
+                example: `v2 = app.group("/api/v2").tag("v2").use("auth").intercept("envelope")
+tasks = v2.group("/tasks")
+tasks.get("/:id", "TasksRoutes.getOne")`
+            },
+            {
+                kind: "class",
+                name: "AppEngine",
+                sig: "class AppEngine",
+                summary: "Compiled worker-local execution engine driving global @before hooks, route dispatch, @middleware, @interceptor unwinding, OpenAPI endpoints, and static/SPA fallback.",
+                methods: [
+                    { sig: "init(cfgJson: str)", desc: "Builds a worker-local AppEngine from serialized Sendable config JSON." },
+                    { sig: "execute(clientFd: int, req: HttpRequest, cancelHandle: int) -> Context", desc: "Executes one HTTP request through the full onion lifecycle." },
+                    { sig: "applyBaseHeaders(res: HttpResponse)", desc: "Applies configured CORS and hardened security headers." },
+                    { sig: "runAfterHooks(ctx: Context)", desc: "Executes global @after lifecycle telemetry hooks." }
+                ]
+            }
+        ]
+    },
+    {
+        slug: "app-context",
+        name: "uplift.app.context",
+        group: "Application & MVC",
+        source: "src/app/context.up",
+        summary: "Unified request/response Context passed to every @route.group handler, @middleware guard, and @interceptor hook.",
+        symbols: [
+            {
+                kind: "class",
+                name: "Context",
+                sig: "class Context",
+                summary: "Provides zero-boilerplate access to HTTP method, path, dynamic params, query strings, headers, JSON bodies, request-scoped locals, error state, and chainable responses.",
+                methods: [
+                    { sig: "method() -> str", desc: "Returns uppercase HTTP request verb (GET, POST, etc.)." },
+                    { sig: "path() -> str", desc: "Returns normalized URL path without query string." },
+                    { sig: "param(name: str) -> str", desc: "Returns matched dynamic :param or *wildcard segment value." },
+                    { sig: "paramOr(name: str, fallback: str) -> str", desc: "Returns matched path parameter or fallback when absent." },
+                    { sig: "query(name: str, fallback: str) -> str", desc: "Returns decoded query parameter value or fallback." },
+                    { sig: "header(name: str) -> str", desc: "Returns case-insensitive request header value." },
+                    { sig: "body() -> str", desc: "Returns raw HTTP request body string." },
+                    { sig: "jsonBody() -> Json", desc: "Parses the request body into an up Json tree." },
+                    { sig: "setLocal(key: str, val: str) / local(key: str, fallback: str) -> str", desc: "Stores and retrieves request-scoped locals (for example authenticated subject)." },
+                    { sig: "config(key: str, fallback: str) -> str", desc: "Reads an app-level configuration setting registered via app.set()." },
+                    { sig: "status(code: int) -> Context", desc: "Sets HTTP response status code fluently." },
+                    { sig: "setHeader(name: str, val: str) -> Context", desc: "Sets an outbound HTTP response header." },
+                    { sig: "json(payload: str) / text(payload: str) / html(payload: str)", desc: "Writes response body with appropriate Content-Type header." },
+                    { sig: "abort(statusCode: int, body: str)", desc: "Short-circuits middleware/handler pipeline with an immediate response." },
+                    { sig: "fail(msg: str) / clearError() -> Context / error() -> str", desc: "Marks or recovers an error state handled by @intercept.error hooks." }
+                ],
+                example: `@get("/users/:id")
+func getUser(c: Context) -> nil {
+    id = c.param("id")
+    fmt = c.query("format", "full")
+    caller = c.local("caller", "guest")
+    c.setHeader("X-Format", fmt)
+    c.status(200).json("{\\"id\\":\\"" + id + "\\",\\"caller\\":\\"" + caller + "\\"}")
+}`
+            }
+        ]
+    },
+    {
+        slug: "mvc-openapi",
+        name: "uplift.mvc.openapi",
+        group: "Application & MVC",
+        source: "src/mvc/openapi.up",
+        summary: "OpenAPI 3.1.0 (JSON Schema 2020-12) document generator and zero-CDN interactive /docs HTML explorer renderer.",
+        symbols: [
+            {
+                kind: "func",
+                name: "generateOpenApiJson",
+                sig: "func generateOpenApiJson(registry: MvcRegistry) -> str",
+                summary: "Compiles discovered @route.group endpoints, @apiParam, @apiRequestBody, @apiResponse, @apiSecurity, and @apiSchema DTO definitions into an OpenAPI 3.1.0 JSON specification.",
+                params: [
+                    { name: "registry", desc: "Populated MvcRegistry built from compile-time reflect annotations." }
+                ],
+                returns: "Valid OpenAPI 3.1.0 JSON document string."
+            },
+            {
+                kind: "func",
+                name: "generateOpenApiDocsHtml",
+                sig: "func generateOpenApiDocsHtml(specPath: str, title: str) -> str",
+                summary: "Renders the self-contained monochrome interactive /docs HTML console with sidebar search, Authorize modal, editable parameters, cURL export, and live Try-It-Out fetch execution.",
+                params: [
+                    { name: "specPath", desc: "Endpoint URL serving the OpenAPI JSON spec (for example /openapi.json)." },
+                    { name: "title", desc: "HTML page title displayed in the header." }
+                ],
+                returns: "Self-contained HTML document string requiring zero external CDN assets."
+            },
+            {
+                kind: "class",
+                name: "MvcRegistry",
+                sig: "class MvcRegistry",
+                summary: "Compile-time decorator registry (from uplift.mvc.mvc) holding discovered route specs, middleware mappings, interceptor stacks, and OpenAPI schema metadata.",
+                methods: [
+                    { sig: "discoverFromReflect()", desc: "Scans compile-time reflect.annotationsJson() and resolves parent group inheritance." },
+                    { sig: "routes() -> list<MvcRouteSpec>", desc: "Returns all normalized route specifications." }
+                ]
+            }
+        ]
+    },
+    {
+        slug: "routing-router",
+        name: "uplift.routing.router",
+        group: "Routing & Core",
+        source: "src/routing/router.up",
+        summary: "O(1) static route hash map, dynamic :param and *wildcard segment matcher, 405 Method Not Allowed detection, RouteGroup, and upquery introspection.",
+        symbols: [
+            {
+                kind: "class",
+                name: "Router",
+                sig: "class Router",
+                summary: "High-speed HTTP route dispatcher separating static paths (O(1) hash lookup) from dynamic parameterized patterns.",
+                methods: [
+                    { sig: "get / post / put / delete / patch(pattern: str, handlerId: int)", desc: "Registers an HTTP verb route mapped to a numeric handler ID." },
+                    { sig: "addRoute(method: str, pattern: str, handlerId: int, tag: str, rateLimit: int)", desc: "Registers a route with explicit OpenAPI tag and rate-limit metadata." },
+                    { sig: "matchRoute(method: str, path: str) -> RouteMatch", desc: "Matches incoming method and path, populating params map or methodNotAllowed + allowedMethods." },
+                    { sig: "routesForMethod(method: str) -> list<RouteMeta>", desc: "Queries registered routes for a specific HTTP verb using upquery." },
+                    { sig: "dynamicPatterns() -> list<str>", desc: "Returns all parameterized and wildcard route patterns." }
+                ],
+                example: `import Router, RouteGroup from uplift.routing.router
+
+router = Router()
+api = RouteGroup(router, "/api/v1", "users")
+api.get("/users/:id", 2)
+
+m = router.matchRoute("GET", "/api/v1/users/42")
+if m.matched { print(m.params["id"]) }`
+            },
+            {
+                kind: "class",
+                name: "RouteGroup",
+                sig: "class RouteGroup",
+                summary: "Prefixes and tags a set of routes registered against an underlying Router.",
+                methods: [
+                    { sig: "init(router: Router, prefix: str, tag: str)", desc: "Creates a scoped RouteGroup on router." },
+                    { sig: "get / post / put / delete(subPath: str, handlerId: int)", desc: "Registers prefixed routes under the group tag." }
+                ]
+            }
+        ]
+    },
+    {
+        slug: "middleware-middleware",
+        name: "uplift.middleware.middleware",
+        group: "Routing & Core",
+        source: "src/middleware/middleware.up",
+        summary: "Composable MiddlewarePipeline with CORS, hardened security headers, request IDs, payload caps, fixed-window RateLimiter, and upquery telemetry.",
+        symbols: [
+            {
+                kind: "class",
+                name: "MiddlewarePipeline",
+                sig: "class MiddlewarePipeline",
+                summary: "Chainable before/after request filter pipeline with built-in telemetry recording.",
+                methods: [
+                    { sig: "withCors(origin: str) -> MiddlewarePipeline", desc: "Attaches Access-Control-Allow-* headers and handles OPTIONS preflights." },
+                    { sig: "withRateLimit(maxReqs: int, windowMs: int) -> MiddlewarePipeline", desc: "Enforces per-client fixed-window request quotas (HTTP 429 on breach)." },
+                    { sig: "withMaxBodyBytes(bytes: int) -> MiddlewarePipeline", desc: "Rejects oversized request payloads with HTTP 413." },
+                    { sig: "runBefore(ctx: MiddlewareContext) -> bool", desc: "Runs pre-handler checks; returns false if the request was short-circuited." },
+                    { sig: "runAfter(ctx: MiddlewareContext, bytesSent: int) -> TelemetryRecord", desc: "Records status, latency, and byte count telemetry." },
+                    { sig: "slowestRequests(minUs: int, limit: int) -> list<TelemetryRecord>", desc: "Queries slowest requests above minUs microseconds via upquery." },
+                    { sig: "errorPaths() -> list<str>", desc: "Returns unique paths that returned HTTP 4xx/5xx responses." }
+                ]
+            },
+            {
+                kind: "class",
+                name: "RateLimiter",
+                sig: "class RateLimiter",
+                summary: "Lock-free fixed-window rate limiter tracking per-client request counts.",
+                methods: [
+                    { sig: "init(maxReqs: int, windowMs: int)", desc: "Creates a limiter allowing maxReqs requests per windowMs milliseconds." },
+                    { sig: "allow(clientKey: str) -> bool", desc: "Consumes one quota slot for clientKey; returns false when exceeded." }
+                ]
+            }
+        ]
+    },
+    {
+        slug: "core-cancel",
+        name: "uplift.core.cancel",
+        group: "Routing & Core",
+        source: "src/core/cancel.up",
+        summary: "Lock-free hierarchical CancelContext tokens, monotonic deadlines, client-disconnect probes, and GracefulShutdown request draining.",
+        symbols: [
+            {
+                kind: "class",
+                name: "CancelContext",
+                sig: "class CancelContext",
+                summary: "Cooperative cancellation context supporting parent-child propagation, monotonic nanosecond deadlines, peer socket probes, and automatic with cleanup.",
+                methods: [
+                    { sig: "deriveChild() -> CancelContext", desc: "Creates a linked child context cancelled automatically when parent cancels." },
+                    { sig: "deriveTimeout(timeoutMs: int) -> CancelContext", desc: "Creates a linked child context with a monotonic millisecond deadline." },
+                    { sig: "isCancelled() -> bool", desc: "Checks self, ancestors, deadline expiry, and optional peer disconnect." },
+                    { sig: "reason() -> str", desc: "Returns active reason (deadline_exceeded, client_disconnected, shutdown, or custom)." },
+                    { sig: "remainingMs() -> int", desc: "Returns remaining milliseconds before deadline, -1 if unbounded, or 0 if expired." },
+                    { sig: "trigger() / triggerWithReason(reason: str)", desc: "Triggers cancellation immediately across this context and all descendants." },
+                    { sig: "close()", desc: "Releases native atomic token handle idempotently." }
+                ],
+                example: `import newCancelContext from uplift.core.cancel
+
+with newCancelContext() as root {
+    with root.deriveTimeout(250) as req {
+        if !req.isCancelled() {
+            print("remaining:", req.remainingMs())
+        }
+    }
+}`
+            },
+            {
+                kind: "class",
+                name: "GracefulShutdown",
+                sig: "class GracefulShutdown",
+                summary: "Coordinates zero-drop server shutdown and tracks active in-flight requests across multi-worker upflow threads.",
+                methods: [
+                    { sig: "enterRequest() -> bool", desc: "Increments in-flight counter unless draining has started (returns false -> 503)." },
+                    { sig: "leaveRequest()", desc: "Decrements in-flight request counter (pair with out { gs.leaveRequest() })." },
+                    { sig: "beginDrain(reason: str)", desc: "Marks server draining and triggers root cancellation token." },
+                    { sig: "inFlight() -> int", desc: "Returns current active request count across all workers." }
+                ]
+            },
+            {
+                kind: "func",
+                name: "newCancelContext",
+                sig: "func newCancelContext() -> CancelContext",
+                summary: "Allocates a new root CancelContext backed by a Sendable lock-free atomic token.",
+                returns: "Owned root CancelContext ready for use in a with block."
+            }
+        ]
+    },
+    {
+        slug: "protocol-http",
+        name: "uplift.protocol.http_codec",
+        group: "Protocols",
+        source: "src/protocol/http_codec.up & http_parser.up",
+        summary: "Zero-copy StrSpan HTTP/1.1 parser and fluent HttpResponse builder writing headers and body in one vectored writev2Fd syscall.",
+        symbols: [
+            {
+                kind: "func",
+                name: "parseHttpRequest",
+                sig: "func parseHttpRequest(raw: str, maxBodyBytes: int) -> HttpRequest",
+                summary: "Parses an HTTP/1.1 request line, headers, query parameters, and body using zero-copy StrSpan slicing without intermediate heap allocations.",
+                params: [
+                    { name: "raw", desc: "Raw wire bytes received from client socket." },
+                    { name: "maxBodyBytes", desc: "Maximum permitted Content-Length body size." }
+                ],
+                returns: "Parsed HttpRequest record with valid/complete status flags."
+            },
+            {
+                kind: "class",
+                name: "HttpResponse",
+                sig: "class HttpResponse",
+                summary: "Chainable HTTP/1.1 response builder flushing headers and body via vectored writev2Fd.",
+                methods: [
+                    { sig: "status(code: int) -> HttpResponse", desc: "Sets HTTP status code (200, 201, 404, etc.)." },
+                    { sig: "header(name: str, val: str) -> HttpResponse", desc: "Appends an HTTP response header." },
+                    { sig: "etag(tag: str) -> HttpResponse", desc: "Sets a weak/strong ETag header." },
+                    { sig: "json(body: str) / text(body: str) / html(body: str) -> HttpResponse", desc: "Sets Content-Type and response payload." },
+                    { sig: "formatHeaderBlock(bodyLen: int) -> str", desc: "Serializes the HTTP/1.1 status line and header block." },
+                    { sig: "writeToFd(clientFd: int) -> int", desc: "Writes header block and body together via vectored writev2Fd." }
+                ],
+                example: `import HttpResponse from uplift.protocol.http_codec
+
+res = HttpResponse()
+    .status(201)
+    .header("X-Version", "1")
+    .etag("v1-42")
+    .json("{\\"created\\":true}")
+res.writeToFd(clientFd)`
+            }
+        ]
+    },
+    {
+        slug: "protocol-socket",
+        name: "uplift.protocol.socket",
+        group: "Protocols",
+        source: "src/protocol/socket.up",
+        summary: "RFC 6455 WebSocket handshake, frame codec, WsHub room manager with 7 targeted cast modes, WsSession RAII wrapper, and TcpSocket / UdpSocket.",
+        symbols: [
+            {
+                kind: "class",
+                name: "WsHub",
+                sig: "class WsHub",
+                summary: "Manages connected WebSocket clients and named rooms, pre-encoding RFC 6455 wire frames once per fan-out and pruning disconnected peers automatically.",
+                methods: [
+                    { sig: "openSession(ws: WsConn, initialRoom: str) -> WsSession", desc: "Registers ws, joins initialRoom, and returns a with-compatible RAII session." },
+                    { sig: "unicast / unicastEvent / unicastJson / unicastBinary", desc: "Sends a frame directly to one client ID." },
+                    { sig: "broadcast / broadcastEvent / broadcastJson / broadcastExcept", desc: "Fans out frames to all connected clients (optionally excluding sender)." },
+                    { sig: "roomcast / roomcastEvent / roomcastBinary / roomcastExcept", desc: "Fans out frames to every member of a named room." },
+                    { sig: "multicast(ids: list<str>, payload: str)", desc: "Delivers deduplicated messages to an explicit list of client IDs." },
+                    { sig: "multicastRooms(rooms: list<str>, excludeId: str, payload: str)", desc: "Delivers once per unique member across multiple overlapping rooms." },
+                    { sig: "members(room: str) / roomsOf(id: str) / roomCount() -> int", desc: "Inspects live room membership and counts." },
+                    { sig: "disconnect(id: str) / close()", desc: "Removes client from all rooms and closes sockets cleanly." }
+                ],
+                example: `import WsHub, wsAccept from uplift.protocol.socket
+
+wsOpt = wsAccept(userId, clientFd, wsKey)
+if wsOpt != nil {
+    with hub.openSession(wsOpt.expect("ws"), "lobby") as sess {
+        sess.roomcastOthers("lobby", "{\\"event\\":\\"join\\"}")
+        while sess.isOpen() {
+            msg = sess.recv()
+            if msg == nil { break }
+            sess.roomcastOthers("lobby", msg.expect("msg").data)
+        }
+    }
+}`
+            },
+            {
+                kind: "class",
+                name: "WsConn",
+                sig: "class WsConn",
+                summary: "Single RFC 6455 WebSocket connection supporting blocking recv(), batched epoll pollMessages(max), structured JSON/Map/list senders, and automatic Ping/Pong handling.",
+                methods: [
+                    { sig: "isOpen() -> bool", desc: "Returns true while the connection remains open." },
+                    { sig: "recv() -> WsMessage?", desc: "Reads next complete message, answering Ping with Pong automatically." },
+                    { sig: "pollMessages(maxBatch: int) -> list<WsMessage>", desc: "Non-blocking drain of up to maxBatch coalesced frames for epoll reactors." },
+                    { sig: "sendText / sendBinary / sendJson / sendMap / sendList / sendEvent", desc: "Encodes and writes structured WebSocket frames." },
+                    { sig: "close()", desc: "Sends RFC 6455 Close frame and closes underlying socket descriptor." }
+                ]
+            },
+            {
+                kind: "class",
+                name: "TcpSocket",
+                sig: "class TcpSocket",
+                summary: "RAII wrapper around a raw TCP socket file descriptor with read, writeAll, WebSocket frame helpers, and close().",
+                methods: [
+                    { sig: "read(maxBytes: int) -> str", desc: "Reads up to maxBytes from the TCP stream." },
+                    { sig: "writeAll(data: str) -> int", desc: "Writes all bytes reliably to the TCP stream." },
+                    { sig: "close()", desc: "Closes the socket file descriptor idempotently." }
+                ]
+            },
+            {
+                kind: "class",
+                name: "UdpSocket",
+                sig: "class UdpSocket",
+                summary: "RAII UDP datagram endpoint supporting recv(maxBytes) and sendTo(host, port, data)."
+            }
+        ]
+    },
+    {
+        slug: "protocol-sse",
+        name: "uplift.protocol.sse",
+        group: "Protocols",
+        source: "src/protocol/sse.up",
+        summary: "WHATWG Server-Sent Events streams, SseBroker topic pub/sub with Last-Event-ID replay, heartbeats, and lazy stackful side coroutine generators.",
+        symbols: [
+            {
+                kind: "class",
+                name: "SseBroker",
+                sig: "class SseBroker",
+                summary: "Topic-scoped SSE pub/sub broker maintaining bounded replay ring buffers for reconnecting EventSource browsers and auto-pruning disconnected peers.",
+                methods: [
+                    { sig: "init(historyLimit: int)", desc: "Creates a broker retaining up to historyLimit events per topic." },
+                    { sig: "joinTopic(topic: str, fd: int, lastEventId: int) -> int", desc: "Subscribes fd to topic and replays missed events newer than lastEventId." },
+                    { sig: "publishTopic(topic: str, eventType: str, data: str) -> int", desc: "Publishes an event to every subscriber on topic." },
+                    { sig: "publishTopicMap(topic: str, eventType: str, fields: Map<str,str>) -> int", desc: "Encodes a Map as JSON and fans out to topic subscribers." },
+                    { sig: "broadcastHeartbeat() -> int", desc: "Sends `: heartbeat` keep-alive frames to keep proxies open." },
+                    { sig: "unsubscribe(fd: int) / close()", desc: "Removes client subscription and cleans up broker resources." }
+                ],
+                example: `import SseBroker, parseLastEventId from uplift.protocol.sse
+
+with SseBroker(128) as broker {
+    lastId = parseLastEventId(req.header("last-event-id"))
+    broker.joinTopic("orders", clientFd, lastId)
+    out { broker.unsubscribe(clientFd) }
+    broker.publishTopic("orders", "shipped", "{\\"id\\":42}")
+}`
+            },
+            {
+                kind: "class",
+                name: "SseStream",
+                sig: "class SseStream",
+                summary: "Single-client RAII SSE stream writer opened via openSseStream(fd, corsOrigin).",
+                methods: [
+                    { sig: "isOpen() -> bool", desc: "Returns true while client socket stays writable." },
+                    { sig: "send(eventType: str, data: str) -> bool", desc: "Emits a named SSE event with auto-incrementing ID." },
+                    { sig: "sendJson(eventType: str, val: Json) -> bool", desc: "Serializes a Json value as an SSE event." },
+                    { sig: "sendRetry(ms: int) -> bool", desc: "Sends a browser EventSource reconnect interval hint." }
+                ]
+            },
+            {
+                kind: "func",
+                name: "pumpSseSideStream",
+                sig: "func pumpSseSideStream(clientFd: int, stream: Side<str>, cancelHandle: int) -> int",
+                summary: "Pumps lazily yielded SSE frames from a stackful side coroutine onto clientFd while respecting cooperative cancellation.",
+                returns: "Total number of SSE frames flushed to clientFd."
+            }
+        ]
+    },
+    {
+        slug: "runtime-server",
+        name: "uplift.runtime.server",
+        group: "Runtime",
+        source: "src/runtime/server.up & runtime/static_files.up",
+        summary: "Multi-worker SO_REUSEPORT UpliftServer orchestrator, live lock-free ServerStats telemetry, and zero-copy StaticFileCache.",
+        symbols: [
+            {
+                kind: "class",
+                name: "UpliftServer",
+                sig: "class UpliftServer",
+                summary: "High-level multi-worker web and socket server orchestrator built on upflow, SO_REUSEPORT, asyncio reactors, and graceful signal handling.",
+                methods: [
+                    { sig: "bind() -> int", desc: "Binds the primary non-blocking listening socket and resolves ephemeral ports." },
+                    { sig: "serveBlocking(watchSignals: bool) -> int", desc: "Runs parallel upflow workers until cancelled or SIGINT/SIGTERM arrives." },
+                    { sig: "stop(reason: str)", desc: "Triggers cooperative cancellation and wakes all worker eventfd loops." },
+                    { sig: "stats() -> ServerStats", desc: "Captures a thread-safe snapshot of requestsTotal, activeConns, and RSS." },
+                    { sig: "close()", desc: "Closes all sockets, eventfds, and atomic telemetry handles idempotently." }
+                ],
+                example: `import newHttpServer from uplift.runtime.server
+
+with newHttpServer("127.0.0.1", 8080, 4) as srv {
+    srv.config.staticRoot = "./public"
+    srv.bind()
+    srv.serveBlocking(true)
+}`
+            },
+            {
+                kind: "func",
+                name: "newHttpServer",
+                sig: "func newHttpServer(host: str, port: int, workers: int) -> UpliftServer",
+                summary: "Factory creating a multi-worker HTTP/REST/SSE/WebSocket UpliftServer (pass workers <= 0 to auto-detect os.cpuCount()).",
+                returns: "Configured UpliftServer instance ready for with cleanup."
+            },
+            {
+                kind: "func",
+                name: "newTcpEchoServer",
+                sig: "func newTcpEchoServer(host: str, port: int, workers: int) -> UpliftServer",
+                summary: "Factory creating a raw non-blocking multi-worker TCP Echo server capable of 117,423 msg/s.",
+                returns: "Configured TCP Echo UpliftServer instance."
+            },
+            {
+                kind: "class",
+                name: "StaticFileCache",
+                sig: "class StaticFileCache",
+                summary: "Worker-local static file cache (from uplift.runtime.static_files) combining in-memory hot caching (<256 KiB), kernel sendfile(2), ETag 304, and Range 206."
+            }
+        ]
+    },
+    {
+        slug: "security-auth",
+        name: "uplift.security.jwt & oauth2",
+        group: "Security, MCP & Testing",
+        source: "src/security/jwt.up & security/oauth2.up",
+        summary: "Constant-time RFC 7519 HS256 JWT signing/verification and RFC 6749/7009/7636/7662/8414 OAuth 2.0 authorization server.",
+        symbols: [
+            {
+                kind: "class",
+                name: "JwtService",
+                sig: "class JwtService",
+                summary: "Signs and verifies HS256 JWT tokens using crypto.constEq, rejecting alg: none and enforcing exp, nbf, iss, aud, and jti revocation checks.",
+                methods: [
+                    { sig: "init(cfg: JwtConfig)", desc: "Initializes JWT signer/verifier from secret, issuer, audience, and TTL." },
+                    { sig: "sign(claims: JwtClaims) -> str", desc: "Produces a compact signed HS256 JWT string." },
+                    { sig: "verify(token: str) -> JwtVerifyResult", desc: "Validates signature, algorithm pin, temporal bounds, and claims." }
+                ]
+            },
+            {
+                kind: "func",
+                name: "authenticateBearer",
+                sig: "func authenticateBearer(jwt: JwtService, authHeader: str, requiredScopes: list<str>) -> JwtVerifyResult",
+                summary: "Extracts a Bearer token from an Authorization header, verifies its HS256 signature and claims, and confirms every required scope is granted.",
+                returns: "JwtVerifyResult with ok flag, error string, and decoded JwtClaims."
+            },
+            {
+                kind: "class",
+                name: "OAuth2Provider",
+                sig: "class OAuth2Provider",
+                summary: "Full OAuth 2.0 server supporting Client Credentials, Authorization Code with PKCE S256, rotating refresh tokens, introspection, and jti revocation.",
+                methods: [
+                    { sig: "registerClient(client: OAuthClient)", desc: "Registers a confidential or public PKCE OAuth 2.0 client." },
+                    { sig: "handleTokenRequest(body: str, authHeader: str) -> HttpResponse", desc: "Issues access/refresh tokens for supported grant types." },
+                    { sig: "handleIntrospect(token: str) -> HttpResponse", desc: "Returns RFC 7662 active status and claims." },
+                    { sig: "handleRevoke(token: str) -> HttpResponse", desc: "Revokes refresh tokens or active JWT jti entries immediately." }
+                ]
+            }
+        ]
+    },
+    {
+        slug: "mcp-mcp",
+        name: "uplift.mcp.mcp",
+        group: "Security, MCP & Testing",
+        source: "src/mcp/mcp.up",
+        summary: "Native Model Context Protocol (MCP 2025-03-26) JSON-RPC 2.0 server over Streamable HTTP (POST /mcp) and stdio (uplift mcp).",
+        symbols: [
+            {
+                kind: "class",
+                name: "McpServer",
+                sig: "class McpServer",
+                summary: "Registry and JSON-RPC 2.0 dispatcher for MCP tools, resources, and parameterized prompt templates.",
+                methods: [
+                    { sig: "init(name: str, version: str)", desc: "Creates an MCP server advertising protocol version 2025-03-26." },
+                    { sig: "registerTool(spec: McpToolSpec)", desc: "Registers a callable tool with JSON Schema inputSchema." },
+                    { sig: "registerResource(spec: McpResourceSpec)", desc: "Registers a URI-addressable readable resource." },
+                    { sig: "registerPrompt(spec: McpPromptSpec)", desc: "Registers a reusable prompt template supporting {{arg}} interpolation." },
+                    { sig: "handleHttpPost(body: str, sessionId: str) -> McpHttpResponse", desc: "Dispatches Streamable HTTP single or batch JSON-RPC 2.0 payloads." },
+                    { sig: "serveStdio()", desc: "Runs newline-delimited JSON-RPC 2.0 over stdin/stdout for local AI hosts." }
+                ],
+                example: `import McpServer, McpToolSpec from uplift.mcp.mcp
+
+srv = McpServer("orders-mcp", "1.0.0")
+srv.registerTool(McpToolSpec("lookup_order", "Fetch order status", "{\\"type\\":\\"object\\"}"))
+srv.serveStdio()`
+            },
+            {
+                kind: "class",
+                name: "McpToolSpec",
+                sig: "class McpToolSpec",
+                summary: "Descriptor for a single MCP tool exposed via tools/list and invoked via tools/call."
+            },
+            {
+                kind: "class",
+                name: "McpResourceSpec",
+                sig: "class McpResourceSpec",
+                summary: "Descriptor for a single MCP resource exposed via resources/list and resources/read."
+            }
+        ]
+    },
+    {
+        slug: "testing-testing",
+        name: "uplift.testing.testing",
+        group: "Security, MCP & Testing",
+        source: "src/testing/testing.up",
+        summary: "Zero-socket TestApp, live TCP TestClient (HTTP/OAuth/MCP/SSE/WS), fluent TestResponse assertions, MockResponse stubs, and TestRouterHarness.",
+        symbols: [
+            {
+                kind: "class",
+                name: "TestApp",
+                sig: "class TestApp",
+                summary: "Zero-socket in-process test client wrapping UpliftApp directly in memory.",
+                methods: [
+                    { sig: "withHeader(k: str, v: str) / withBearer(tok: str) -> TestApp", desc: "Attaches default headers or Bearer tokens to subsequent requests." },
+                    { sig: "withJwt(jwt: JwtService, sub: str, scope: str) -> TestApp", desc: "Signs and attaches a fresh HS256 JWT automatically." },
+                    { sig: "withMock(spy: Mock) -> TestApp", desc: "Records request invocations on an up mock.fn(...) spy handle." },
+                    { sig: "get / postJson / putJson / patchJson / delete -> TestResponse", desc: "Executes an in-process request and returns an assertable TestResponse." }
+                ],
+                example: `TestApp(app)
+    .withJwt(jwt, "user:ada", "read write")
+    .get("/api/secure")
+    .assertOk()
+    .assertJsonPathStr("sub", "user:ada")`
+            },
+            {
+                kind: "class",
+                name: "TestClient",
+                sig: "class TestClient",
+                summary: "Live TCP end-to-end test client covering HTTP/1.1, OAuth 2.0 Client Credentials, Streamable HTTP MCP, SSE frame reading, and WebSocket echo.",
+                methods: [
+                    { sig: "authenticateClientCredentials(id: str, secret: str, scope: str)", desc: "Acquires an HS256 JWT from POST /oauth/token and stores it as default Bearer auth." },
+                    { sig: "mcpCall(id: int, method: str, paramsJson: str) -> TestResponse", desc: "Sends a JSON-RPC 2.0 request to POST /mcp." },
+                    { sig: "mcpCallTool(name: str, argsJson: str) -> TestResponse", desc: "Invokes an MCP tool via tools/call." },
+                    { sig: "readSseFrames(path: str, count: int) -> list<str>", desc: "Connects to an SSE endpoint and collects count event frames." },
+                    { sig: "wsEcho(path: str, payload: str) -> str", desc: "Upgrades to RFC 6455 WebSocket, sends payload, and returns echoed reply." }
+                ]
+            },
+            {
+                kind: "class",
+                name: "TestResponse",
+                sig: "class TestResponse",
+                summary: "Chainable HTTP response assertion builder supporting status, headers, latency bounds, and dotted nested JSON path checks.",
+                methods: [
+                    { sig: "assertOk / assertCreated / assertUnauthorized / assertForbidden / assertNotFound", desc: "Asserts exact HTTP status codes fluently." },
+                    { sig: "assertLatencyUnderMs(maxMs: int) -> TestResponse", desc: "Verifies request round-trip stayed within maxMs milliseconds." },
+                    { sig: "assertJsonPathStr / assertJsonPathInt / assertJsonPathBool / assertJsonLen", desc: "Traverses dotted paths such as items.0.id and asserts values or array lengths." }
+                ]
+            },
+            {
+                kind: "class",
+                name: "TestRouterHarness",
+                sig: "class TestRouterHarness",
+                summary: "Zero-socket harness asserting Router matches, 404/405 responses, and MiddlewarePipeline execution."
+            }
+        ]
+    }
+]
+
+export func findUpliftRefModule(slug) {
+    for (let i = 0; i < UPLIFT_REF_MODULES.length; i = i + 1) {
+        if UPLIFT_REF_MODULES[i].slug === slug {
+            return UPLIFT_REF_MODULES[i]
+        }
+    }
+    return UPLIFT_REF_MODULES[0]
+}

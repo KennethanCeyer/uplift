@@ -1,0 +1,224 @@
+import { useEffect, useState } from 'react'
+import { REF_GROUPS, UPLIFT_REF_MODULES, findUpliftRefModule } from '../data/reference.upx'
+import { CodeBlock } from '../components/CodeBlock.upx'
+
+const KIND_FILTERS = ["all", "class", "func"]
+
+export func ReferencePage({ slug, navigate, openPlaygroundWith }) {
+    const [query, setQuery] = useState("")
+    const [kindFilter, setKindFilter] = useState("all")
+    const [mobileModulesOpen, setMobileModulesOpen] = useState(false)
+    const mod = findUpliftRefModule(slug || "app-app")
+    const [activeSym, setActiveSym] = useState(mod.symbols.length > 0 ? mod.symbols[0].name : "")
+
+    useEffect(() => {
+        setActiveSym(mod.symbols.length > 0 ? mod.symbols[0].name : "")
+        if typeof window === "undefined" { return }
+        const onScroll = () => {
+            let current = mod.symbols.length > 0 ? mod.symbols[0].name : ""
+            for (let i = 0; i < mod.symbols.length; i = i + 1) {
+                const el = document.getElementById(mod.symbols[i].name)
+                if el && el.getBoundingClientRect().top <= 140 {
+                    current = mod.symbols[i].name
+                }
+            }
+            setActiveSym(current)
+        }
+        window.addEventListener("scroll", onScroll, { passive: true })
+        return () => window.removeEventListener("scroll", onScroll)
+    }, [mod.slug])
+
+    const q = query.trim().toLowerCase()
+    const visibleSymbols = mod.symbols.filter((sym) => {
+        if kindFilter !== "all" && sym.kind !== kindFilter { return false }
+        if q === "" { return true }
+        if sym.name.toLowerCase().indexOf(q) >= 0 { return true }
+        if sym.sig.toLowerCase().indexOf(q) >= 0 { return true }
+        if sym.summary.toLowerCase().indexOf(q) >= 0 { return true }
+        if sym.methods {
+            for (let i = 0; i < sym.methods.length; i = i + 1) {
+                if sym.methods[i].sig.toLowerCase().indexOf(q) >= 0 || sym.methods[i].desc.toLowerCase().indexOf(q) >= 0 {
+                    return true
+                }
+            }
+        }
+        return false
+    })
+
+    const goMod = (targetSlug) => {
+        setMobileModulesOpen(false)
+        navigate("/reference/" + targetSlug)
+    }
+
+    return <div className="docs-shell">
+        <div className="docs-mobile-bar">
+            <button
+                type="button"
+                className="docs-mobile-toggle"
+                aria-expanded={mobileModulesOpen}
+                onClick={() => setMobileModulesOpen((prev) => !prev)}
+            >
+                <span className="docs-mobile-toggle-left">
+                    <i className={mobileModulesOpen ? "ri-close-line" : "ri-code-s-slash-line"} aria-hidden="true" />
+                    <code>{mod.name}</code>
+                </span>
+                <span className="docs-mobile-toggle-right">
+                    <span>Modules</span>
+                    <i className={mobileModulesOpen ? "ri-arrow-up-s-line" : "ri-arrow-down-s-line"} aria-hidden="true" />
+                </span>
+            </button>
+            {mobileModulesOpen && <div className="docs-mobile-drawer">
+                {REF_GROUPS.map((grp) => {
+                    const items = UPLIFT_REF_MODULES.filter((m) => m.group === grp)
+                    if items.length === 0 { return null }
+                    return <div key={grp} className="docs-group">
+                        <p className="docs-group-label">{grp}</p>
+                        {items.map((item) => <button
+                            key={item.slug}
+                            type="button"
+                            className={item.slug === mod.slug ? "docs-nav-btn is-active" : "docs-nav-btn"}
+                            onClick={() => goMod(item.slug)}
+                        >
+                            <span>{item.name}</span>
+                        </button>)}
+                    </div>
+                })}
+            </div>}
+        </div>
+
+        <aside className="docs-sidebar" aria-label="API reference modules">
+            <div className="docs-search-box">
+                <i className="ri-search-line" aria-hidden="true" />
+                <input
+                    type="search"
+                    className="docs-search-input"
+                    placeholder="Filter symbols..."
+                    value={query}
+                    onChange={(e) => setQuery(e.target.value)}
+                    aria-label="Filter API symbols"
+                />
+            </div>
+
+            {REF_GROUPS.map((grp) => {
+                const items = UPLIFT_REF_MODULES.filter((m) => m.group === grp)
+                if items.length === 0 { return null }
+                return <div key={grp} className="docs-group">
+                    <p className="docs-group-label">{grp}</p>
+                    {items.map((item) => <button
+                        key={item.slug}
+                        type="button"
+                        className={item.slug === mod.slug ? "docs-nav-btn is-active" : "docs-nav-btn"}
+                        onClick={() => goMod(item.slug)}
+                    >
+                        <span className="ref-nav-mono">{item.name}</span>
+                    </button>)}
+                </div>
+            })}
+        </aside>
+
+        <article className="docs-article">
+            <p className="section-eyebrow">{mod.group}</p>
+            <h1><code>{mod.name}</code></h1>
+            <p className="docs-lead">{mod.summary}</p>
+
+            <div className="ref-toolbar">
+                <span className="ref-source-pill">Source: <code>{mod.source}</code></span>
+                <div className="ref-kind-tabs" role="tablist" aria-label="Filter by symbol kind">
+                    {KIND_FILTERS.map((k) => <button
+                        key={k}
+                        type="button"
+                        role="tab"
+                        aria-selected={kindFilter === k}
+                        className={kindFilter === k ? "ref-kind-btn is-active" : "ref-kind-btn"}
+                        onClick={() => setKindFilter(k)}
+                    >
+                        {k === "all" ? "All" : k}
+                    </button>)}
+                </div>
+            </div>
+
+            <div className="docs-note" style={{ marginBottom: "24px" }}>
+                <i className="ri-file-code-line" aria-hidden="true" />
+                <div>
+                    Every module in <code className="inline-code">uplift/src/</code> carries 100% docstring coverage. Browse the complete generated Markdown reference on{" "}
+                    <a
+                        href="https://github.com/KennethanCeyer/uplift/blob/main/docs/REFERENCE.md"
+                        className="inline-link"
+                        target="_blank"
+                        rel="noopener noreferrer"
+                    >
+                        GitHub (docs/REFERENCE.md)
+                    </a>.
+                </div>
+            </div>
+
+            {visibleSymbols.length === 0 && <p style={{ color: "var(--text-secondary)" }}>No symbols match your filter in this module.</p>}
+
+            {visibleSymbols.map((sym) => <section key={sym.name} id={sym.name} className="ref-card">
+                <div className="ref-card-head">
+                    <span className="ref-card-title">
+                        <span className="ref-kind-badge">{sym.kind}</span>
+                        <code>{sym.name}</code>
+                    </span>
+                </div>
+                <pre className="ref-sig-pre"><code>{sym.sig}</code></pre>
+                <p className="ref-card-summary">{sym.summary}</p>
+
+                {sym.params && sym.params.length > 0 && <div style={{ overflowX: "auto" }}>
+                    <table className="docs-table ref-table-compact">
+                        <thead>
+                            <tr>
+                                <th>Parameter</th>
+                                <th>Description</th>
+                            </tr>
+                        </thead>
+                        <tbody>
+                            {sym.params.map((p) => <tr key={p.name}>
+                                <td><code className="inline-code">{p.name}</code></td>
+                                <td>{p.desc}</td>
+                            </tr>)}
+                        </tbody>
+                    </table>
+                </div>}
+
+                {sym.methods && sym.methods.length > 0 && <div style={{ overflowX: "auto" }}>
+                    <table className="docs-table ref-table-compact">
+                        <thead>
+                            <tr>
+                                <th>Method</th>
+                                <th>Description</th>
+                            </tr>
+                        </thead>
+                        <tbody>
+                            {sym.methods.map((m) => <tr key={m.sig}>
+                                <td><code className="inline-code">{m.sig}</code></td>
+                                <td>{m.desc}</td>
+                            </tr>)}
+                        </tbody>
+                    </table>
+                </div>}
+
+                {sym.returns && <p className="ref-returns"><strong>Returns:</strong> {sym.returns}</p>}
+
+                {sym.example && <CodeBlock
+                    title={sym.name + ".up"}
+                    lang="up"
+                    code={sym.example}
+                    actionLabel={openPlaygroundWith ? "Try in Playground" : undefined}
+                    onAction={openPlaygroundWith ? () => openPlaygroundWith("users_get", "pipeline") : undefined}
+                />}
+            </section>)}
+        </article>
+
+        <aside className="docs-toc" aria-label="Symbols in module">
+            <p className="docs-toc-title">Symbols</p>
+            {visibleSymbols.map((sym) => <a
+                key={sym.name}
+                href={"#" + sym.name}
+                className={activeSym === sym.name ? "docs-toc-link is-active" : "docs-toc-link"}
+            >
+                {sym.name}
+            </a>)}
+        </aside>
+    </div>
+}

@@ -22,13 +22,15 @@ export func Footer({ navigate }) {
         <div className="footer-inner">
             <div className="footer-top">
                 <div>
-                    <strong>uplift</strong> | Apache-2.0. Built for up, rendered with .upx.
+                    <strong>uplift</strong> | Native Web Framework for up. Apache-2.0.
                 </div>
                 <div className="footer-links">
+                    <a href="/docs/quickstart" onClick={(e) => go(e, "/docs/quickstart")}>Quickstart</a>
                     <a href="/install" onClick={(e) => go(e, "/install")}>Install</a>
                     <a href="/docs" onClick={(e) => go(e, "/docs")}>Docs</a>
+                    <a href="/reference" onClick={(e) => go(e, "/reference")}>Reference</a>
                     <a href="/benchmarks" onClick={(e) => go(e, "/benchmarks")}>Benchmarks</a>
-                    <a href="/playground" onClick={(e) => go(e, "/playground")}>Simulator</a>
+                    <a href="/playground" onClick={(e) => go(e, "/playground")}>Playground</a>
                     <a href="https://github.com/KennethanCeyer/uplift" target="_blank" rel="noopener noreferrer">GitHub</a>
                 </div>
             </div>

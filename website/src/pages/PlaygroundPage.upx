@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react'
 import { SIM_PRESETS } from '../data/simulator.upx'
 import { runPipelineSimulation } from '../lib/pipelineSim.upx'
 import { CodeBlock } from '../components/CodeBlock.upx'
+import { OpenApiPreview } from '../components/OpenApiPreview.upx'
 
 func findPreset(id) {
     for (let i = 0; i < SIM_PRESETS.length; i = i + 1) {
@@ -12,8 +13,9 @@ func findPreset(id) {
     return SIM_PRESETS[0]
 }
 
-export func PlaygroundPage({ initialPresetId }) {
+export func PlaygroundPage({ initialPresetId, initialTab }) {
     const startPreset = findPreset(initialPresetId || "users_get")
+    const [mode, setMode] = useState(initialTab === "openapi" ? "openapi" : "pipeline")
     const [presetId, setPresetId] = useState(startPreset.id)
     const [method, setMethod] = useState(startPreset.method)
     const [path, setPath] = useState(startPreset.path)
@@ -37,6 +39,12 @@ export func PlaygroundPage({ initialPresetId }) {
             setHighlightStep(-1)
         }
     }
+
+    useEffect(() => {
+        if initialTab === "openapi" || initialTab === "pipeline" {
+            setMode(initialTab)
+        }
+    }, [initialTab])
 
     useEffect(() => {
         if initialPresetId && initialPresetId !== "" {
@@ -157,217 +165,242 @@ export func PlaygroundPage({ initialPresetId }) {
 
     return <div className="section-tight">
         <div className="container">
-            <p className="section-eyebrow">Interactive Client-Side Simulator</p>
-            <h1 className="section-title">HTTP Request & Interceptor Pipeline</h1>
+            <p className="section-eyebrow">Interactive Playground</p>
+            <h1 className="section-title">Explore uplift in your browser</h1>
             <p className="section-lead" style={{ marginBottom: "20px" }}>
-                Select a preset or customize the HTTP request, toggle auth headers and middleware, and watch requests traverse uplift's onion lifecycle in real time with zero server calls.
+                Step through uplift's onion middleware and interceptor pipeline or test endpoints live inside the built-in OpenAPI 3.1.0 explorer with zero server setup.
             </p>
 
-            <div className="pg-presets" role="group" aria-label="Request presets">
-                {SIM_PRESETS.map((p) => <button
-                    key={p.id}
-                    type="button"
-                    className={presetId === p.id ? "preset-pill is-active" : "preset-pill"}
-                    onClick={() => selectPreset(p)}
-                >
-                    <i className="ri-arrow-right-circle-line" aria-hidden="true" />
-                    <span>{p.label}</span>
-                </button>)}
+            <div className="pg-mode-bar">
+                <div className="tab-strip" role="tablist" aria-label="Playground mode">
+                    <button
+                        type="button"
+                        role="tab"
+                        aria-selected={mode === "pipeline"}
+                        className={mode === "pipeline" ? "tab-btn is-active" : "tab-btn"}
+                        onClick={() => setMode("pipeline")}
+                    >
+                        <i className="ri-git-commit-line" aria-hidden="true" />
+                        <span>HTTP Request Pipeline</span>
+                    </button>
+                    <button
+                        type="button"
+                        role="tab"
+                        aria-selected={mode === "openapi"}
+                        className={mode === "openapi" ? "tab-btn is-active" : "tab-btn"}
+                        onClick={() => setMode("openapi")}
+                    >
+                        <i className="ri-file-list-3-line" aria-hidden="true" />
+                        <span>OpenAPI 3.1.0 Explorer (/docs)</span>
+                    </button>
+                </div>
             </div>
 
-            <div className="sim-grid">
-                <div className="sim-panel">
-                    <div className="sim-panel-bar">
-                        <span className="code-title">
-                            <i className="ri-send-plane-line" aria-hidden="true" />
-                            <span>Request Builder</span>
-                        </span>
-                        <button
-                            type="button"
-                            className="btn-primary"
-                            style={{ minHeight: "34px", padding: "0 14px", fontSize: "13px" }}
-                            onClick={handleRun}
-                        >
-                            <i className="ri-play-fill" aria-hidden="true" />
-                            <span>Run Pipeline</span>
-                        </button>
-                    </div>
+            {mode === "openapi" ? <OpenApiPreview compact={false} /> : <>
+                <div className="pg-presets" role="group" aria-label="Request presets">
+                    {SIM_PRESETS.map((p) => <button
+                        key={p.id}
+                        type="button"
+                        className={presetId === p.id ? "preset-pill is-active" : "preset-pill"}
+                        onClick={() => selectPreset(p)}
+                    >
+                        <i className="ri-arrow-right-circle-line" aria-hidden="true" />
+                        <span>{p.label}</span>
+                    </button>)}
+                </div>
 
-                    <div className="sim-panel-body">
-                        <div>
-                            <label className="sim-label" htmlFor="sim-path">Method & Route Path</label>
-                            <div className="sim-req-row">
-                                <select
-                                    className="sim-select"
-                                    value={method}
-                                    onChange={(e) => setMethod(e.target.value)}
-                                    aria-label="HTTP method"
-                                >
-                                    <option value="GET">GET</option>
-                                    <option value="POST">POST</option>
-                                    <option value="PUT">PUT</option>
-                                    <option value="DELETE">DELETE</option>
-                                </select>
-                                <input
-                                    id="sim-path"
-                                    type="text"
-                                    className="sim-input"
-                                    value={path}
-                                    onChange={(e) => setPath(e.target.value)}
+                <div className="sim-grid">
+                    <div className="sim-panel">
+                        <div className="sim-panel-bar">
+                            <span className="code-title">
+                                <i className="ri-send-plane-line" aria-hidden="true" />
+                                <span>Request Builder</span>
+                            </span>
+                            <button
+                                type="button"
+                                className="btn-primary"
+                                style={{ minHeight: "34px", padding: "0 14px", fontSize: "13px" }}
+                                onClick={handleRun}
+                            >
+                                <i className="ri-play-fill" aria-hidden="true" />
+                                <span>Send Request</span>
+                            </button>
+                        </div>
+
+                        <div className="sim-panel-body">
+                            <div>
+                                <label className="sim-label" htmlFor="sim-path">Method & Route Path</label>
+                                <div className="sim-req-row">
+                                    <select
+                                        className="sim-select"
+                                        value={method}
+                                        onChange={(e) => setMethod(e.target.value)}
+                                        aria-label="HTTP method"
+                                    >
+                                        <option value="GET">GET</option>
+                                        <option value="POST">POST</option>
+                                        <option value="PUT">PUT</option>
+                                        <option value="DELETE">DELETE</option>
+                                    </select>
+                                    <input
+                                        id="sim-path"
+                                        type="text"
+                                        className="sim-input"
+                                        value={path}
+                                        onChange={(e) => setPath(e.target.value)}
+                                        onKeyDown={onKeyDown}
+                                        placeholder="/api/users/42"
+                                    />
+                                </div>
+                            </div>
+
+                            <div>
+                                <span className="sim-label">Headers & Pipeline Toggles</span>
+                                <div className="sim-toggles">
+                                    <button type="button" className="sim-toggle-row" onClick={cycleAuthMode}>
+                                        <span className="sim-toggle-meta">
+                                            <span className="sim-toggle-name">Authorization: Bearer JWT</span>
+                                            <span className="sim-toggle-sub">Click to cycle valid HS256 token, missing header, or expired token</span>
+                                        </span>
+                                        <span className={authMode === "valid" ? "sim-switch is-on" : "sim-switch"}>
+                                            {authMode === "valid" ? "VALID" : authMode === "expired" ? "EXPIRED" : "MISSING"}
+                                        </span>
+                                    </button>
+
+                                    <button type="button" className="sim-toggle-row" onClick={toggleTiming}>
+                                        <span className="sim-toggle-meta">
+                                            <span className="sim-toggle-name">@middleware("timing")</span>
+                                            <span className="sim-toggle-sub">Records monotonic microsecond latency and sets X-Response-Time-Us</span>
+                                        </span>
+                                        <span className={timingEnabled ? "sim-switch is-on" : "sim-switch"}>
+                                            {timingEnabled ? "ON" : "OFF"}
+                                        </span>
+                                    </button>
+
+                                    <button type="button" className="sim-toggle-row" onClick={toggleEnvelope}>
+                                        <span className="sim-toggle-meta">
+                                            <span className="sim-toggle-name">@interceptor("envelope")</span>
+                                            <span className="sim-toggle-sub">Wraps 2xx JSON in after() and recovers faults in onError()</span>
+                                        </span>
+                                        <span className={envelopeEnabled ? "sim-switch is-on" : "sim-switch"}>
+                                            {envelopeEnabled ? "ON" : "OFF"}
+                                        </span>
+                                    </button>
+
+                                    <button type="button" className="sim-toggle-row" onClick={toggleRateLimit}>
+                                        <span className="sim-toggle-meta">
+                                            <span className="sim-toggle-name">@rateLimit(120)</span>
+                                            <span className="sim-toggle-sub">Test fixed-window limit exhaustion (HTTP 429 short-circuit)</span>
+                                        </span>
+                                        <span className={rateLimitExceeded ? "sim-switch is-on" : "sim-switch"}>
+                                            {rateLimitExceeded ? "EXCEEDED" : "ALLOW"}
+                                        </span>
+                                    </button>
+                                </div>
+                            </div>
+
+                            <div>
+                                <label className="sim-label" htmlFor="sim-body">JSON Request Body (for POST / PUT)</label>
+                                <textarea
+                                    id="sim-body"
+                                    className="sim-textarea"
+                                    value={body}
+                                    onChange={(e) => setBody(e.target.value)}
                                     onKeyDown={onKeyDown}
-                                    placeholder="/api/users/42"
+                                    spellCheck={false}
+                                    placeholder="{}"
                                 />
                             </div>
+
+                            <p style={{ fontSize: "13px", color: "var(--text-secondary)", margin: 0 }}>
+                                {currentPreset.summary}
+                            </p>
                         </div>
+                    </div>
 
-                        <div>
-                            <span className="sim-label">Headers & Pipeline Toggles</span>
-                            <div className="sim-toggles">
-                                <button type="button" className="sim-toggle-row" onClick={cycleAuthMode}>
-                                    <span className="sim-toggle-meta">
-                                        <span className="sim-toggle-name">Authorization: Bearer JWT</span>
-                                        <span className="sim-toggle-sub">Click to cycle valid HS256 token, missing header, or expired token</span>
-                                    </span>
-                                    <span className={authMode === "valid" ? "sim-switch is-on" : "sim-switch"}>
-                                        {authMode === "valid" ? "VALID" : authMode === "expired" ? "EXPIRED" : "MISSING"}
-                                    </span>
+                    <div className="sim-panel">
+                        <div className="sim-panel-bar">
+                            <div className="tab-strip">
+                                <button
+                                    type="button"
+                                    className={rightTab === "trace" ? "tab-btn is-active" : "tab-btn"}
+                                    onClick={() => setRightTab("trace")}
+                                >
+                                    Onion Trace & Response
                                 </button>
-
-                                <button type="button" className="sim-toggle-row" onClick={toggleTiming}>
-                                    <span className="sim-toggle-meta">
-                                        <span className="sim-toggle-name">@middleware("timing")</span>
-                                        <span className="sim-toggle-sub">Records monotonic microsecond latency and sets X-Response-Time-Us</span>
-                                    </span>
-                                    <span className={timingEnabled ? "sim-switch is-on" : "sim-switch"}>
-                                        {timingEnabled ? "ON" : "OFF"}
-                                    </span>
-                                </button>
-
-                                <button type="button" className="sim-toggle-row" onClick={toggleEnvelope}>
-                                    <span className="sim-toggle-meta">
-                                        <span className="sim-toggle-name">@interceptor("envelope")</span>
-                                        <span className="sim-toggle-sub">Wraps 2xx JSON in after() and recovers faults in onError()</span>
-                                    </span>
-                                    <span className={envelopeEnabled ? "sim-switch is-on" : "sim-switch"}>
-                                        {envelopeEnabled ? "ON" : "OFF"}
-                                    </span>
-                                </button>
-
-                                <button type="button" className="sim-toggle-row" onClick={toggleRateLimit}>
-                                    <span className="sim-toggle-meta">
-                                        <span className="sim-toggle-name">@rateLimit(120)</span>
-                                        <span className="sim-toggle-sub">Simulate fixed-window limit exhaustion (HTTP 429 short-circuit)</span>
-                                    </span>
-                                    <span className={rateLimitExceeded ? "sim-switch is-on" : "sim-switch"}>
-                                        {rateLimitExceeded ? "EXCEEDED" : "ALLOW"}
-                                    </span>
+                                <button
+                                    type="button"
+                                    className={rightTab === "code" ? "tab-btn is-active" : "tab-btn"}
+                                    onClick={() => setRightTab("code")}
+                                >
+                                    up Route Code
                                 </button>
                             </div>
+                            <span className="chart-unit tnum">
+                                {result.totalUs} us total{runCount > 0 ? " / run #" + runCount : ""}
+                            </span>
                         </div>
 
-                        <div>
-                            <label className="sim-label" htmlFor="sim-body">JSON Request Body (for POST / PUT)</label>
-                            <textarea
-                                id="sim-body"
-                                className="sim-textarea"
-                                value={body}
-                                onChange={(e) => setBody(e.target.value)}
-                                onKeyDown={onKeyDown}
-                                spellCheck={false}
-                                placeholder="{}"
-                            />
-                        </div>
-
-                        <p style={{ fontSize: "13px", color: "var(--text-secondary)", margin: 0 }}>
-                            {currentPreset.summary}
-                        </p>
-                    </div>
-                </div>
-
-                <div className="sim-panel">
-                    <div className="sim-panel-bar">
-                        <div className="tab-strip" style={{ padding: "2px" }}>
-                            <button
-                                type="button"
-                                className={rightTab === "trace" ? "tab-btn is-active" : "tab-btn"}
-                                style={{ minHeight: "30px", padding: "4px 10px", fontSize: "12px" }}
-                                onClick={() => setRightTab("trace")}
-                            >
-                                Onion Trace & Response
-                            </button>
-                            <button
-                                type="button"
-                                className={rightTab === "code" ? "tab-btn is-active" : "tab-btn"}
-                                style={{ minHeight: "30px", padding: "4px 10px", fontSize: "12px" }}
-                                onClick={() => setRightTab("code")}
-                            >
-                                up Route Code
-                            </button>
-                        </div>
-                        <span className="chart-unit tnum">
-                            {result.totalUs} us total{runCount > 0 ? " / run #" + runCount : ""}
-                        </span>
-                    </div>
-
-                    {rightTab === "trace" ? <div className="sim-panel-body">
-                        <div>
-                            <span className="sim-label">Step-by-Step Onion Execution</span>
-                            <div className="trace-list">
-                                {result.steps.map((step, idx) => {
-                                    const isSkipped = step.state === "skipped"
-                                    const isActive = highlightStep === idx
-                                    const isErr = step.state === "short-circuit" || step.state === "error"
-                                    let rowCls = "trace-step"
-                                    if isSkipped { rowCls = rowCls + " is-skipped" }
-                                    if isActive { rowCls = rowCls + " is-active" }
-                                    return <div key={idx} className={rowCls}>
-                                        <span className="trace-idx tnum">{idx + 1}</span>
-                                        <div>
-                                            <div className="trace-head">
-                                                <span className="trace-stage">{step.stage}</span>
-                                                <span className="trace-phase">{step.phase}</span>
+                        {rightTab === "trace" ? <div className="sim-panel-body">
+                            <div>
+                                <span className="sim-label">Step-by-Step Onion Execution</span>
+                                <div className="trace-list">
+                                    {result.steps.map((step, idx) => {
+                                        const isSkipped = step.state === "skipped"
+                                        const isActive = highlightStep === idx
+                                        const isErr = step.state === "short-circuit" || step.state === "error"
+                                        let rowCls = "trace-step"
+                                        if isSkipped { rowCls = rowCls + " is-skipped" }
+                                        if isActive { rowCls = rowCls + " is-active" }
+                                        return <div key={idx} className={rowCls}>
+                                            <span className="trace-idx tnum">{idx + 1}</span>
+                                            <div>
+                                                <div className="trace-head">
+                                                    <span className="trace-stage">{step.stage}</span>
+                                                    <span className="trace-phase">{step.phase}</span>
+                                                </div>
+                                                <div className="trace-detail">{step.detail}</div>
+                                                {step.mutation !== "" && <div className="trace-mutation">{step.mutation}</div>}
                                             </div>
-                                            <div className="trace-detail">{step.detail}</div>
-                                            {step.mutation !== "" && <div className="trace-mutation">{step.mutation}</div>}
+                                            <div className="trace-right tnum">
+                                                <span className={isErr ? "trace-status is-error" : "trace-status"}>{step.state}</span>
+                                                <span className="trace-time">{isSkipped ? "-" : step.us + " us"}</span>
+                                            </div>
                                         </div>
-                                        <div className="trace-right tnum">
-                                            <span className={isErr ? "trace-status is-error" : "trace-status"}>{step.state}</span>
-                                            <span className="trace-time">{isSkipped ? "-" : step.us + " us"}</span>
-                                        </div>
-                                    </div>
-                                })}
+                                    })}
+                                </div>
                             </div>
-                        </div>
 
-                        <div>
-                            <span className="sim-label">HTTP Response</span>
-                            <div className="resp-status-bar tnum">
-                                <span className={result.statusCode >= 400 ? "resp-status-code is-error" : "resp-status-code"}>
-                                    HTTP/1.1 {result.statusCode} {result.statusText}
-                                </span>
-                                <span className="chart-unit">{result.totalUs} us</span>
+                            <div>
+                                <span className="sim-label">HTTP Response</span>
+                                <div className="resp-status-bar tnum">
+                                    <span className={result.statusCode >= 400 ? "resp-status-code is-error" : "resp-status-code"}>
+                                        HTTP/1.1 {result.statusCode} {result.statusText}
+                                    </span>
+                                    <span className="chart-unit">{result.totalUs} us</span>
+                                </div>
                             </div>
-                        </div>
 
-                        <div>
-                            <span className="sim-label">Response Headers</span>
-                            <div className="resp-headers">
-                                {headerKeys.map((k) => <span key={k} style={{ display: "contents" }}>
-                                    <span className="resp-header-key">{k}</span>
-                                    <span className="resp-header-val">{result.headers[k]}</span>
-                                </span>)}
+                            <div>
+                                <span className="sim-label">Response Headers</span>
+                                <div className="resp-headers">
+                                    {headerKeys.map((k) => <span key={k} style={{ display: "contents" }}>
+                                        <span className="resp-header-key">{k}</span>
+                                        <span className="resp-header-val">{result.headers[k]}</span>
+                                    </span>)}
+                                </div>
                             </div>
-                        </div>
 
-                        <div>
-                            <span className="sim-label">Response Body</span>
-                            <CodeBlock title="response.json" lang="json" code={result.bodyJson} />
-                        </div>
-                    </div> : <div className="sim-panel-body">
-                        <CodeBlock title={currentPreset.id + ".up"} lang="up" code={currentPreset.sourceCode} />
-                    </div>}
+                            <div>
+                                <span className="sim-label">Response Body</span>
+                                <CodeBlock title="response.json" lang="json" code={result.bodyJson} />
+                            </div>
+                        </div> : <div className="sim-panel-body">
+                            <CodeBlock title={currentPreset.id + ".up"} lang="up" code={currentPreset.sourceCode} />
+                        </div>}
+                    </div>
                 </div>
-            </div>
+            </>}
         </div>
     </div>
 }
