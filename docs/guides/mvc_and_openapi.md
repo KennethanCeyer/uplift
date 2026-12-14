@@ -123,3 +123,8 @@ Run [examples/07_mvc_rest_openapi.up](../../examples/07_mvc_rest_openapi.up) wit
 ```bash
 UP_PATH=src up run examples/07_mvc_rest_openapi.up
 ```
+
+## API Reference
+
+- Module Reference: [docs/api/app_app.md](../api/app_app.md), [docs/api/app_context.md](../api/app_context.md), [docs/api/mvc_mvc.md](../api/mvc_mvc.md), [docs/api/mvc_openapi.md](../api/mvc_openapi.md), and [docs/api/mvc_builtin_api.md](../api/mvc_builtin_api.md)
+- Complete Framework Reference: [docs/REFERENCE.md](../REFERENCE.md)

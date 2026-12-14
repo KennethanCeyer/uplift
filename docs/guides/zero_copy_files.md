@@ -33,3 +33,8 @@ srv.release()
 - **MIME Detection**: maps common web extensions (`.html`, `.css`, `.js`, `.json`, `.svg`, `.png`, `.txt`, `.wasm`, `.bin`) via `str.mimeType()` receiver extension.
 
 See the self-contained runnable example in [examples/03_static_files.up](../../examples/03_static_files.up).
+
+## API Reference
+
+- Module Reference: [docs/api/runtime_static_files.md](../api/runtime_static_files.md)
+- Complete Framework Reference: [docs/REFERENCE.md](../REFERENCE.md)

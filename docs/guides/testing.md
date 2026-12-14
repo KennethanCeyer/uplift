@@ -1,76 +1,132 @@
 # Testing Web Servers with `uplift` and `up` `mock`
 
-`uplift` ships a dedicated `testing` module (`src/testing/testing.up`) that pairs with `up`'s built-in `mock` module (`import mock`) for end-to-end HTTP/SSE/WebSocket server verification, in-process router and middleware unit testing, and deterministic spying and stubbing.
+`uplift` ships a dedicated `testing` module (`src/testing/testing.up`) paired with `up`'s fluent `Mock` handle (`with mock.fn(...) as m`) for zero-socket in-process application testing, live TCP HTTP/OAuth/MCP/SSE/WebSocket verification, nested JSON path assertions, and deterministic spying and stubbing.
 
 ## Components
 
-| Type / Function | Purpose |
+| Type / Helper | Purpose |
 | --- | --- |
-| `TestRequest` | Fluent HTTP/1.1 request builder (`.header`, `.body`, `.jsonBody`, `.keepAlive`, `.toWire`, `.toHttpRequest`). |
-| `TestResponse` | Parsed HTTP/1.1 response with chainable assertions (`.assertStatus`, `.assertOk`, `.assertHeader`, `.assertHeaderContains`, `.assertBody`, `.assertBodyContains`, `.assertJsonStr`, `.assertJsonInt`, `.assertJsonBool`, `.json`). |
-| `TestClient` | Live TCP HTTP, SSE, and RFC 6455 WebSocket client with persistent default headers (`.withHeader`) and built-in `mock` spy/stub integration (`.withSpy`). |
-| `TestRouterHarness` | Zero-socket in-process harness for `Router` and `MiddlewarePipeline` assertions (`.assertMatches`, `.assertNotFound`, `.assertMethodNotAllowed`, `.runMiddleware`). |
+| `TestApp` | Zero-socket in-process client wrapping `UpliftApp` (`.get`, `.postJson`, `.putJson`, `.patchJson`, `.delete`, `.withHeader`, `.withBearer`, `.withJwt`, `.withMock`). |
+| `TestClient` | Live TCP HTTP, OAuth 2.0, MCP, SSE, and RFC 6455 WebSocket client (`.withHeader`, `.withBearer`, `.withBasicAuth`, `.withMock`, `.authenticateClientCredentials`, `.mcpCall`, `.mcpCallTool`, `.mcpReadResource`, `.readSseFrames`, `.wsEcho`). |
+| `TestRequest` | Fluent HTTP/1.1 request builder (`.query`, `.header`, `.bearer`, `.basicAuth`, `.cookie`, `.accept`, `.body`, `.jsonBody`, `.json`, `.formBody`, `.keepAlive`, `.toWire`, `.toHttpRequest`). |
+| `TestResponse` | Parsed HTTP/1.1 response with chainable status, header, body, latency, and nested JSON path assertions (`.assertOk`, `.assertCreated`, `.assertNoContent`, `.assertBadRequest`, `.assertUnauthorized`, `.assertForbidden`, `.assertNotFound`, `.assertStatusIn`, `.assertContentType`, `.assertHeaderExists`, `.assertHeaderMissing`, `.assertBodyNotContains`, `.assertLatencyUnderMs`, `.jsonPath`, `.assertJsonHas`, `.assertJsonPathStr`, `.assertJsonPathInt`, `.assertJsonPathBool`, `.assertJsonLen`). |
+| `MockResponse` / `mockOkJson` / `mockJson` / `mockError` | Structured stub response builders that serialize status codes, custom headers, and JSON payloads for `up`'s `Mock` handles. |
+| `TestRouterHarness` | Zero-socket harness for `Router` and `MiddlewarePipeline` assertions (`.withMock`, `.assertMatches`, `.assertNotFound`, `.assertMethodNotAllowed`, `.runMiddleware`). |
 
-## Live Server End-to-End Testing
+## Zero-Socket In-Process App Testing (`TestApp`)
+
+Test annotated `@routeGroup` / `@controller` routes, JWT guards, and response JSON paths directly in memory without binding a TCP port:
+
+```up
+import mock
+import UpliftApp from app.app
+import JwtConfig, JwtService from security.jwt
+import TestApp, mockOkJson from testing.testing
+
+test "in-process routes and JWT authentication" {
+    app = UpliftApp()
+    jwt = JwtService(JwtConfig("test-secret-32-bytes-minimum-ok!", "https://api.local", "uplift-api"))
+
+    with mock.fn("app.requests") as spy {
+        ta = TestApp(app).withHeader("X-Caller", "suite-1").withMock(spy)
+
+        ta.get("/api/items?tag=featured")
+            .assertOk()
+            .assertJsonLen("items", 2)
+            .assertJsonPathInt("items.0.id", 1)
+
+        ta.get("/api/secure").assertUnauthorized()
+
+        TestApp(app)
+            .withJwt(jwt, "user:ada", "read write")
+            .get("/api/secure")
+            .assertOk()
+            .assertJsonPathStr("sub", "user:ada")
+
+        spy.expectTimes(2).expectCalledWith("GET /api/secure")
+    }
+}
+```
+
+## Live Server End-to-End Testing (HTTP, OAuth 2.0, MCP, SSE, WebSocket)
 
 ```up
 import mock
 import cancel
-import newHttpServer from runtime.server
 import TestClient from testing.testing
 
 func runClientSuite(port: int, cancelHandle: int) -> int {
-    mock.resetAll()
-    cli = TestClient("127.0.0.1", port)
-        .withHeader("X-Request-Id", "req-test-1")
-        .withSpy("client.calls")
+    with mock.fn("e2e.client") as spy {
+        cli = TestClient("127.0.0.1", port)
+            .withHeader("X-Request-Id", "req-test-1")
+            .withMock(spy)
 
-    cli.get("/health")
-        .assertOk()
-        .assertHeaderContains("content-type", "application/json")
-        .assertJsonStr("status", "ok")
+        cli.get("/health")
+            .assertOk()
+            .assertContentType("application/json")
+            .assertLatencyUnderMs(200)
+            .assertJsonStr("status", "ok")
 
-    cli.get("/api/users/42?format=compact")
-        .assertOk()
-        .assertJsonStr("id", "42")
-        .assertJsonBool("ok", true)
+        # Acquire a real HS256 JWT via POST /oauth/token and call /api/me
+        cli.get("/api/me").assertUnauthorized()
+        cli.authenticateClientCredentials("uplift-demo", "uplift-secret", "read mcp")
+        cli.get("/api/me")
+            .assertOk()
+            .assertJsonPathStr("sub", "client:uplift-demo")
 
-    frames = cli.readSseFrames("/events?count=3", 3)
-    assertEq(len(frames), 3)
+        # Verify Streamable HTTP MCP tools and resources
+        cli.mcpCall(1, "tools/list", "")
+            .assertOk()
+            .assertJsonLen("result.tools", 4)
+            .assertJsonPathStr("result.tools.0.name", "uplift_health")
 
-    echoed = cli.wsEcho("/ws", "hello-uplift")
-    assertEq(echoed, "hello-uplift")
+        cli.mcpCallTool("uplift_echo", "{\"message\":\"hello-mcp\"}")
+            .assertOk()
+            .assertJsonPathBool("result.isError", false)
 
-    mock.verifyCalledWith("client.calls", "GET /health")
-    mock.verifyTimes("client.calls", 4)
+        frames = cli.readSseFrames("/events?count=3", 3)
+        assertEq(len(frames), 3)
+
+        assertEq(cli.wsEcho("/ws", "hello-uplift"), "hello-uplift")
+
+        spy.expectCalled()
+           .expectCalledWith("GET /health")
+           .expectCalledWith("POST /oauth/token")
+           .expectCalledWith("POST /mcp")
+    }
 
     cancel.triggerReason(cancelHandle, "test_done")
     return 1
 }
 ```
 
-## Stubbing and Spying with `up`'s Built-in `mock`
+## Structured Stubbing with `MockResponse` and `with mock.fn(...)`
 
-`TestClient.withSpy(name)` integrates directly with `mock.stub`, `mock.stubOnce`, and `mock.stubWhen`:
-
-- **Spy mode** (no stub configured): every `.send()`, `.get()`, `.postJson()`, `.readSseFrames()`, and `.wsEcho()` executes against the live socket and records `"<METHOD> <PATH>"` in `mock`.
-- **Stub mode** (stub configured on the spy name): `.send()` intercepts the outbound request and returns a `TestResponse` parsed from `"<status>|<body>"` without opening a socket, enabling deterministic offline tests for upstream clients and error paths.
+Pair `with mock.fn(...) as m` (automatic RAII reset on block exit) with `MockResponse`, `mockOkJson`, `mockJson`, and `mockError` for deterministic offline upstream tests:
 
 ```up
 import mock
-import TestClient from testing.testing
+import TestClient, MockResponse, mockOkJson, mockError from testing.testing
 
-test "stubbed upstream responses" {
-    mock.resetAll()
-    mock.stubWhen("api.upstream", "GET /api/status", "200|{\"status\":\"ok\"}")
-    mock.stubOnce("api.upstream", "503|{\"error\":\"warming\"}")
+test "stubbed upstream responses with prefix and contains matchers" {
+    with mock.fn("api.upstream") as upstream {
+        upstream
+            .when("GET /api/status", mockOkJson("{\"status\":\"ok\"}"))
+            .whenPrefix("GET /admin/", mockError(403, "forbidden"))
+            .whenContains("created", MockResponse(201, "{\"id\":9}").header("X-Stub", "yes").encode())
+            .returnsOnce(mockError(503, "warming"))
 
-    cli = TestClient("127.0.0.1", 1).withSpy("api.upstream")
-    cli.get("/api/status").assertOk().assertJsonStr("status", "ok")
-    cli.get("/api/queue").assertStatus(503).assertJsonStr("error", "warming")
+        cli = TestClient("127.0.0.1", 1).withMock(upstream)
+        cli.get("/api/status").assertOk().assertJsonStr("status", "ok")
+        cli.get("/admin/panel").assertForbidden().assertJsonStr("error", "forbidden")
+        cli.get("/items?created=1").assertCreated().assertHeader("X-Stub", "yes").assertJsonInt("id", 9)
+        cli.get("/api/queue").assertStatus(503).assertJsonStr("error", "warming")
 
-    mock.verifyTimes("api.upstream", 2)
-    mock.resetAll()
+        upstream
+            .expectTimes(4)
+            .expectCalledWithPrefix("GET /admin/")
+            .expectCalledWithContains("created")
+    }
 }
 ```
 
@@ -79,6 +135,7 @@ test "stubbed upstream responses" {
 Use `TestRouterHarness` to test route tables, `:param` / `*wildcard` matching, `405 Method Not Allowed`, rate limits, and security middleware without binding a port:
 
 ```up
+import mock
 import Router from routing.router
 import MiddlewarePipeline from middleware.middleware
 import HttpResponse from protocol.http_codec
@@ -88,14 +145,23 @@ test "in-process router and middleware assertions" {
     r = Router()
     r.addRoute("GET", "/api/items/:id", 10, "api", 80)
 
-    h = TestRouterHarness(r).withSpy("router.trace")
-    m = h.assertMatches("GET", "/api/items/99", 10)
-    assertEq(m.params["id"], "99")
-    h.assertMethodNotAllowed("DELETE", "/api/items/99")
-    h.assertNotFound("GET", "/missing")
+    with mock.fn("router.trace") as spy {
+        h = TestRouterHarness(r).withMock(spy)
+        m = h.assertMatches("GET", "/api/items/99", 10)
+        assertEq(m.params["id"], "99")
+        h.assertMethodNotAllowed("DELETE", "/api/items/99")
+        h.assertNotFound("GET", "/missing")
+        spy.expectTimes(3)
 
-    pipe = MiddlewarePipeline()
-    res = HttpResponse()
-    assertTrue(h.runMiddleware(pipe, TestRequest("GET", "/api/items/99"), res, "client-1"))
+        pipe = MiddlewarePipeline()
+        res = HttpResponse()
+        assertTrue(h.runMiddleware(pipe, TestRequest("GET", "/api/items/99"), res, "client-1"))
+    }
 }
 ```
+
+## API Reference
+
+- Module Reference: [docs/api/testing_testing.md](../api/testing_testing.md)
+- Complete Framework Reference: [docs/REFERENCE.md](../REFERENCE.md)
+- `up` Mocking & Reference Docs: [mocking.md](https://github.com/KennethanCeyer/up/blob/main/docs/concepts/mocking.md) and [up Reference](https://github.com/KennethanCeyer/up/blob/main/docs/REFERENCE.md)

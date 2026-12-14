@@ -55,3 +55,8 @@ echo "hello uplift" | nc -q 1 127.0.0.1 9000
 ```
 
 See [examples/05_websocket_tcp.up](../../examples/05_websocket_tcp.up).
+
+## API Reference
+
+- Module Reference: [docs/api/protocol_sse.md](../api/protocol_sse.md) and [docs/api/protocol_socket.md](../api/protocol_socket.md)
+- Complete Framework Reference: [docs/REFERENCE.md](../REFERENCE.md)

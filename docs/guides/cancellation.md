@@ -44,3 +44,8 @@ root.release()
 3. Workers stop accepting new sockets, return `503 Service Unavailable` to in-flight cancelled handlers, close active connections cleanly, and join via `down`.
 
 See the runnable example in [examples/06_cancellation.up](../../examples/06_cancellation.up).
+
+## API Reference
+
+- Module Reference: [docs/api/core_cancel.md](../api/core_cancel.md)
+- Complete Framework Reference: [docs/REFERENCE.md](../REFERENCE.md)

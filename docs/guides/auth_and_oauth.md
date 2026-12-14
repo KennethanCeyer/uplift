@@ -124,3 +124,8 @@ provider.registerClient(spa)
 - **Temporal and claim checks:** `exp`, `nbf`, `iss`, `aud`, and required space-delimited `scope` values are enforced on every verification call.
 - **Single-use codes and rotating refresh tokens:** Authorization codes expire after one exchange, and `refresh_token` grants invalidate the consumed refresh token while issuing a fresh pair.
 - **Documenting protected routes:** Annotate endpoints with `@apiSecurity("bearerAuth", scopes = "read")` so `/openapi.json` emits `security` requirements and `/docs` displays the `Auth` badge and injects the active Bearer token automatically.
+
+## API Reference
+
+- Module Reference: [docs/api/security_jwt.md](../api/security_jwt.md) and [docs/api/security_oauth2.md](../api/security_oauth2.md)
+- Complete Framework Reference: [docs/REFERENCE.md](../REFERENCE.md)

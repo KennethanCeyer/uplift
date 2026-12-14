@@ -47,3 +47,8 @@ print("reqs=" + str(stats.requestsTotal) + " active=" + str(stats.activeConns))
 ```
 
 See [examples/01_hello_rest.up](../../examples/01_hello_rest.up) for a complete runnable server.
+
+## API Reference
+
+- Module Reference: [docs/api/runtime_server.md](../api/runtime_server.md) and [docs/api/runtime_event_loop.md](../api/runtime_event_loop.md)
+- Complete Framework Reference: [docs/REFERENCE.md](../REFERENCE.md)

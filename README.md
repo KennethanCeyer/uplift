@@ -34,10 +34,12 @@
 | [Zero-Copy Files](./docs/guides/zero_copy_files.md) | Kernel `sendfile(2)`, [ETag](https://en.wikipedia.org/wiki/HTTP_ETag) caching, Range requests, and traversal guards |
 | [SSE & Sockets](./docs/guides/sse_and_sockets.md) | Stackful `side` SSE streaming, [WebSockets](https://en.wikipedia.org/wiki/WebSocket), and raw TCP/UDP sockets |
 | [Cancellation](./docs/guides/cancellation.md) | Hierarchical deadlines, peer disconnect detection, and graceful drain |
-| [Testing & Mocking](./docs/guides/testing.md) | Fluent `TestClient`, in-process `TestRouterHarness`, and built-in `mock` spies/stubs |
+| [Testing & Mocking](./docs/guides/testing.md) | Zero-socket `TestApp`, live `TestClient` (HTTP/OAuth/MCP/SSE/WS), `MockResponse`, and `up` `Mock` handles |
 | [Architecture](./docs/ARCHITECTURE.md) | Internal protocol, event loop, and zero-copy buffer design |
 | [Examples](./examples/README.md) | Runnable REST, static, SSE, WebSocket, and MVC examples |
-| [API Reference](./docs/REFERENCE.md) | Generated module and symbol reference |
+| [API Reference (Single File)](./docs/REFERENCE.md) | Complete generated reference for every `uplift` module and symbol |
+| [API Reference (Per Module)](./docs/api/INDEX.md) | Module-by-module Markdown reference index (`testing`, `security`, `mcp`, `mvc`, `runtime`, `protocol`) |
+| [`up` Language & Stdlib Reference](https://github.com/KennethanCeyer/up/blob/main/docs/REFERENCE.md) | Reference for `up` built-ins, `mock`, `up pkg`, `asyncio`, `crypto`, and CLI commands |
 
 ## Installation
 

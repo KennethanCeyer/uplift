@@ -120,3 +120,8 @@ srv.serveStdio()
 ```
 
 Override `invokeTool(name: str, args: Json) -> McpToolResult` or `resolveResource(uri: str) -> str` on a custom `McpServer` subclass (or wire `srv.handleHttpPost(body, sessionId)` into an HTTP route) to back tools and resources with live application state.
+
+## API Reference
+
+- Module Reference: [docs/api/mcp_mcp.md](../api/mcp_mcp.md)
+- Complete Framework Reference: [docs/REFERENCE.md](../REFERENCE.md)

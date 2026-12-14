@@ -1,16 +1,188 @@
-##! Web server testing module for uplift providing fluent HTTP/SSE/WebSocket test clients, response assertions, in-process router harnesses, and built-in `mock` spy/stub integration.
+##! Web server testing module for uplift providing fluent HTTP/SSE/WebSocket/OAuth/MCP test clients, nested JSON path assertions, structured `MockResponse` builders, zero-socket `TestApp` and `TestRouterHarness` harnesses, and first-class `up` `Mock` handle integration.
 
 import net
 import json
 import time
 import mock
+import crypto
+import statusReason from core.types
 import HttpRequest, parseHttpRequest from protocol.http_parser
 import HttpResponse from protocol.http_codec
 import wsDecodeFrame from protocol.socket
 import Router, RouteMatch from routing.router
 import MiddlewarePipeline, MiddlewareContext from middleware.middleware
+import UpliftApp from app.app
+import JwtClaims, JwtService from security.jwt
 
-## Fluent HTTP/1.1 test request builder usable with both live sockets (`TestClient`) and in-process parser tests.
+## Percent-encodes a single URL query or form component (`application/x-www-form-urlencoded`).
+## @param raw Raw UTF-8 string.
+## @returns URL-encoded component string.
+func encodeQueryComponent(raw: str) -> str {
+    hex = "0123456789ABCDEF"
+    sb = StrBuf()
+    sp = raw.readN(0, len(raw))
+    for i in range(len(raw)) {
+        b = sp.byteAt(i)
+        isAlpha = (b >= 65 && b <= 90) || (b >= 97 && b <= 122)
+        isDigit = b >= 48 && b <= 57
+        isUnreserved = isAlpha || isDigit || b == 45 || b == 95 || b == 46 || b == 126
+        if isUnreserved {
+            sb.appendByte(byte(b))
+        } else if b == 32 {
+            sb.append("+")
+        } else {
+            sb.append("%")
+            sb.appendByte(byte(hex.byteAt((b >> 4) & 15)))
+            sb.appendByte(byte(hex.byteAt(b & 15)))
+        }
+    }
+    return sb.str()
+}
+
+## Resolves a dot/index path (such as `result.tools.0.name`) against a parsed `Json` tree.
+## @param root Root `Json` document.
+## @param path Dot-separated object keys and array indices.
+## @returns Resolved `Json` node, or an invalid `Json` value when any segment is missing.
+func resolveJsonPath(root: Json, path: str) -> Json {
+    if !root.isValid() { return json.parse("") }
+    if path == "" { return json.parse(root.stringify()) }
+    cur = json.parse(root.stringify())
+    segs = path.split(".")
+    for i in range(len(segs)) {
+        seg = segs[i]
+        if seg == "" { continue }
+        k = cur.kind()
+        if k == "object" {
+            if !cur.has(seg) { return json.parse("") }
+            nxt = cur.get(seg).stringify()
+            cur = json.parse(nxt)
+        } else if k == "array" {
+            idx = seg.toInt()
+            if idx < 0 || idx >= cur.len() { return json.parse("") }
+            nxt = cur.at(idx).stringify()
+            cur = json.parse(nxt)
+        } else {
+            return json.parse("")
+        }
+    }
+    return cur
+}
+
+## Structured mock HTTP response builder for deterministic stubbing with `up`'s `Mock` handles.
+class MockResponse {
+    statusCode: int
+    bodyStr: str
+    headerKeys: list<str>
+    headerVals: list<str>
+
+    ## Initializes a mock response with `statusCode` and `bodyStr`.
+    ## @param statusCode HTTP status code such as `200`, `201`, or `503`.
+    ## @param bodyStr Response payload body.
+    func init(statusCode: int, bodyStr: str) {
+        this.statusCode = statusCode
+        this.bodyStr = bodyStr
+        this.headerKeys = list<str>()
+        this.headerVals = list<str>()
+    }
+
+    ## Attaches a response header to this mock response.
+    ## @param key Header field name.
+    ## @param val Header field value.
+    ## @returns This `MockResponse` for fluent chaining.
+    func header(key: str, val: str) -> MockResponse {
+        this.headerKeys.push(key)
+        this.headerVals.push(val)
+        return this
+    }
+
+    ## Sets the `Content-Type` header on this mock response.
+    ## @param mime MIME media type such as `application/json`.
+    ## @returns This `MockResponse` for fluent chaining.
+    func contentType(mime: str) -> MockResponse {
+        return this.header("Content-Type", mime)
+    }
+
+    ## Serializes this `MockResponse` into a structured JSON stub payload understood by `TestClient` and `TestApp`.
+    ## @returns Encoded stub string suitable for `m.returns(...)` or `m.when(...)`.
+    func encode() -> str {
+        doc = json.object()
+        doc.setBool("__upliftMock", true)
+        doc.setInt("status", this.statusCode)
+        doc.setStr("body", this.bodyStr)
+        hdrs = json.object()
+        hasCt = false
+        for i in range(len(this.headerKeys)) {
+            lk = this.headerKeys[i].toLower()
+            if lk == "content-type" { hasCt = true }
+            hdrs.setStr(lk, this.headerVals[i])
+        }
+        if !hasCt {
+            hdrs.setStr("content-type", "application/json; charset=utf-8")
+        }
+        doc.set("headers", hdrs)
+        return doc.stringify()
+    }
+}
+
+## Encodes a `200 OK` JSON `MockResponse` payload for use with `Mock.returns` or `Mock.when`.
+## @param body Serialized JSON response body.
+## @returns Encoded mock response string.
+func mockOkJson(body: str) -> str {
+    return MockResponse(200, body).contentType("application/json; charset=utf-8").encode()
+}
+
+## Encodes a custom-status JSON `MockResponse` payload for use with `Mock.returns` or `Mock.when`.
+## @param statusCode HTTP status code.
+## @param body Serialized JSON response body.
+## @returns Encoded mock response string.
+func mockJson(statusCode: int, body: str) -> str {
+    return MockResponse(statusCode, body).contentType("application/json; charset=utf-8").encode()
+}
+
+## Encodes a JSON error `MockResponse` (`{"error":"..."}`) with `statusCode`.
+## @param statusCode HTTP error status code such as `401`, `404`, or `503`.
+## @param message Error description string.
+## @returns Encoded mock response string.
+func mockError(statusCode: int, message: str) -> str {
+    errDoc = json.object()
+    errDoc.setStr("error", message)
+    return MockResponse(statusCode, errDoc.stringify()).contentType("application/json; charset=utf-8").encode()
+}
+
+## Decodes a structured `MockResponse` envelope (or legacy `"<status>|<body>"` string) into a `TestResponse`.
+## @param stubbed Raw stub string returned by `mock.call`.
+## @returns Decoded `TestResponse`.
+func decodeMockResponse(stubbed: str) -> TestResponse {
+    if stubbed.startsWith("{") {
+        parsed = json.parse(stubbed)
+        if parsed.isValid() && parsed.kind() == "object" && parsed.has("__upliftMock") && parsed.get("__upliftMock").asBool() {
+            st = 200
+            if parsed.has("status") { st = parsed.get("status").asInt() }
+            bd = ""
+            if parsed.has("body") { bd = parsed.get("body").asStr() }
+            hdrs = Map<str, str>()
+            if parsed.has("headers") && parsed.get("headers").kind() == "object" {
+                hObj = parsed.get("headers")
+                ks = hObj.keys()
+                for i in range(len(ks)) {
+                    hdrs[ks[i].toLower()] = hObj.get(ks[i]).asStr()
+                }
+            }
+            return TestResponse(st, statusReason(st), hdrs, bd, stubbed, 0)
+        }
+    }
+    bar = stubbed.indexOf("|")
+    if bar > 0 {
+        st2 = stubbed.readN(0, bar).toStr().toInt()
+        bd2 = stubbed.readN(bar + 1, len(stubbed) - (bar + 1)).toStr()
+        hdrs2 = Map<str, str>()
+        hdrs2["content-type"] = "application/json; charset=utf-8"
+        return TestResponse(st2, "Stubbed", hdrs2, bd2, stubbed, 0)
+    }
+    return TestResponse(200, "Stubbed", Map<str, str>(), stubbed, stubbed, 0)
+}
+
+## Fluent HTTP/1.1 test request builder usable with live sockets (`TestClient`), in-process `TestApp`, and parser tests.
 class TestRequest {
     method: str
     path: str
@@ -31,6 +203,17 @@ class TestRequest {
         this.keepAliveFlag = false
     }
 
+    ## Appends a URL-encoded query parameter to the request path.
+    ## @param key Query parameter name.
+    ## @param val Query parameter value.
+    ## @returns This `TestRequest` for fluent chaining.
+    func query(key: str, val: str) -> TestRequest {
+        sep = "?"
+        if this.path.contains("?") { sep = "&" }
+        this.path = this.path + sep + encodeQueryComponent(key) + "=" + encodeQueryComponent(val)
+        return this
+    }
+
     ## Appends a custom HTTP request header.
     ## @param key Header name.
     ## @param val Header value.
@@ -39,6 +222,36 @@ class TestRequest {
         this.headerKeys.push(key)
         this.headerVals.push(val)
         return this
+    }
+
+    ## Attaches an `Authorization: Bearer <token>` header.
+    ## @param token JWT or opaque Bearer access token.
+    ## @returns This `TestRequest` for fluent chaining.
+    func bearer(token: str) -> TestRequest {
+        return this.header("Authorization", "Bearer " + token)
+    }
+
+    ## Attaches an RFC 7617 `Authorization: Basic ...` header.
+    ## @param user Client ID or username.
+    ## @param password Client secret or password.
+    ## @returns This `TestRequest` for fluent chaining.
+    func basicAuth(user: str, password: str) -> TestRequest {
+        return this.header("Authorization", "Basic " + crypto.base64Encode(user + ":" + password))
+    }
+
+    ## Attaches a `Cookie: <name>=<val>` request header.
+    ## @param name Cookie name.
+    ## @param val Cookie value.
+    ## @returns This `TestRequest` for fluent chaining.
+    func cookie(name: str, val: str) -> TestRequest {
+        return this.header("Cookie", name + "=" + val)
+    }
+
+    ## Attaches an `Accept: <mime>` request header.
+    ## @param mime Accepted MIME media type such as `application/json`.
+    ## @returns This `TestRequest` for fluent chaining.
+    func accept(mime: str) -> TestRequest {
+        return this.header("Accept", mime)
     }
 
     ## Sets the raw request payload body.
@@ -55,6 +268,30 @@ class TestRequest {
     func jsonBody(payload: str) -> TestRequest {
         this.header("Content-Type", "application/json")
         this.bodyStr = payload
+        return this
+    }
+
+    ## Serializes a `Json` document into the request body and attaches `Content-Type: application/json`.
+    ## @param doc Structured `Json` value.
+    ## @returns This `TestRequest` for fluent chaining.
+    func json(doc: Json) -> TestRequest {
+        return this.jsonBody(doc.stringify())
+    }
+
+    ## Encodes `fields` as `application/x-www-form-urlencoded` and sets the request body and `Content-Type`.
+    ## @param fields Map of form field names to values.
+    ## @returns This `TestRequest` for fluent chaining.
+    func formBody(fields: Map<str, str>) -> TestRequest {
+        ks = fields.keys()
+        sb = StrBuf()
+        for i in range(len(ks)) {
+            if i > 0 { sb.append("&") }
+            sb.append(encodeQueryComponent(ks[i]))
+            sb.append("=")
+            sb.append(encodeQueryComponent(fields[ks[i]]))
+        }
+        this.header("Content-Type", "application/x-www-form-urlencoded")
+        this.bodyStr = sb.str()
         return this
     }
 
@@ -99,7 +336,7 @@ class TestRequest {
     }
 }
 
-## Parsed HTTP/1.1 test response with chainable status, header, body, and JSON assertion helpers.
+## Parsed HTTP/1.1 test response with chainable status, header, body, latency, and nested JSON path assertions.
 class TestResponse {
     statusCode: int
     reason: str
@@ -140,6 +377,13 @@ class TestResponse {
         return json.parse(this.body)
     }
 
+    ## Resolves a dot/index path (such as `result.tools.0.name`) inside the JSON response body.
+    ## @param path Dot-separated JSON path.
+    ## @returns Resolved `Json` node.
+    func jsonPath(path: str) -> Json {
+        return resolveJsonPath(this.json(), path)
+    }
+
     ## Asserts that the HTTP status code equals `expected`.
     ## @param expected Expected status code.
     ## @returns This `TestResponse` for fluent chaining.
@@ -148,11 +392,56 @@ class TestResponse {
         return this
     }
 
+    ## Asserts that the HTTP status code is within `[minStatus, maxStatus]` inclusive.
+    ## @param minStatus Minimum allowed status code.
+    ## @param maxStatus Maximum allowed status code.
+    ## @returns This `TestResponse` for fluent chaining.
+    func assertStatusIn(minStatus: int, maxStatus: int) -> TestResponse {
+        assertGe(this.statusCode, minStatus)
+        assertLe(this.statusCode, maxStatus)
+        return this
+    }
+
     ## Asserts that the HTTP status code is `200 OK`.
     ## @returns This `TestResponse` for fluent chaining.
     func assertOk() -> TestResponse {
-        assertEq(this.statusCode, 200)
-        return this
+        return this.assertStatus(200)
+    }
+
+    ## Asserts that the HTTP status code is `201 Created`.
+    ## @returns This `TestResponse` for fluent chaining.
+    func assertCreated() -> TestResponse {
+        return this.assertStatus(201)
+    }
+
+    ## Asserts that the HTTP status code is `204 No Content`.
+    ## @returns This `TestResponse` for fluent chaining.
+    func assertNoContent() -> TestResponse {
+        return this.assertStatus(204)
+    }
+
+    ## Asserts that the HTTP status code is `400 Bad Request`.
+    ## @returns This `TestResponse` for fluent chaining.
+    func assertBadRequest() -> TestResponse {
+        return this.assertStatus(400)
+    }
+
+    ## Asserts that the HTTP status code is `401 Unauthorized`.
+    ## @returns This `TestResponse` for fluent chaining.
+    func assertUnauthorized() -> TestResponse {
+        return this.assertStatus(401)
+    }
+
+    ## Asserts that the HTTP status code is `403 Forbidden`.
+    ## @returns This `TestResponse` for fluent chaining.
+    func assertForbidden() -> TestResponse {
+        return this.assertStatus(403)
+    }
+
+    ## Asserts that the HTTP status code is `404 Not Found`.
+    ## @returns This `TestResponse` for fluent chaining.
+    func assertNotFound() -> TestResponse {
+        return this.assertStatus(404)
     }
 
     ## Asserts that response header `key` equals `expected` exactly.
@@ -173,6 +462,29 @@ class TestResponse {
         return this
     }
 
+    ## Asserts that response header `key` is present.
+    ## @param key Header field name (case-insensitive).
+    ## @returns This `TestResponse` for fluent chaining.
+    func assertHeaderExists(key: str) -> TestResponse {
+        assertTrue(this.headers.has(key.toLower()))
+        return this
+    }
+
+    ## Asserts that response header `key` is absent.
+    ## @param key Header field name (case-insensitive).
+    ## @returns This `TestResponse` for fluent chaining.
+    func assertHeaderMissing(key: str) -> TestResponse {
+        assertFalse(this.headers.has(key.toLower()))
+        return this
+    }
+
+    ## Asserts that the `Content-Type` header contains `mime`.
+    ## @param mime Expected MIME substring such as `application/json`.
+    ## @returns This `TestResponse` for fluent chaining.
+    func assertContentType(mime: str) -> TestResponse {
+        return this.assertHeaderContains("content-type", mime)
+    }
+
     ## Asserts that the response body equals `expected` exactly.
     ## @param expected Expected exact body string.
     ## @returns This `TestResponse` for fluent chaining.
@@ -186,6 +498,22 @@ class TestResponse {
     ## @returns This `TestResponse` for fluent chaining.
     func assertBodyContains(needle: str) -> TestResponse {
         assertTrue(this.body.contains(needle))
+        return this
+    }
+
+    ## Asserts that the response body does not contain `needle`.
+    ## @param needle Forbidden substring.
+    ## @returns This `TestResponse` for fluent chaining.
+    func assertBodyNotContains(needle: str) -> TestResponse {
+        assertFalse(this.body.contains(needle))
+        return this
+    }
+
+    ## Asserts that measured round-trip latency is at most `maxMs` milliseconds.
+    ## @param maxMs Maximum allowed latency in milliseconds.
+    ## @returns This `TestResponse` for fluent chaining.
+    func assertLatencyUnderMs(maxMs: int) -> TestResponse {
+        assertLe(this.latencyUs, maxMs * 1000)
         return this
     }
 
@@ -219,6 +547,59 @@ class TestResponse {
         j = this.json()
         assertTrue(j.isValid())
         assertEq(j.get(key).asBool(), expected)
+        return this
+    }
+
+    ## Asserts that nested JSON path `path` exists in the response payload.
+    ## @param path Dot/index JSON path such as `components.securitySchemes.bearerAuth`.
+    ## @returns This `TestResponse` for fluent chaining.
+    func assertJsonHas(path: str) -> TestResponse {
+        node = this.jsonPath(path)
+        assertTrue(node.isValid())
+        return this
+    }
+
+    ## Asserts that nested JSON path `path` resolves to string `expected`.
+    ## @param path Dot/index JSON path such as `result.tools.0.name`.
+    ## @param expected Expected string value.
+    ## @returns This `TestResponse` for fluent chaining.
+    func assertJsonPathStr(path: str, expected: str) -> TestResponse {
+        node = this.jsonPath(path)
+        assertTrue(node.isValid())
+        assertEq(node.asStr(), expected)
+        return this
+    }
+
+    ## Asserts that nested JSON path `path` resolves to integer `expected`.
+    ## @param path Dot/index JSON path.
+    ## @param expected Expected integer value.
+    ## @returns This `TestResponse` for fluent chaining.
+    func assertJsonPathInt(path: str, expected: int) -> TestResponse {
+        node = this.jsonPath(path)
+        assertTrue(node.isValid())
+        assertEq(node.asInt(), expected)
+        return this
+    }
+
+    ## Asserts that nested JSON path `path` resolves to boolean `expected`.
+    ## @param path Dot/index JSON path.
+    ## @param expected Expected boolean value.
+    ## @returns This `TestResponse` for fluent chaining.
+    func assertJsonPathBool(path: str, expected: bool) -> TestResponse {
+        node = this.jsonPath(path)
+        assertTrue(node.isValid())
+        assertEq(node.asBool(), expected)
+        return this
+    }
+
+    ## Asserts that nested JSON array/object at `path` has length `expectedLen`.
+    ## @param path Dot/index JSON path to an array or object.
+    ## @param expectedLen Expected element count.
+    ## @returns This `TestResponse` for fluent chaining.
+    func assertJsonLen(path: str, expectedLen: int) -> TestResponse {
+        node = this.jsonPath(path)
+        assertTrue(node.isValid())
+        assertEq(node.len(), expectedLen)
         return this
     }
 }
@@ -260,6 +641,21 @@ func parseTestResponse(raw: str, latencyUs: int) -> TestResponse {
     return TestResponse(statusCode, reason, hdrs, bodyPart, raw, latencyUs)
 }
 
+## Converts an in-process uplift `HttpResponse` into a fluent `TestResponse`.
+## @param res In-process `HttpResponse` returned by `UpliftApp.handle`.
+## @param latencyUs Measured dispatch latency in microseconds.
+## @returns Equivalent `TestResponse`.
+func testResponseFromHttp(res: HttpResponse, latencyUs: int) -> TestResponse {
+    hdrs = Map<str, str>()
+    if res.contentTypeVal != "" {
+        hdrs["content-type"] = res.contentTypeVal
+    }
+    for i in range(len(res.headerKeys)) {
+        hdrs[res.headerKeys[i].toLower()] = res.headerVals[i]
+    }
+    return TestResponse(res.statusCode, statusReason(res.statusCode), hdrs, res.body, res.body, latencyUs)
+}
+
 ## Encodes a masked client-to-server RFC 6455 WebSocket text frame for testing server unmasking and echo paths.
 ## @param payload UTF-8 text payload.
 ## @returns Wire-formatted masked client WebSocket frame bytes.
@@ -294,7 +690,7 @@ func encodeMaskedClientWsFrame(payload: str) -> str {
     return sb.str()
 }
 
-## Live HTTP, SSE, and WebSocket test client supporting default headers, fluent assertions, and `mock` spy/stub seams.
+## Live HTTP, OAuth 2.0, MCP, SSE, and WebSocket test client supporting default headers, fluent assertions, and `Mock` spy/stub seams.
 class TestClient {
     host: str
     port: int
@@ -323,12 +719,35 @@ class TestClient {
         return this
     }
 
-    ## Enables built-in `mock` spying (and optional `"<status>|<body>"` stubbing) under `name`.
+    ## Attaches a persistent `Authorization: Bearer <token>` header for all subsequent requests.
+    ## @param token Signed JWT or Bearer token.
+    ## @returns This `TestClient` for fluent chaining.
+    func withBearer(token: str) -> TestClient {
+        return this.withHeader("Authorization", "Bearer " + token)
+    }
+
+    ## Attaches a persistent RFC 7617 `Authorization: Basic ...` header for all subsequent requests.
+    ## @param user Client ID or username.
+    ## @param password Client secret or password.
+    ## @returns This `TestClient` for fluent chaining.
+    func withBasicAuth(user: str, password: str) -> TestClient {
+        return this.withHeader("Authorization", "Basic " + crypto.base64Encode(user + ":" + password))
+    }
+
+    ## Enables built-in `mock` spying and optional stubbing under `name`.
     ## @param name Mock/spy identifier registered in `up`'s `mock` module.
     ## @returns This `TestClient` for fluent chaining.
     func withSpy(name: str) -> TestClient {
         this.spyName = name
         mock.spy(name)
+        return this
+    }
+
+    ## Binds a first-class `up` `Mock` handle to spy on or stub every outbound request.
+    ## @param m Fluent `Mock` handle created via `mock.fn(...)`.
+    ## @returns This `TestClient` for fluent chaining.
+    func withMock(m: Mock) -> TestClient {
+        this.spyName = m.name()
         return this
     }
 
@@ -339,17 +758,7 @@ class TestClient {
         key = req.method + " " + req.path
         if this.spyName != "" {
             if mock.hasStub(this.spyName) {
-                stubbed = mock.call(this.spyName, key)
-                bar = stubbed.indexOf("|")
-                if bar > 0 {
-                    st = stubbed.readN(0, bar).toStr().toInt()
-                    bd = stubbed.readN(bar + 1, len(stubbed) - (bar + 1)).toStr()
-                    hdrs = Map<str, str>()
-                    hdrs["content-type"] = "application/json; charset=utf-8"
-                    return TestResponse(st, "Stubbed", hdrs, bd, stubbed, 0)
-                }
-                hdrs0 = Map<str, str>()
-                return TestResponse(200, "Stubbed", hdrs0, stubbed, stubbed, 0)
+                return decodeMockResponse(mock.call(this.spyName, key))
             }
             mock.record(this.spyName, key)
         }
@@ -424,6 +833,64 @@ class TestClient {
     ## @returns Parsed `TestResponse`.
     func delete(path: str) -> TestResponse {
         return this.send(TestRequest("DELETE", path))
+    }
+
+    ## Exchanges OAuth 2.0 `client_credentials` at `POST /oauth/token`, attaches the issued Bearer JWT to this client, and returns the token.
+    ## @param clientId Registered OAuth 2.0 client identifier.
+    ## @param clientSecret Client secret.
+    ## @param scope Space-delimited requested scopes.
+    ## @returns Issued HS256 JWT access token string.
+    func authenticateClientCredentials(clientId: str, clientSecret: str, scope: str) -> str {
+        fields = Map<str, str>()
+        fields["grant_type"] = "client_credentials"
+        fields["client_id"] = clientId
+        fields["client_secret"] = clientSecret
+        if scope != "" { fields["scope"] = scope }
+        resp = this.send(TestRequest("POST", "/oauth/token").formBody(fields))
+        resp.assertOk()
+        tok = resp.json().get("access_token").asStr()
+        assertTrue(len(tok) > 20)
+        this.withBearer(tok)
+        return tok
+    }
+
+    ## Invokes the Streamable HTTP MCP endpoint (`POST /mcp`) with a JSON-RPC 2.0 request envelope.
+    ## @param id JSON-RPC integer correlation ID.
+    ## @param method MCP JSON-RPC method name such as `initialize` or `tools/list`.
+    ## @param paramsJson Serialized JSON object for `params` (or `""` to omit).
+    ## @returns Parsed `TestResponse`.
+    func mcpCall(id: int, method: str, paramsJson: str) -> TestResponse {
+        env = json.object()
+        env.setStr("jsonrpc", "2.0")
+        env.setInt("id", id)
+        env.setStr("method", method)
+        if paramsJson != "" {
+            pDoc = json.parse(paramsJson)
+            if pDoc.isValid() { env.set("params", pDoc) }
+        }
+        return this.postJson("/mcp", env.stringify())
+    }
+
+    ## Invokes an MCP tool via `POST /mcp` (`tools/call`).
+    ## @param name Registered MCP tool name such as `uplift_echo`.
+    ## @param argsJson Serialized JSON object of tool arguments.
+    ## @returns Parsed `TestResponse`.
+    func mcpCallTool(name: str, argsJson: str) -> TestResponse {
+        p = json.object()
+        p.setStr("name", name)
+        argsDoc = json.parse(argsJson)
+        if argsDoc.isValid() { p.set("arguments", argsDoc) }
+        else { p.set("arguments", json.object()) }
+        return this.mcpCall(1, "tools/call", p.stringify())
+    }
+
+    ## Reads an MCP resource via `POST /mcp` (`resources/read`).
+    ## @param uri Registered resource URI such as `uplift://openapi.json`.
+    ## @returns Parsed `TestResponse`.
+    func mcpReadResource(uri: str) -> TestResponse {
+        p = json.object()
+        p.setStr("uri", uri)
+        return this.mcpCall(2, "resources/read", p.stringify())
     }
 
     ## Connects to an SSE endpoint and collects up to `maxEvents` decoded event blocks (`\n\n`-delimited).
@@ -507,6 +974,123 @@ class TestClient {
     }
 }
 
+## Zero-socket in-process test harness wrapping `UpliftApp` with fluent HTTP verbs, JWT signing, `Mock` integration, and full `TestResponse` assertions.
+class TestApp {
+    app: UpliftApp
+    defaultHeaderKeys: list<str>
+    defaultHeaderVals: list<str>
+    spyName: str
+
+    ## Initializes an in-process test client bound to `app`.
+    ## @param app Configured `UpliftApp` instance.
+    func init(app: UpliftApp) {
+        this.app = app
+        this.defaultHeaderKeys = list<str>()
+        this.defaultHeaderVals = list<str>()
+        this.spyName = ""
+    }
+
+    ## Attaches a persistent default header sent on every subsequent in-process request.
+    ## @param key Header field name.
+    ## @param val Header field value.
+    ## @returns This `TestApp` for fluent chaining.
+    func withHeader(key: str, val: str) -> TestApp {
+        this.defaultHeaderKeys.push(key)
+        this.defaultHeaderVals.push(val)
+        return this
+    }
+
+    ## Attaches a persistent `Authorization: Bearer <token>` header.
+    ## @param token JWT or opaque Bearer token.
+    ## @returns This `TestApp` for fluent chaining.
+    func withBearer(token: str) -> TestApp {
+        return this.withHeader("Authorization", "Bearer " + token)
+    }
+
+    ## Signs a fresh HS256 JWT with `jwt` for `subject` and `scope` and attaches it as the default Bearer token.
+    ## @param jwt Configured `JwtService`.
+    ## @param subject JWT subject (`sub`) claim.
+    ## @param scope Space-delimited OAuth scopes.
+    ## @returns This `TestApp` for fluent chaining.
+    func withJwt(jwt: JwtService, subject: str, scope: str) -> TestApp {
+        claims = JwtClaims(subject)
+        claims.scope = scope
+        return this.withBearer(jwt.sign(claims))
+    }
+
+    ## Binds a first-class `up` `Mock` handle to spy on or stub every in-process request.
+    ## @param m Fluent `Mock` handle created via `mock.fn(...)`.
+    ## @returns This `TestApp` for fluent chaining.
+    func withMock(m: Mock) -> TestApp {
+        this.spyName = m.name()
+        return this
+    }
+
+    ## Dispatches `req` through `UpliftApp.handle` without opening a TCP socket.
+    ## @param req Configured `TestRequest`.
+    ## @returns Fluent `TestResponse`.
+    func send(req: TestRequest) -> TestResponse {
+        key = req.method + " " + req.path
+        if this.spyName != "" {
+            if mock.hasStub(this.spyName) {
+                return decodeMockResponse(mock.call(this.spyName, key))
+            }
+            mock.record(this.spyName, key)
+        }
+        merged = TestRequest(req.method, req.path)
+        merged.bodyStr = req.bodyStr
+        merged.keepAliveFlag = req.keepAliveFlag
+        for i in range(len(this.defaultHeaderKeys)) {
+            merged.header(this.defaultHeaderKeys[i], this.defaultHeaderVals[i])
+        }
+        for i in range(len(req.headerKeys)) {
+            merged.header(req.headerKeys[i], req.headerVals[i])
+        }
+        t0 = time.nowUs()
+        httpRes = this.app.handle(merged.toHttpRequest())
+        lat = time.nowUs() - t0
+        return testResponseFromHttp(httpRes, lat)
+    }
+
+    ## Dispatches an in-process `GET` request to `path`.
+    ## @param path Request path and optional query string.
+    ## @returns Fluent `TestResponse`.
+    func get(path: str) -> TestResponse {
+        return this.send(TestRequest("GET", path))
+    }
+
+    ## Dispatches an in-process `POST` request with a JSON payload.
+    ## @param path Request path.
+    ## @param jsonBody Serialized JSON body.
+    ## @returns Fluent `TestResponse`.
+    func postJson(path: str, jsonBody: str) -> TestResponse {
+        return this.send(TestRequest("POST", path).jsonBody(jsonBody))
+    }
+
+    ## Dispatches an in-process `PUT` request with a JSON payload.
+    ## @param path Request path.
+    ## @param jsonBody Serialized JSON body.
+    ## @returns Fluent `TestResponse`.
+    func putJson(path: str, jsonBody: str) -> TestResponse {
+        return this.send(TestRequest("PUT", path).jsonBody(jsonBody))
+    }
+
+    ## Dispatches an in-process `PATCH` request with a JSON payload.
+    ## @param path Request path.
+    ## @param jsonBody Serialized JSON body.
+    ## @returns Fluent `TestResponse`.
+    func patchJson(path: str, jsonBody: str) -> TestResponse {
+        return this.send(TestRequest("PATCH", path).jsonBody(jsonBody))
+    }
+
+    ## Dispatches an in-process `DELETE` request to `path`.
+    ## @param path Request path.
+    ## @returns Fluent `TestResponse`.
+    func delete(path: str) -> TestResponse {
+        return this.send(TestRequest("DELETE", path))
+    }
+}
+
 ## Zero-socket in-process test harness for verifying uplift `Router` matching and `MiddlewarePipeline` execution with `mock` spies.
 class TestRouterHarness {
     router: Router
@@ -525,6 +1109,14 @@ class TestRouterHarness {
     func withSpy(name: str) -> TestRouterHarness {
         this.spyName = name
         mock.spy(name)
+        return this
+    }
+
+    ## Binds a first-class `up` `Mock` handle recorded on every route match check.
+    ## @param m Fluent `Mock` handle created via `mock.fn(...)`.
+    ## @returns This harness for fluent chaining.
+    func withMock(m: Mock) -> TestRouterHarness {
+        this.spyName = m.name()
         return this
     }
 

@@ -1,139 +1,306 @@
-##! Unit and live end-to-end tests for uplift's `testing` module and its integration with up's built-in `mock` spy/stub runtime.
+##! Unit and live end-to-end tests for uplift's `testing` module (`TestRequest`, `TestResponse`, `MockResponse`, `TestClient`, `TestApp`, `TestRouterHarness`) and its integration with up's fluent `Mock` handles.
 
 import mock
+import json
 import time
 import cancel
 import newHttpServer from runtime.server
 import Router from routing.router
 import MiddlewarePipeline from middleware.middleware
 import HttpResponse from protocol.http_codec
-import TestRequest, TestResponse, TestClient, TestRouterHarness, parseTestResponse, encodeMaskedClientWsFrame from testing.testing
+import UpliftApp from app.app
+import Context from app.context
+import JwtConfig, JwtService, authenticateBearer from security.jwt
+import TestRequest, TestResponse, TestClient, TestApp, TestRouterHarness, MockResponse, mockOkJson, mockJson, mockError, parseTestResponse, encodeMaskedClientWsFrame from testing.testing
 
-## Background client flow driving live HTTP, SSE, and WebSocket requests through `TestClient`.
+@routeGroup("/testapp")
+class SampleTestAppController {
+    @get("/items")
+    func listItems(c: Context) -> nil {
+        tag = c.query("tag", "all")
+        caller = c.header("x-caller")
+        c.json("{\"tag\":\"" + tag + "\",\"caller\":\"" + caller + "\",\"items\":[{\"id\":1,\"ok\":true},{\"id\":2,\"ok\":false}]}")
+    }
+
+    @post("/items")
+    func createItem(c: Context) -> nil {
+        name = c.jsonBody().get("name").asStr()
+        c.status(201).setHeader("X-Created", "yes").json("{\"created\":true,\"name\":\"" + name + "\"}")
+    }
+
+    @put("/items/:id")
+    func replaceItem(c: Context) -> nil {
+        c.json("{\"updated\":\"" + c.param("id") + "\"}")
+    }
+
+    @patch("/items/:id")
+    func patchItem(c: Context) -> nil {
+        c.json("{\"patched\":\"" + c.param("id") + "\"}")
+    }
+
+    @delete("/items/:id")
+    func deleteItem(c: Context) -> nil {
+        c.status(204).text("")
+    }
+
+    @get("/secure")
+    func secure(c: Context) -> nil {
+        cfg = JwtConfig("test-app-secret-key-32-bytes-ok!", "https://test.uplift", "uplift-api")
+        jwt = JwtService(cfg)
+        res = authenticateBearer(jwt, c.header("authorization"), ["read"])
+        if !res.ok {
+            c.status(401).json("{\"error\":\"" + res.error + "\"}")
+            return
+        }
+        c.json("{\"sub\":\"" + res.claims.sub + "\",\"scope\":\"" + res.claims.scope + "\"}")
+    }
+}
+
+## Background client flow driving live HTTP, OAuth 2.0, MCP, SSE, and WebSocket requests through `TestClient`.
 ## @param port Ephemeral bound uplift server port.
 ## @param cancelHandle Server cancellation token handle.
 ## @returns `1` when all assertions pass.
 func driveTestingClientFlow(port: int, cancelHandle: int) -> int {
+    out cancel.triggerReason(cancelHandle, "testing_done")
     time.sleepMs(25)
-    cli = TestClient("127.0.0.1", port)
-        .withHeader("X-Test-Suite", "uplift-testing")
-        .withSpy("e2e.client")
+    with mock.fn("e2e.client") as spy {
+        cli = TestClient("127.0.0.1", port)
+            .withHeader("X-Test-Suite", "uplift-testing")
+            .withMock(spy)
 
-    cli.get("/health")
-        .assertOk()
-        .assertHeaderContains("content-type", "application/json")
-        .assertJsonStr("status", "ok")
-        .assertJsonStr("server", "uplift")
+        cli.get("/health")
+            .assertOk()
+            .assertStatusIn(200, 299)
+            .assertContentType("application/json")
+            .assertHeaderExists("content-type")
+            .assertHeaderMissing("x-nonexistent")
+            .assertLatencyUnderMs(5000)
+            .assertJsonStr("status", "ok")
+            .assertJsonStr("server", "uplift")
+            .assertBodyNotContains("traceback")
 
-    cli.get("/api/users/42?format=compact")
-        .assertOk()
-        .assertJsonStr("id", "42")
-        .assertJsonStr("format", "compact")
-        .assertJsonBool("ok", true)
+        cli.get("/api/users/42?format=compact")
+            .assertOk()
+            .assertJsonStr("id", "42")
+            .assertJsonStr("format", "compact")
+            .assertJsonBool("ok", true)
 
-    cli.postJson("/api/echo", "{\"hi\":1}")
-        .assertOk()
-        .assertJsonInt("bytes", 8)
-        .assertBodyContains("hi")
+        cli.postJson("/api/echo", "{\"hi\":1}")
+            .assertOk()
+            .assertJsonInt("bytes", 8)
+            .assertBodyContains("hi")
 
-    cli.get("/openapi.json")
-        .assertOk()
-        .assertJsonStr("openapi", "3.1.0")
+        cli.get("/openapi.json")
+            .assertOk()
+            .assertJsonStr("openapi", "3.1.0")
+            .assertJsonHas("components.securitySchemes.bearerAuth")
+            .assertJsonPathStr("components.securitySchemes.bearerAuth.scheme", "bearer")
 
-    cli.putJson("/api/missing", "{}").assertStatus(404)
-    cli.patchJson("/api/missing", "{}").assertStatus(404)
-    cli.delete("/health").assertStatus(405)
+        # OAuth 2.0 client_credentials + authenticated /api/me
+        cli.get("/api/me").assertUnauthorized()
+        tok = cli.authenticateClientCredentials("uplift-demo", "uplift-secret", "read mcp")
+        assertTrue(len(tok) > 20)
+        cli.get("/api/me")
+            .assertOk()
+            .assertJsonPathStr("sub", "client:uplift-demo")
+            .assertJsonPathBool("authenticated", true)
 
-    frames = cli.readSseFrames("/events?count=3", 3)
-    assertEq(len(frames), 3)
-    assertTrue(frames[0].contains("id: 1"))
+        # Streamable HTTP MCP helpers
+        cli.mcpCall(1, "tools/list", "")
+            .assertOk()
+            .assertJsonLen("result.tools", 4)
+            .assertJsonPathStr("result.tools.0.name", "uplift_health")
+        cli.mcpCallTool("uplift_echo", "{\"message\":\"testing-mcp\"}")
+            .assertOk()
+            .assertJsonPathBool("result.isError", false)
+            .assertBodyContains("testing-mcp")
+        cli.mcpReadResource("uplift://openapi.json")
+            .assertOk()
+            .assertJsonPathStr("result.contents.0.mimeType", "application/json")
 
-    echoed = cli.wsEcho("/ws", "masked-ws-test")
-    assertEq(echoed, "masked-ws-test")
+        cli.putJson("/api/missing", "{}").assertNotFound()
+        cli.patchJson("/api/missing", "{}").assertNotFound()
+        cli.delete("/health").assertStatus(405)
 
-    # Verify spy recorded every outbound call
-    mock.verifyCalled("e2e.client")
-    mock.verifyCalledWith("e2e.client", "GET /health")
-    mock.verifyCalledWith("e2e.client", "SSE /events?count=3")
-    mock.verifyCalledWith("e2e.client", "WS /ws")
-    mock.verifyTimes("e2e.client", 9)
+        frames = cli.readSseFrames("/events?count=3", 3)
+        assertEq(len(frames), 3)
+        assertTrue(frames[0].contains("id: 1"))
+
+        echoed = cli.wsEcho("/ws", "masked-ws-test")
+        assertEq(echoed, "masked-ws-test")
+
+        # Fluent Mock verification
+        spy.expectCalled()
+           .expectCalledWith("GET /health")
+           .expectCalledWith("POST /oauth/token")
+           .expectCalledWith("POST /mcp")
+           .expectCalledWith("SSE /events?count=3")
+           .expectCalledWith("WS /ws")
+           .expectAtLeast(15)
+    }
 
     cancel.triggerReason(cancelHandle, "testing_done")
     return 1
 }
 
-test "test request builder response parser mock stubs and router harness" {
+test "test request builder, nested json path assertions, structured MockResponse, and TestRouterHarness" {
     mock.resetAll()
 
+    payloadDoc = json.object()
+    payloadDoc.setStr("name", "alpha")
     req = TestRequest("POST", "/api/items")
+        .query("q", "hello world&x=1")
+        .query("page", "2")
         .header("X-Custom", "v1")
-        .jsonBody("{\"name\":\"alpha\"}")
+        .bearer("tok-123")
+        .cookie("sid", "abc")
+        .accept("application/json")
+        .json(payloadDoc)
         .keepAlive(true)
     wire = req.toWire("localhost:8080")
-    assertTrue(wire.contains("POST /api/items HTTP/1.1"))
+    assertTrue(wire.contains("POST /api/items?q=hello+world%26x%3D1&page=2 HTTP/1.1"))
+    assertTrue(wire.contains("Authorization: Bearer tok-123"))
+    assertTrue(wire.contains("Cookie: sid=abc"))
+    assertTrue(wire.contains("Accept: application/json"))
     assertTrue(wire.contains("Connection: keep-alive"))
     parsed = req.toHttpRequest()
     assertTrue(parsed.valid && parsed.complete)
     assertEq(parsed.method, "POST")
     assertEq(parsed.headerOr("x-custom", ""), "v1")
 
-    # Direct body() helper
+    # basicAuth, formBody, and raw body() helpers
+    formFields = Map<str, str>()
+    formFields["grant_type"] = "client_credentials"
+    formFields["scope"] = "read write"
+    fReq = TestRequest("POST", "/oauth/token").basicAuth("cid", "csec").formBody(formFields)
+    fWire = fReq.toWire("localhost")
+    assertTrue(fWire.contains("Authorization: Basic "))
+    assertTrue(fWire.contains("application/x-www-form-urlencoded"))
+    assertTrue(fWire.contains("scope=read+write"))
+
     req2 = TestRequest("PUT", "/raw").body("abc")
     assertTrue(req2.toWire("localhost").contains("Content-Length: 3"))
 
-    # parseTestResponse edge cases
+    # parseTestResponse edge cases + nested JSON paths + status helpers
     badResp = parseTestResponse("not-http", 10)
     assertEq(badResp.statusCode, 0)
     assertEq(badResp.headerOr("missing", "def"), "def")
+    assertFalse(badResp.jsonPath("a.b").isValid())
 
-    okResp = parseTestResponse("HTTP/1.1 201 Created\r\nX-Mode: fast\r\n\r\n{\"ok\":true,\"n\":7,\"name\":\"box\"}", 42)
-    okResp.assertStatus(201)
+    okResp = parseTestResponse("HTTP/1.1 201 Created\r\nContent-Type: application/json\r\nX-Mode: fast\r\n\r\n{\"ok\":true,\"n\":7,\"name\":\"box\",\"meta\":{\"count\":2,\"tags\":[\"a\",\"b\"]}}", 42)
+    okResp.assertCreated()
         .assertHeader("X-Mode", "fast")
         .assertHeaderContains("x-mode", "fa")
-        .assertBody("{\"ok\":true,\"n\":7,\"name\":\"box\"}")
+        .assertBody("{\"ok\":true,\"n\":7,\"name\":\"box\",\"meta\":{\"count\":2,\"tags\":[\"a\",\"b\"]}}")
         .assertBodyContains("box")
         .assertJsonBool("ok", true)
         .assertJsonInt("n", 7)
         .assertJsonStr("name", "box")
+        .assertJsonHas("meta.tags.1")
+        .assertJsonPathStr("meta.tags.1", "b")
+        .assertJsonPathInt("meta.count", 2)
+        .assertJsonLen("meta.tags", 2)
+    assertFalse(okResp.jsonPath("meta.tags.99").isValid())
+    assertFalse(okResp.jsonPath("meta.missing").isValid())
+    assertFalse(okResp.jsonPath("n.sub").isValid())
+
+    parseTestResponse("HTTP/1.1 400 Bad Request\r\n\r\n", 1).assertBadRequest()
+    parseTestResponse("HTTP/1.1 403 Forbidden\r\n\r\n", 1).assertForbidden()
 
     # Masked WS frame helper for >=126 byte payloads
     medFrame = encodeMaskedClientWsFrame("A".repeat(140))
     assertTrue(len(medFrame) > 144)
 
-    # Stubbed TestClient mode using up's built-in mock module (no network socket opened)
-    mock.stub("stub.client", "plain-ok")
-    mock.stubWhen("stub.client", "GET /api/status", "200|{\"status\":\"stubbed\"}")
-    mock.stubOnce("stub.client", "503|{\"error\":\"retry\"}")
+    # Structured MockResponse + fluent Mock handle + legacy pipe format
+    with mock.fn("stub.client") as m {
+        m.returns("plain-ok")
+         .when("GET /api/status", mockOkJson("{\"status\":\"stubbed\"}"))
+         .whenPrefix("GET /admin/", mockError(403, "forbidden"))
+         .whenContains("created", MockResponse(201, "{\"id\":9}").header("X-Stub", "yes").encode())
+         .returnsOnce(mockJson(503, "{\"error\":\"retry\"}"))
+         .returnsOnce("202|{\"legacy\":true}")
 
-    sCli = TestClient("127.0.0.1", 1).withSpy("stub.client")
-    sCli.get("/api/status").assertOk().assertJsonStr("status", "stubbed")
-    sCli.get("/api/queue").assertStatus(503).assertJsonStr("error", "retry")
-    sCli.get("/api/plain").assertOk().assertBody("plain-ok")
-    mock.verifyTimes("stub.client", 3)
+        sCli = TestClient("127.0.0.1", 1).withBasicAuth("u", "p").withMock(m)
+        sCli.get("/api/status").assertOk().assertJsonStr("status", "stubbed")
+        sCli.get("/admin/panel").assertForbidden().assertJsonStr("error", "forbidden")
+        sCli.get("/items?created=1").assertCreated().assertHeader("X-Stub", "yes").assertJsonInt("id", 9)
+        sCli.get("/api/queue").assertStatus(503).assertJsonStr("error", "retry")
+        sCli.get("/api/legacy").assertStatus(202).assertJsonBool("legacy", true)
+        sCli.get("/api/plain").assertOk().assertBody("plain-ok")
 
-    # Unreachable port returns statusCode 0 cleanly
-    deadCli = TestClient("127.0.0.1", 1)
+        m.expectTimes(6)
+         .expectCalledWith("GET /api/status")
+         .expectCalledWithPrefix("GET /admin/")
+         .expectCalledWithContains("created")
+    }
+
+    # Legacy withSpy + unreachable port returns statusCode 0 cleanly
+    deadCli = TestClient("127.0.0.1", 1).withSpy("dead.spy")
     assertEq(deadCli.get("/down").statusCode, 0)
     assertEq(len(deadCli.readSseFrames("/events", 1)), 0)
     assertEq(deadCli.wsEcho("/ws", "hi"), "")
+    mock.verifyTimes("dead.spy", 3)
 
-    # In-process TestRouterHarness
-    rtr = Router()
-    rtr.addRoute("GET", "/v1/jobs/:id", 50, "jobs", 80)
-    harness = TestRouterHarness(rtr).withSpy("router.spy")
-    rm = harness.assertMatches("GET", "/v1/jobs/j-9", 50)
-    assertEq(rm.params["id"], "j-9")
-    harness.assertMethodNotAllowed("DELETE", "/v1/jobs/j-9")
-    harness.assertNotFound("GET", "/v1/unknown")
-    mock.verifyTimes("router.spy", 3)
+    # In-process TestRouterHarness with fluent Mock handle
+    with mock.fn("router.spy") as rSpy {
+        rtr = Router()
+        rtr.addRoute("GET", "/v1/jobs/:id", 50, "jobs", 80)
+        harness = TestRouterHarness(rtr).withSpy("router.spy").withMock(rSpy)
+        rm = harness.assertMatches("GET", "/v1/jobs/j-9", 50)
+        assertEq(rm.params["id"], "j-9")
+        harness.assertMethodNotAllowed("DELETE", "/v1/jobs/j-9")
+        harness.assertNotFound("GET", "/v1/unknown")
+        rSpy.expectTimes(3)
 
-    pipe = MiddlewarePipeline()
-    res = HttpResponse()
-    assertTrue(harness.runMiddleware(pipe, TestRequest("GET", "/v1/jobs/j-9"), res, "c1"))
+        pipe = MiddlewarePipeline()
+        res = HttpResponse()
+        assertTrue(harness.runMiddleware(pipe, TestRequest("GET", "/v1/jobs/j-9"), res, "c1"))
+    }
     mock.resetAll()
 }
 
-test "live uplift server end-to-end verification with TestClient and mock spy" {
+test "zero-socket TestApp exercises UpliftApp routes, JWT auth, and Mock seams in-process" {
+    app = UpliftApp()
+    cfg = JwtConfig("test-app-secret-key-32-bytes-ok!", "https://test.uplift", "uplift-api")
+    jwt = JwtService(cfg)
+
+    with mock.fn("app.spy") as spy {
+        ta = TestApp(app).withHeader("X-Caller", "suite-1").withMock(spy)
+        ta.get("/testapp/items?tag=featured")
+            .assertOk()
+            .assertJsonStr("tag", "featured")
+            .assertJsonStr("caller", "suite-1")
+            .assertJsonLen("items", 2)
+            .assertJsonPathInt("items.0.id", 1)
+            .assertJsonPathBool("items.1.ok", false)
+
+        ta.postJson("/testapp/items", "{\"name\":\"widget\"}")
+            .assertCreated()
+            .assertHeader("X-Created", "yes")
+            .assertJsonBool("created", true)
+            .assertJsonStr("name", "widget")
+
+        ta.putJson("/testapp/items/7", "{}").assertOk().assertJsonStr("updated", "7")
+        ta.patchJson("/testapp/items/7", "{}").assertOk().assertJsonStr("patched", "7")
+        ta.delete("/testapp/items/7").assertNoContent()
+
+        # Unauthenticated call fails 401; withJwt signs a valid Bearer token in one line
+        ta.get("/testapp/secure").assertUnauthorized()
+        authApp = TestApp(app).withJwt(jwt, "user:ada", "read write")
+        authApp.get("/testapp/secure")
+            .assertOk()
+            .assertJsonPathStr("sub", "user:ada")
+            .assertJsonPathStr("scope", "read write")
+
+        spy.expectTimes(6).expectCalledWith("POST /testapp/items")
+
+        # Stubbed TestApp mode bypasses handler execution deterministically
+        spy.when("GET /testapp/stubbed", mockOkJson("{\"fast\":true}"))
+        ta.get("/testapp/stubbed").assertOk().assertJsonBool("fast", true)
+    }
+}
+
+test "live uplift server end-to-end verification with TestClient, OAuth, MCP, and fluent Mock" {
     mock.resetAll()
     srv = newHttpServer("127.0.0.1", 0, 1)
     port = srv.bind()

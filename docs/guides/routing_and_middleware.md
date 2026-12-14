@@ -83,3 +83,8 @@ res.writeToFd(clientFd)
 ```
 
 See the runnable example in [examples/02_routing_middleware.up](../../examples/02_routing_middleware.up).
+
+## API Reference
+
+- Module Reference: [docs/api/routing_router.md](../api/routing_router.md), [docs/api/middleware_middleware.md](../api/middleware_middleware.md), and [docs/api/protocol_http_codec.md](../api/protocol_http_codec.md)
+- Complete Framework Reference: [docs/REFERENCE.md](../REFERENCE.md)
