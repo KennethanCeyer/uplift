@@ -1,0 +1,321 @@
+##! Tests for `@route.group`, unified `@middleware` / `@use`, class-based `@interceptor`, function-based `@intercept.before/.after/.error`, onion execution order, error interception, and fluent `AppGroup.use/.intercept`.
+
+import mock
+import json
+import UpliftApp from app.app
+import Context from app.context
+import HttpResponse from protocol.http_codec
+import TestRequest from testing.testing
+
+func respHeader(res: HttpResponse, key: str) -> str {
+    lk = key.toLower()
+    for i in range(len(res.headerKeys)) {
+        if res.headerKeys[i].toLower() == lk {
+            return res.headerVals[i]
+        }
+    }
+    return ""
+}
+
+func pushTrace(c: Context, step: str) -> nil {
+    prev = c.local("trace", "")
+    if prev == "" { c.setLocal("trace", step) }
+    else { c.setLocal("trace", prev + ">" + step) }
+}
+
+## Unified `@middleware("key-auth")` defined on a plain function (no `@middlewareDef` needed).
+@middleware("key-auth")
+func requireApiKey(c: Context) -> nil {
+    key = c.header("x-api-key")
+    if key != "valid-key" {
+        c.abort(401, "{\"error\":\"missing or invalid api key\"}")
+        return
+    }
+    c.setLocal("caller", key)
+    pushTrace(c, "mw:key-auth")
+    mock.record("order", "mw:key-auth")
+}
+
+## Class-based `@interceptor("outer")` verifying unannotated `before`, `after`, and `onError` hooks.
+@interceptor("outer")
+class OuterInterceptor {
+    func before(c: Context) -> nil {
+        pushTrace(c, "outer:before")
+        mock.record("order", "outer:before")
+        c.setHeader("X-Outer-Before", "1")
+    }
+
+    func after(c: Context) -> nil {
+        pushTrace(c, "outer:after")
+        mock.record("order", "outer:after")
+        c.setHeader("X-Outer-After", "1")
+        c.setHeader("X-Trace-Seq", c.local("trace", ""))
+    }
+
+    func onError(c: Context) -> nil {
+        pushTrace(c, "outer:error:" + c.error())
+        mock.record("order", "outer:error:" + c.error())
+        c.clearError().status(422).json("{\"ok\":false,\"handledBy\":\"outer\",\"error\":\"" + c.error() + "\"}")
+    }
+}
+
+## Class-based `@interceptor("envelope")` wrapping successful 2xx JSON responses.
+@interceptor("envelope")
+class EnvelopeInterceptor {
+    func before(c: Context) -> nil {
+        pushTrace(c, "env:before")
+        mock.record("order", "env:before")
+    }
+
+    func after(c: Context) -> nil {
+        pushTrace(c, "env:after")
+        mock.record("order", "env:after")
+        if !c.written && !c.aborted && c.statusCode() >= 200 && c.statusCode() < 300 {
+            c.json("{\"ok\":true,\"data\":" + c.responseBody() + "}")
+        }
+    }
+}
+
+## Function-based `@intercept.before` / `@intercept.after` / `@intercept.error` sharing name `"fn-trace"`.
+@intercept.before("fn-trace")
+func fnTraceBefore(c: Context) -> nil {
+    pushTrace(c, "fn:before")
+    mock.record("order", "fn:before")
+    c.setHeader("X-Fn-Trace", "before")
+}
+
+@intercept.after("fn-trace")
+func fnTraceAfter(c: Context) -> nil {
+    pushTrace(c, "fn:after")
+    mock.record("order", "fn:after")
+    c.setHeader("X-Fn-Done", "after")
+}
+
+@intercept.error("fn-trace")
+func fnTraceError(c: Context) -> nil {
+    pushTrace(c, "fn:error:" + c.error())
+    mock.record("order", "fn:error:" + c.error())
+    c.clearError().status(400).json("{\"ok\":false,\"handledBy\":\"fn-trace\",\"error\":\"" + c.error() + "\"}")
+}
+
+## Short-circuiting interceptor that aborts before the route handler executes.
+@intercept.before("block-maintenance")
+func blockMaintenance(c: Context) -> nil {
+    if c.query("maint", "0") == "1" {
+        c.abort(503, "{\"error\":\"maintenance\"}")
+    }
+}
+
+## Parent `@route.group` attaching middleware and outer interceptor.
+@apiInfo(title = "Interceptor API", version = "2.0.0", description = "Unified middleware and interceptors", server = "http://127.0.0.1:8080")
+@route.group("/api/v2", tag = "v2")
+@middleware("key-auth")
+@intercept("outer")
+class V2ApiGroup {}
+
+## Nested child `@route.group` inheriting `/api/v2`, `key-auth`, and `outer`, plus adding `envelope`.
+@route.group("/orders", parent = V2ApiGroup, tag = "orders")
+@intercept("envelope")
+class V2OrdersRoutes {
+    @get("/:id")
+    @intercept("fn-trace")
+    func getOrder(c: Context) -> nil {
+        pushTrace(c, "handler:getOrder")
+        mock.record("order", "handler:getOrder")
+        c.json("{\"id\":\"" + c.param("id") + "\",\"caller\":\"" + c.local("caller", "") + "\"}")
+    }
+
+    @get("/fail-fn")
+    @intercept("fn-trace")
+    func failWithFnInterceptor(c: Context) -> nil {
+        mock.record("order", "handler:failFn")
+        throw Error("bad-input")
+    }
+
+    @get("/fail-outer")
+    func failWithOuterInterceptor(c: Context) -> nil {
+        mock.record("order", "handler:failOuter")
+        throw Error("domain-failure")
+    }
+
+    @get("/check-maint")
+    @intercept("block-maintenance")
+    func checkMaint(c: Context) -> nil {
+        mock.record("order", "handler:checkMaint")
+        c.json("{\"alive\":true}")
+    }
+}
+
+## Standalone top-level route using `@middleware("key-auth")` and `@intercept("envelope")`.
+@get("/standalone/me")
+@middleware("key-auth")
+@intercept("envelope")
+func standaloneMe(c: Context) -> nil {
+    c.json("{\"me\":\"" + c.local("caller", "") + "\"}")
+}
+
+## Standalone route using `@use("key-auth")` alias.
+@get("/standalone/use-alias")
+@use("key-auth")
+func standaloneUseAlias(c: Context) -> nil {
+    c.json("{\"via\":\"use\",\"caller\":\"" + c.local("caller", "") + "\"}")
+}
+
+## Standalone route with no error interceptor testing default 500 JSON error safety.
+@get("/standalone/crash")
+func standaloneCrash(c: Context) -> nil {
+    throw Error("unhandled-boom")
+}
+
+## Fluent handler mounted via `app.group(...).use(...).intercept(...)`.
+@handler
+func fluentEcho(c: Context) -> nil {
+    c.json("{\"fluent\":\"" + c.param("name") + "\"}")
+}
+
+test "unified @middleware, @route.group inheritance, and onion @intercept order" {
+    mock.resetAll()
+    app = UpliftApp().useOpenApi("/openapi.json", "/docs")
+
+    # Missing API key rejected by unified @middleware("key-auth") before interceptors run
+    r401 = app.handle(TestRequest("GET", "/api/v2/orders/42").toHttpRequest())
+    assertEq(r401.statusCode, 401)
+    assertEq(mock.callCount("order"), 0)
+
+    # Valid key executes: mw -> outer:before -> env:before -> fn:before -> handler -> fn:after -> env:after -> outer:after
+    rOk = app.handle(
+        TestRequest("GET", "/api/v2/orders/42").header("X-Api-Key", "valid-key").toHttpRequest()
+    )
+    assertEq(rOk.statusCode, 200)
+    assertEq(respHeader(rOk, "X-Outer-Before"), "1")
+    assertEq(respHeader(rOk, "X-Outer-After"), "1")
+    assertEq(respHeader(rOk, "X-Fn-Trace"), "before")
+    assertEq(respHeader(rOk, "X-Fn-Done"), "after")
+
+    # Envelope interceptor wrapped the handler JSON response
+    jb = json.parse(rOk.body)
+    assertEq(jb.get("ok").asBool(), true)
+    assertEq(jb.get("data").get("id").asStr(), "42")
+    assertEq(jb.get("data").get("caller").asStr(), "valid-key")
+
+    # Verify exact onion execution sequence
+    assertEq(mock.callCount("order"), 8)
+    assertEq(
+        respHeader(rOk, "X-Trace-Seq"),
+        "mw:key-auth>outer:before>env:before>fn:before>handler:getOrder>fn:after>env:after>outer:after"
+    )
+    app.release()
+    mock.resetAll()
+}
+
+test "@intercept onError handling and default unhandled 500 JSON fallback" {
+    mock.resetAll()
+    app = UpliftApp()
+
+    # Innermost function-based error interceptor catches and transforms exception to 400
+    rFn = app.handle(
+        TestRequest("GET", "/api/v2/orders/fail-fn").header("X-Api-Key", "valid-key").toHttpRequest()
+    )
+    assertEq(rFn.statusCode, 400)
+    jFn = json.parse(rFn.body)
+    assertEq(jFn.get("ok").asBool(), false)
+    assertEq(jFn.get("handledBy").asStr(), "fn-trace")
+    assertEq(jFn.get("error").asStr(), "bad-input")
+
+    # Outer class-based onError catches when inner envelope has no onError
+    mock.resetAll()
+    rOuter = app.handle(
+        TestRequest("GET", "/api/v2/orders/fail-outer").header("X-Api-Key", "valid-key").toHttpRequest()
+    )
+    assertEq(rOuter.statusCode, 422)
+    jOut = json.parse(rOuter.body)
+    assertEq(jOut.get("ok").asBool(), false)
+    assertEq(jOut.get("handledBy").asStr(), "outer")
+    assertEq(jOut.get("error").asStr(), "domain-failure")
+
+    # Unhandled throw without any error interceptor returns safe 500 JSON
+    r500 = app.handle(TestRequest("GET", "/standalone/crash").toHttpRequest())
+    assertEq(r500.statusCode, 500)
+    j500 = json.parse(r500.body)
+    assertEq(j500.get("error").asStr(), "unhandled-boom")
+    app.release()
+    mock.resetAll()
+}
+
+test "@intercept before short-circuit and standalone @middleware / @use" {
+    mock.resetAll()
+    app = UpliftApp()
+
+    # Short-circuit in before interceptor prevents handler and after hooks from executing
+    rMaint = app.handle(
+        TestRequest("GET", "/api/v2/orders/check-maint?maint=1").header("X-Api-Key", "valid-key").toHttpRequest()
+    )
+    assertEq(rMaint.statusCode, 503)
+    # mw:key-auth, outer:before, env:before ran; handler and after hooks did not
+    assertEq(mock.callCount("order"), 3)
+
+    # Standalone top-level @get + @middleware("key-auth") + @intercept("envelope")
+    rUnauth = app.handle(TestRequest("GET", "/standalone/me").toHttpRequest())
+    assertEq(rUnauth.statusCode, 401)
+
+    rAuth = app.handle(
+        TestRequest("GET", "/standalone/me").header("X-Api-Key", "valid-key").toHttpRequest()
+    )
+    assertEq(rAuth.statusCode, 200)
+    jMe = json.parse(rAuth.body)
+    assertEq(jMe.get("ok").asBool(), true)
+    assertEq(jMe.get("data").get("me").asStr(), "valid-key")
+
+    # Standalone @use("key-auth") alias
+    assertEq(app.handle(TestRequest("GET", "/standalone/use-alias").toHttpRequest()).statusCode, 401)
+    rUse = app.handle(
+        TestRequest("GET", "/standalone/use-alias").header("X-Api-Key", "valid-key").toHttpRequest()
+    )
+    assertEq(rUse.statusCode, 200)
+    assertEq(json.parse(rUse.body).get("via").asStr(), "use")
+    app.release()
+    mock.resetAll()
+}
+
+test "fluent AppGroup.use/.intercept and OpenAPI x-uplift-interceptors" {
+    app = UpliftApp().useOpenApi("/openapi.json", "/docs")
+    api = app.group("/fluent").use("key-auth").intercept("envelope")
+    api.group("/items").get("/:name", "fluentEcho")
+
+    assertEq(app.handle(TestRequest("GET", "/fluent/items/box").toHttpRequest()).statusCode, 401)
+    r = app.handle(
+        TestRequest("GET", "/fluent/items/box").header("X-Api-Key", "valid-key").toHttpRequest()
+    )
+    assertEq(r.statusCode, 200)
+    jr = json.parse(r.body)
+    assertEq(jr.get("ok").asBool(), true)
+    assertEq(jr.get("data").get("fluent").asStr(), "box")
+
+    # Verify OpenAPI 3.1.0 includes x-uplift-interceptors alongside x-uplift-middlewares
+    spec = app.handle(TestRequest("GET", "/openapi.json").toHttpRequest())
+    assertEq(spec.statusCode, 200)
+    assertEq(spec.body.contains("\"x-uplift-interceptors\""), true)
+    assertEq(spec.body.contains("\"envelope\""), true)
+    assertEq(spec.body.contains("\"outer\""), true)
+    app.release()
+}
+
+test "decorator and interceptor execution has zero memory leak" {
+    mock.resetAll()
+    app = UpliftApp()
+    # Warm up once
+    app.handle(TestRequest("GET", "/api/v2/orders/1").header("X-Api-Key", "valid-key").toHttpRequest())
+    mock.resetAll()
+    baseLive = memLive()
+    baseStr = memStrLive()
+    {
+        for i in range(40) {
+            r = app.handle(TestRequest("GET", "/api/v2/orders/7").header("X-Api-Key", "valid-key").toHttpRequest())
+            assertEq(r.statusCode, 200)
+        }
+    }
+    mock.resetAll()
+    assertEq(memLive(), baseLive)
+    assertEq(memStrLive(), baseStr)
+    app.release()
+}

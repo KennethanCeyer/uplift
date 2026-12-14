@@ -108,13 +108,42 @@ Returns a named argument parsed as a boolean, or `fallback` when absent.
 
 **Returns:** Parsed boolean value.
 
+### `InterceptorSpec`
+
+```up
+class InterceptorSpec
+```
+
+Compiled interceptor definition binding optional `before`, `after`, and `onError` callable IDs.
+
+#### Fields
+
+| Field | Declaration |
+| --- | --- |
+| `name` | `name: str` |
+| `beforeId` | `beforeId: int` |
+| `afterId` | `afterId: int` |
+| `errorId` | `errorId: int` |
+
+#### `init`
+
+```up
+func init(name: str)
+```
+
+Creates a named interceptor entry with optional lifecycle callable IDs.
+
+| Parameter | Description |
+| --- | --- |
+| `name` | Logical interceptor name referenced by `@intercept("name")`. |
+
 ### `MvcRouteSpec`
 
 ```up
 class MvcRouteSpec
 ```
 
-Compiled MVC route entry discovered from `@routeGroup`, `@controller`, and HTTP verb decorators.
+Compiled MVC route entry discovered from `@route.group`, `@routeGroup`, `@controller`, and HTTP verb decorators.
 
 #### Fields
 
@@ -131,6 +160,10 @@ Compiled MVC route entry discovered from `@routeGroup`, `@controller`, and HTTP 
 | `description` | `description: str` |
 | `middlewares` | `middlewares: list<str>` |
 | `middlewareIds` | `middlewareIds: list<int>` |
+| `interceptors` | `interceptors: list<str>` |
+| `interceptBeforeIds` | `interceptBeforeIds: list<int>` |
+| `interceptAfterIds` | `interceptAfterIds: list<int>` |
+| `interceptErrorIds` | `interceptErrorIds: list<int>` |
 | `rateLimitRpm` | `rateLimitRpm: int` |
 | `returnType` | `returnType: str` |
 
@@ -158,7 +191,7 @@ Initializes a discovered MVC route entry.
 class MvcRegistry
 ```
 
-Registry that scans `@routeGroup`, `@controller`, `@middlewareDef`, `@before`, `@after`, and HTTP verb decorators to mount routes into an uplift `Router`.
+Registry that scans `@route.group`, `@routeGroup`, `@controller`, `@middleware`, `@use`, `@interceptor`, `@intercept`, `@before`, `@after`, and HTTP verb decorators to mount routes into an uplift `Router`.
 
 #### Fields
 
@@ -168,8 +201,10 @@ Registry that scans `@routeGroup`, `@controller`, `@middlewareDef`, `@before`, `
 | `controllerParents` | `controllerParents: Map<str,str>` |
 | `controllerTags` | `controllerTags: Map<str,str>` |
 | `controllerMiddlewares` | `controllerMiddlewares: Map<str,list<str>>` |
+| `controllerInterceptors` | `controllerInterceptors: Map<str,list<str>>` |
 | `controllerRateLimits` | `controllerRateLimits: Map<str,int>` |
 | `namedMiddlewares` | `namedMiddlewares: Map<str,int>` |
+| `namedInterceptors` | `namedInterceptors: Map<str,InterceptorSpec>` |
 | `beforeIds` | `beforeIds: list<int>` |
 | `afterIds` | `afterIds: list<int>` |
 | `routes` | `routes: list<MvcRouteSpec>` |
@@ -182,6 +217,20 @@ func init()
 ```
 
 Creates an empty MVC registry.
+
+#### `ensureInterceptor`
+
+```up
+func ensureInterceptor(name: str) -> InterceptorSpec
+```
+
+Looks up or creates a named `InterceptorSpec` entry in `namedInterceptors`.
+
+| Parameter | Description |
+| --- | --- |
+| `name` | Logical interceptor identifier. |
+
+**Returns:** Existing or newly created `InterceptorSpec`.
 
 #### `resolveGroupPrefix`
 
@@ -211,6 +260,32 @@ Collects inherited middleware names in outer-to-inner parent group order for `cl
 
 **Returns:** Ordered list of middleware names.
 
+#### `resolveGroupInterceptors`
+
+```up
+func resolveGroupInterceptors(clsName: str) -> list<str>
+```
+
+Collects inherited interceptor names in outer-to-inner parent group order for `clsName`.
+
+| Parameter | Description |
+| --- | --- |
+| `clsName` | Route group or controller class name. |
+
+**Returns:** Ordered list of interceptor names.
+
+#### `resolveSpecInterceptors`
+
+```up
+func resolveSpecInterceptors(spec: MvcRouteSpec)
+```
+
+Hydrates compiled interceptor hook callable IDs onto `spec` from `spec.interceptors`.
+
+| Parameter | Description |
+| --- | --- |
+| `spec` | Target route specification. |
+
 #### `resolveGroupRateLimit`
 
 ```up
@@ -231,7 +306,7 @@ Resolves the effective rate limit (RPM) for `clsName`, falling back to parent gr
 func registerFromRecords(records: list<AnnotationRecord>, baseHandlerId: int) -> int
 ```
 
-Discovers `@routeGroup`, `@controller`, `@middlewareDef`, `@before`, `@after`, `@apiTag`, `@middleware`, `@rateLimit`, `@apiSummary`, and HTTP verb decorators from `records`.
+Discovers `@route.group`, `@routeGroup`, `@controller`, `@middleware`, `@use`, `@interceptor`, `@intercept`, `@before`, `@after`, `@apiTag`, `@rateLimit`, `@apiSummary`, and HTTP verb decorators from `records`.
 
 | Parameter | Description |
 | --- | --- |

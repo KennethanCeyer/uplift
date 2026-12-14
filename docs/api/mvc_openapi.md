@@ -12,7 +12,7 @@ OpenAPI 3.1.0 specification generator and interactive monochrome HTML documentat
 class OpenApiGenerator
 ```
 
-Builds an OpenAPI 3.1.0 JSON document from compiled `@apiInfo`, `@routeGroup`, `@controller`, `@apiTag`, `@apiParam`, `@apiRequestBody`, `@apiResponse`, and `@schemaField` decorators.
+Builds an OpenAPI 3.1.0 JSON document from compiled `@apiInfo`, `@route.group`, `@routeGroup`, `@controller`, `@apiTag`, `@apiParam`, `@apiRequestBody`, `@apiResponse`, and `@schemaField` decorators.
 
 #### Fields
 

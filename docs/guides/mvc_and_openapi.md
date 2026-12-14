@@ -8,7 +8,7 @@
 import UpliftApp from app.app
 import Context from app.context
 
-@middlewareDef("auth")
+@middleware("auth")
 func requireToken(c: Context) -> nil {
     tok = c.header("x-api-token")
     if tok == "" {
@@ -18,13 +18,31 @@ func requireToken(c: Context) -> nil {
     c.setLocal("caller", tok)
 }
 
+@interceptor("envelope")
+class ResponseEnvelope {
+    func before(c: Context) -> nil {
+        c.setHeader("X-Request-Handled", "uplift")
+    }
+
+    func after(c: Context) -> nil {
+        if !c.written && !c.aborted && c.statusCode() >= 200 && c.statusCode() < 300 {
+            c.json("{\"ok\":true,\"data\":" + c.responseBody() + "}")
+        }
+    }
+
+    func onError(c: Context) -> nil {
+        c.clearError().status(500).json("{\"ok\":false,\"error\":\"" + c.error() + "\"}")
+    }
+}
+
 @apiInfo(title = "Tasks API", version = "1.0.0", server = "http://127.0.0.1:8080")
-@routeGroup("/api/v1", tag = "api")
+@route.group("/api/v1", tag = "api")
 @middleware("auth")
+@intercept("envelope")
 @rateLimit(120)
 class ApiV1Group {}
 
-@routeGroup("/tasks", parent = ApiV1Group, tag = "tasks")
+@route.group("/tasks", parent = ApiV1Group, tag = "tasks")
 class TasksRoutes {
     @get("/")
     @apiSummary("List tasks")
@@ -63,15 +81,16 @@ func main() {
 
 ## Supported Decorators
 
-### Routing, Groups, and Middleware
+### Routing, Groups, Middleware, and Interceptors
 
 | Decorator | Target | Purpose |
 | --- | --- | --- |
-| `@routeGroup("/prefix", parent = ParentGroup, tag = "...")` | `class` | Declares a route group. When `parent` is set, inherits the parent's path prefix, `@middleware` stack (outer-to-inner), and `@rateLimit`. |
-| `@controller("/prefix")` | `class` | Alias for `@routeGroup` for MVC-style controllers. |
-| `@get`, `@post`, `@put`, `@delete`, `@patch`, `@head`, `@options` | `method`, `func` | Maps a method inside a `@routeGroup` or a standalone top-level function (`@get("/ping", group = ApiV1Group)` optional) to an HTTP route. |
-| `@middlewareDef("name")` | `func` | Registers a reusable middleware `func(c: Context) -> nil` referenced by `@middleware("name")`. |
-| `@middleware("name")` | `class`, `method`, `func` | Attaches named middleware at route-group or endpoint scope. |
+| `@route.group("/prefix", parent = ParentGroup, tag = "...")` | `class` | Declares a route group (aliases: `@routeGroup`, `@controller`). Inherits parent path prefix, `@middleware` stack, `@intercept` stack, and `@rateLimit`. |
+| `@get`, `@post`, `@put`, `@delete`, `@patch`, `@head`, `@options` | `method`, `func` | Maps a method inside a `@route.group` or a standalone top-level function (`@get("/ping", group = ApiV1Group)` optional) to an HTTP route. |
+| `@middleware("name")` | `func`, `class`, `method` | On a plain top-level `func(c: Context) -> nil`, registers a reusable middleware (legacy alias: `@middlewareDef`). On a `@route.group`, route method, or `@get`..`@options` function, attaches that middleware (alias: `@use("name")`). |
+| `@interceptor("name")` | `class` | Declares a reusable around-handler interceptor with optional `before(c: Context)`, `after(c: Context)`, and `onError(c: Context)` hooks. |
+| `@intercept.before("name")` / `@intercept.after("name")` / `@intercept.error("name")` | `func` | Declares function-based interceptor hooks merged under `"name"`. |
+| `@intercept("name")` | `class`, `method`, `func` | Attaches a named interceptor at route-group or endpoint scope. `before` runs outer-to-inner; `after` and `onError` run in reverse onion (inner-to-outer) order. |
 | `@before` / `@after` | `func` | Global lifecycle hooks executed before route matching and after response handling. |
 | `@rateLimit(120)` | `class`, `method`, `func` | Enforces per-minute fixed-window rate limits (method overrides group). |
 
@@ -104,7 +123,7 @@ In addition to decorators, `UpliftApp.group(...)` supports nestable programmatic
 
 ```up
 app = UpliftApp().useCors("*")
-v2 = app.group("/api/v2").tag("v2").useMiddleware("auth").rateLimit(100)
+v2 = app.group("/api/v2").tag("v2").use("auth").intercept("envelope").rateLimit(100)
 items = v2.group("/items")
 items.get("/:id", "ItemHandlers.show")
 ```

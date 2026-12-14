@@ -211,7 +211,24 @@ func mvcHttpVerbForAnnotation(annName: str) -> str {
     }
 }
 
-## Compiled MVC route entry discovered from `@routeGroup`, `@controller`, and HTTP verb decorators.
+## Compiled interceptor definition binding optional `before`, `after`, and `onError` callable IDs.
+class InterceptorSpec {
+    name: str
+    beforeId: int
+    afterId: int
+    errorId: int
+
+    ## Creates a named interceptor entry with optional lifecycle callable IDs.
+    ## @param name Logical interceptor name referenced by `@intercept("name")`.
+    func init(name: str) {
+        this.name = name
+        this.beforeId = 0
+        this.afterId = 0
+        this.errorId = 0
+    }
+}
+
+## Compiled MVC route entry discovered from `@route.group`, `@routeGroup`, `@controller`, and HTTP verb decorators.
 class MvcRouteSpec {
     controller: str
     action: str
@@ -224,6 +241,10 @@ class MvcRouteSpec {
     description: str
     middlewares: list<str>
     middlewareIds: list<int>
+    interceptors: list<str>
+    interceptBeforeIds: list<int>
+    interceptAfterIds: list<int>
+    interceptErrorIds: list<int>
     rateLimitRpm: int
     returnType: str
 
@@ -247,19 +268,25 @@ class MvcRouteSpec {
         this.description = ""
         this.middlewares = list<str>()
         this.middlewareIds = list<int>()
+        this.interceptors = list<str>()
+        this.interceptBeforeIds = list<int>()
+        this.interceptAfterIds = list<int>()
+        this.interceptErrorIds = list<int>()
         this.rateLimitRpm = 0
         this.returnType = returnType
     }
 }
 
-## Registry that scans `@routeGroup`, `@controller`, `@middlewareDef`, `@before`, `@after`, and HTTP verb decorators to mount routes into an uplift `Router`.
+## Registry that scans `@route.group`, `@routeGroup`, `@controller`, `@middleware`, `@use`, `@interceptor`, `@intercept`, `@before`, `@after`, and HTTP verb decorators to mount routes into an uplift `Router`.
 class MvcRegistry {
     controllers: Map<str, str>
     controllerParents: Map<str, str>
     controllerTags: Map<str, str>
     controllerMiddlewares: Map<str, list<str>>
+    controllerInterceptors: Map<str, list<str>>
     controllerRateLimits: Map<str, int>
     namedMiddlewares: Map<str, int>
+    namedInterceptors: Map<str, InterceptorSpec>
     beforeIds: list<int>
     afterIds: list<int>
     routes: list<MvcRouteSpec>
@@ -271,12 +298,24 @@ class MvcRegistry {
         this.controllerParents = Map<str, str>()
         this.controllerTags = Map<str, str>()
         this.controllerMiddlewares = Map<str, list<str>>()
+        this.controllerInterceptors = Map<str, list<str>>()
         this.controllerRateLimits = Map<str, int>()
         this.namedMiddlewares = Map<str, int>()
+        this.namedInterceptors = Map<str, InterceptorSpec>()
         this.beforeIds = list<int>()
         this.afterIds = list<int>()
         this.routes = list<MvcRouteSpec>()
         this.nextHandlerId = 1000
+    }
+
+    ## Looks up or creates a named `InterceptorSpec` entry in `namedInterceptors`.
+    ## @param name Logical interceptor identifier.
+    ## @returns Existing or newly created `InterceptorSpec`.
+    func ensureInterceptor(name: str) -> InterceptorSpec {
+        if !this.namedInterceptors.has(name) {
+            this.namedInterceptors[name] = InterceptorSpec(name)
+        }
+        return this.namedInterceptors[name]
     }
 
     ## Resolves the full joined path prefix for a `@routeGroup` or `@controller` class across any `parent = ...` hierarchy.
@@ -329,6 +368,46 @@ class MvcRegistry {
         return out
     }
 
+    ## Collects inherited interceptor names in outer-to-inner parent group order for `clsName`.
+    ## @param clsName Route group or controller class name.
+    ## @returns Ordered list of interceptor names.
+    func resolveGroupInterceptors(clsName: str) -> list<str> {
+        chain = list<str>()
+        cur = clsName
+        steps = 0
+        while cur != "" && this.controllers.has(cur) && steps < 16 {
+            chain.push(cur)
+            if this.controllerParents.has(cur) { cur = this.controllerParents[cur] }
+            else { cur = "" }
+            steps += 1
+        }
+        out = list<str>()
+        i = len(chain) - 1
+        while i >= 0 {
+            cn = chain[i]
+            if this.controllerInterceptors.has(cn) {
+                ic = this.controllerInterceptors[cn]
+                for ii in range(len(ic)) { out.push(ic[ii]) }
+            }
+            i -= 1
+        }
+        return out
+    }
+
+    ## Hydrates compiled interceptor hook callable IDs onto `spec` from `spec.interceptors`.
+    ## @param spec Target route specification.
+    func resolveSpecInterceptors(spec: MvcRouteSpec) -> nil {
+        for ii in range(len(spec.interceptors)) {
+            iName = spec.interceptors[ii]
+            if this.namedInterceptors.has(iName) {
+                ispec = this.namedInterceptors[iName]
+                if ispec.beforeId > 0 { spec.interceptBeforeIds.push(ispec.beforeId) }
+                if ispec.afterId > 0 { spec.interceptAfterIds.push(ispec.afterId) }
+                if ispec.errorId > 0 { spec.interceptErrorIds.push(ispec.errorId) }
+            }
+        }
+    }
+
     ## Resolves the effective rate limit (RPM) for `clsName`, falling back to parent groups when unset.
     ## @param clsName Route group or controller class name.
     ## @returns Requests-per-minute limit, or `0` if unlimited.
@@ -346,19 +425,58 @@ class MvcRegistry {
         return 0
     }
 
-    ## Discovers `@routeGroup`, `@controller`, `@middlewareDef`, `@before`, `@after`, `@apiTag`, `@middleware`, `@rateLimit`, `@apiSummary`, and HTTP verb decorators from `records`.
+    ## Discovers `@route.group`, `@routeGroup`, `@controller`, `@middleware`, `@use`, `@interceptor`, `@intercept`, `@before`, `@after`, `@apiTag`, `@rateLimit`, `@apiSummary`, and HTTP verb decorators from `records`.
     ## @param records Parsed `AnnotationRecord` list.
     ## @param baseHandlerId Starting handler ID assigned to discovered routes.
     ## @returns Number of MVC routes discovered and registered.
     func registerFromRecords(records: list<AnnotationRecord>, baseHandlerId: int) -> int {
         if baseHandlerId > 0 { this.nextHandlerId = baseHandlerId }
-        # Pass 1: discover @routeGroup / @controller classes, parent chains, @middlewareDef, @before, @after
+        # Pre-pass: identify top-level functions annotated with HTTP verb decorators so `@middleware("name")`
+        # cleanly defines middleware on plain functions and attaches middleware on route functions.
+        routeFuncs = Map<str, int>()
+        interceptorClasses = Map<str, str>()
+        for i in range(len(records)) {
+            r = records[i]
+            if r.kind == "func" && mvcHttpVerbForAnnotation(r.name) != "" {
+                routeFuncs[r.target] = 1
+            } else if r.kind == "class" && (r.name == "interceptor" || r.name == "intercept.def") {
+                iName = r.argAt(0, r.namedStr("name", r.target))
+                if iName != "" {
+                    interceptorClasses[r.target] = iName
+                }
+            }
+        }
+
+        # Pass 1: discover @route.group / @routeGroup / @controller classes, @interceptor classes,
+        # @middleware definitions, @intercept.before/.after/.error functions, and global @before/@after
         for i in range(len(records)) {
             r = records[i]
             if r.kind == "func" {
-                if r.name == "middlewareDef" && r.callableId > 0 {
+                isMwDef = (r.name == "middlewareDef" || r.name == "def.middleware")
+                if !isMwDef && r.name == "middleware" && !routeFuncs.has(r.target) {
+                    isMwDef = true
+                }
+                if isMwDef && r.callableId > 0 {
                     mwName = r.argAt(0, r.namedStr("name", r.target))
                     if mwName != "" { this.namedMiddlewares[mwName] = r.callableId }
+                } else if (r.name == "intercept.before" || r.name == "interceptor.before") && r.callableId > 0 {
+                    iName = r.argAt(0, r.namedStr("name", r.target))
+                    if iName != "" {
+                        ispec = this.ensureInterceptor(iName)
+                        ispec.beforeId = r.callableId
+                    }
+                } else if (r.name == "intercept.after" || r.name == "interceptor.after") && r.callableId > 0 {
+                    iName = r.argAt(0, r.namedStr("name", r.target))
+                    if iName != "" {
+                        ispec = this.ensureInterceptor(iName)
+                        ispec.afterId = r.callableId
+                    }
+                } else if (r.name == "intercept.error" || r.name == "interceptor.error") && r.callableId > 0 {
+                    iName = r.argAt(0, r.namedStr("name", r.target))
+                    if iName != "" {
+                        ispec = this.ensureInterceptor(iName)
+                        ispec.errorId = r.callableId
+                    }
                 } else if r.name == "before" && r.callableId > 0 {
                     this.beforeIds.push(r.callableId)
                 } else if r.name == "after" && r.callableId > 0 {
@@ -366,8 +484,32 @@ class MvcRegistry {
                 }
                 continue
             }
+            if r.kind == "method" && interceptorClasses.has(r.owner) && r.callableId > 0 {
+                iName = interceptorClasses[r.owner]
+                ispec = this.ensureInterceptor(iName)
+                if r.name == "before" || r.name == "intercept.before" {
+                    ispec.beforeId = r.callableId
+                } else if r.name == "after" || r.name == "intercept.after" {
+                    ispec.afterId = r.callableId
+                } else if r.name == "onError" || r.name == "error" || r.name == "intercept.error" {
+                    ispec.errorId = r.callableId
+                }
+                continue
+            }
             if r.kind != "class" { continue }
-            if r.name == "controller" || r.name == "routeGroup" {
+            if r.name == "interceptor" || r.name == "intercept.def" {
+                iName = r.argAt(0, r.namedStr("name", r.target))
+                if iName != "" {
+                    ispec = this.ensureInterceptor(iName)
+                    bId = reflect.callableId(r.target + ".before")
+                    aId = reflect.callableId(r.target + ".after")
+                    eId = reflect.callableId(r.target + ".onError")
+                    if eId <= 0 { eId = reflect.callableId(r.target + ".error") }
+                    if bId > 0 && ispec.beforeId <= 0 { ispec.beforeId = bId }
+                    if aId > 0 && ispec.afterId <= 0 { ispec.afterId = aId }
+                    if eId > 0 && ispec.errorId <= 0 { ispec.errorId = eId }
+                }
+            } else if r.name == "controller" || r.name == "routeGroup" || r.name == "route.group" {
                 pfx = r.argAt(0, r.namedStr("prefix", ""))
                 this.controllers[r.target] = pfx
                 par = r.namedStr("parent", "")
@@ -378,13 +520,21 @@ class MvcRegistry {
             } else if r.name == "apiTag" {
                 t = r.argAt(0, r.namedStr("name", ""))
                 if t != "" { this.controllerTags[r.target] = t }
-            } else if r.name == "middleware" {
+            } else if r.name == "middleware" || r.name == "use" {
                 mw = r.argAt(0, r.namedStr("name", ""))
                 if mw != "" {
                     if !this.controllerMiddlewares.has(r.target) {
                         this.controllerMiddlewares[r.target] = list<str>()
                     }
                     this.controllerMiddlewares[r.target].push(mw)
+                }
+            } else if r.name == "intercept" || r.name == "useInterceptor" {
+                ic = r.argAt(0, r.namedStr("name", ""))
+                if ic != "" {
+                    if !this.controllerInterceptors.has(r.target) {
+                        this.controllerInterceptors[r.target] = list<str>()
+                    }
+                    this.controllerInterceptors[r.target].push(ic)
                 }
             } else if r.name == "rateLimit" {
                 rpmC = r.namedInt("rpm", 0)
@@ -393,12 +543,13 @@ class MvcRegistry {
             }
         }
 
-        # Pass 2: collect method- and function-level metadata (@apiSummary, @apiDescription, @apiTag, @middleware, @rateLimit)
+        # Pass 2: collect method- and function-level metadata (@apiSummary, @apiDescription, @apiTag, @middleware, @use, @intercept, @rateLimit)
         mSummary = Map<str, str>()
         mDesc = Map<str, str>()
         mTag = Map<str, str>()
         mRate = Map<str, int>()
         mMws = Map<str, list<str>>()
+        mInts = Map<str, list<str>>()
         for i in range(len(records)) {
             r = records[i]
             if r.kind != "method" && r.kind != "func" { continue }
@@ -417,16 +568,24 @@ class MvcRegistry {
                 rpm = r.namedInt("rpm", 0)
                 if rpm <= 0 && len(r.args) > 0 { rpm = r.args[0].toInt() }
                 if rpm > 0 { mRate[mk] = rpm }
-            } else if r.name == "middleware" {
+            } else if r.name == "middleware" || r.name == "use" {
+                # Only attach on methods or route-annotated top-level functions (plain @middleware funcs are definitions)
+                if r.kind == "func" && !routeFuncs.has(r.target) && r.name == "middleware" { continue }
                 mw = r.argAt(0, r.namedStr("name", ""))
                 if mw != "" {
                     if !mMws.has(mk) { mMws[mk] = list<str>() }
                     mMws[mk].push(mw)
                 }
+            } else if r.name == "intercept" || r.name == "useInterceptor" {
+                ic = r.argAt(0, r.namedStr("name", ""))
+                if ic != "" {
+                    if !mInts.has(mk) { mInts[mk] = list<str>() }
+                    mInts[mk].push(ic)
+                }
             }
         }
 
-        # Pass 3: register HTTP verb decorators on methods of @routeGroup/@controller classes AND top-level functions
+        # Pass 3: register HTTP verb decorators on methods of @route.group/@routeGroup/@controller classes AND top-level functions
         added = 0
         for i in range(len(records)) {
             r = records[i]
@@ -439,6 +598,7 @@ class MvcRegistry {
             prefix = ""
             tag = "default"
             grpMws = list<str>()
+            grpInts = list<str>()
             grpRate = 0
 
             if r.kind == "method" {
@@ -448,6 +608,7 @@ class MvcRegistry {
                 prefix = this.resolveGroupPrefix(r.owner)
                 tag = this.controllerTags[r.owner]
                 grpMws = this.resolveGroupMiddlewares(r.owner)
+                grpInts = this.resolveGroupInterceptors(r.owner)
                 grpRate = this.resolveGroupRateLimit(r.owner)
             } else {
                 grpName = r.namedStr("group", "")
@@ -456,6 +617,7 @@ class MvcRegistry {
                     prefix = this.resolveGroupPrefix(grpName)
                     tag = this.controllerTags[grpName]
                     grpMws = this.resolveGroupMiddlewares(grpName)
+                    grpInts = this.resolveGroupInterceptors(grpName)
                     grpRate = this.resolveGroupRateLimit(grpName)
                 }
             }
@@ -482,6 +644,12 @@ class MvcRegistry {
                     spec.middlewareIds.push(this.namedMiddlewares[mName])
                 }
             }
+            for ci in range(len(grpInts)) { spec.interceptors.push(grpInts[ci]) }
+            if mInts.has(mk) {
+                miList = mInts[mk]
+                for ii in range(len(miList)) { spec.interceptors.push(miList[ii]) }
+            }
+            this.resolveSpecInterceptors(spec)
             this.routes.push(spec)
             added += 1
         }

@@ -69,7 +69,7 @@ Declare route groups, middleware, and OpenAPI metadata directly on classes and m
 import UpliftApp from uplift.app.app
 import Context from uplift.app.context
 
-@middlewareDef("auth")
+@middleware("auth")
 func requireToken(c: Context) -> nil {
     if c.header("x-api-token") == "" {
         c.abort(401, "{\"error\":\"unauthorized\"}")
@@ -78,11 +78,24 @@ func requireToken(c: Context) -> nil {
     c.setLocal("caller", c.header("x-api-token"))
 }
 
-@routeGroup("/api/v1", tag = "api")
+@interceptor("envelope")
+class ResponseEnvelope {
+    func after(c: Context) -> nil {
+        if !c.written && !c.aborted && c.statusCode() >= 200 && c.statusCode() < 300 {
+            c.json("{\"ok\":true,\"data\":" + c.responseBody() + "}")
+        }
+    }
+    func onError(c: Context) -> nil {
+        c.clearError().status(500).json("{\"ok\":false,\"error\":\"" + c.error() + "\"}")
+    }
+}
+
+@route.group("/api/v1", tag = "api")
 @middleware("auth")
+@intercept("envelope")
 class ApiV1Group {}
 
-@routeGroup("/tasks", parent = ApiV1Group, tag = "tasks")
+@route.group("/tasks", parent = ApiV1Group, tag = "tasks")
 class TasksRoutes {
     @get("/:id")
     @apiSummary("Get task by ID")
@@ -172,7 +185,7 @@ See [Auth: JWT & OAuth 2.0](./docs/guides/auth_and_oauth.md) and [MCP Server](./
 | Guide | What you will build |
 | --- | --- |
 | [Getting Started](./docs/GETTING_STARTED.md) | Install `uplift` and launch your first JSON, WebSocket, and SSE app |
-| [MVC & OpenAPI 3.1](./docs/guides/mvc_and_openapi.md) | Declarative `@routeGroup` controllers, `@apiSecurity`, `/openapi.json`, and `/docs` |
+| [MVC, Interceptors & OpenAPI 3.1](./docs/guides/mvc_and_openapi.md) | Declarative `@route.group`, unified `@middleware`, `@interceptor`/`@intercept`, `/openapi.json`, and `/docs` |
 | [WebSockets, SSE, and Sockets](./docs/guides/sse_and_sockets.md) | Cast modes, `join`/`leave` rooms, structured payloads, `recv`/`epoll` loops, and SSE topics |
 | [Routing & Middleware](./docs/guides/routing_and_middleware.md) | Dynamic route parameters, CORS, rate limiting, and middleware pipelines |
 | [Auth: JWT & OAuth 2.0](./docs/guides/auth_and_oauth.md) | HS256 JWT, Client Credentials, PKCE `S256`, refresh rotation, introspection, and revocation |

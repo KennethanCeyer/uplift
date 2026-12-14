@@ -2,7 +2,7 @@
 
 Source: `src/app/context.up`
 
-Request/response Context abstraction for uplift's ergonomic `@routeGroup`, `@get`/`@post`, and `@middlewareDef` handlers.
+Request/response Context abstraction for uplift's ergonomic `@route.group`, `@get`/`@post`, `@middleware`, and `@interceptor` handlers.
 
 ## Classes
 
@@ -27,6 +27,8 @@ Unified request and response context passed to every uplift route handler and mi
 | `aborted` | `aborted: bool` |
 | `written` | `written: bool` |
 | `keepAlive` | `keepAlive: bool` |
+| `hasError` | `hasError: bool` |
+| `errMsg` | `errMsg: str` |
 
 #### `init`
 
@@ -392,6 +394,70 @@ Aborts remaining middleware and route handlers and writes a JSON error response 
 | --- | --- |
 | `statusCode` | HTTP error status code (`400`, `401`, `403`, `429`, etc.). |
 | `jsonBody` | Serialized JSON error body. |
+
+**Returns:** This `Context` for fluent chaining.
+
+#### `statusCode`
+
+```up
+func statusCode() -> int
+```
+
+Returns the current HTTP response status code.
+
+**Returns:** HTTP status code integer.
+
+#### `responseBody`
+
+```up
+func responseBody() -> str
+```
+
+Returns the current buffered HTTP response body string (useful inside `@interceptor` `after` hooks).
+
+**Returns:** Buffered response body string.
+
+#### `error`
+
+```up
+func error() -> str
+```
+
+Returns the error message captured from a thrown handler exception, or empty string when none.
+
+**Returns:** Captured error message.
+
+#### `hasErr`
+
+```up
+func hasErr() -> bool
+```
+
+Reports whether an unhandled handler error is currently recorded on this context.
+
+**Returns:** True if an error is pending.
+
+#### `setError`
+
+```up
+func setError(msg: str) -> Context
+```
+
+Records an error message on this context so `@interceptor` `onError` hooks can inspect or transform it.
+
+| Parameter | Description |
+| --- | --- |
+| `msg` | Error message text. |
+
+**Returns:** This `Context` for fluent chaining.
+
+#### `clearError`
+
+```up
+func clearError() -> Context
+```
+
+Marks the pending error as handled while preserving `c.error()` text for response formatting.
 
 **Returns:** This `Context` for fluent chaining.
 

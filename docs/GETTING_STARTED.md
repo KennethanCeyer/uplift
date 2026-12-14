@@ -45,7 +45,7 @@ Create `main.up` with a route group, middleware, and automatic OpenAPI docs:
 import UpliftApp from uplift.app.app
 import Context from uplift.app.context
 
-@routeGroup("/api/v1/tasks", tag = "tasks")
+@route.group("/api/v1/tasks", tag = "tasks")
 class TasksController {
     @get("/")
     @apiSummary("List tasks")

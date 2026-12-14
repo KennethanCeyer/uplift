@@ -1,4 +1,4 @@
-##! Example 07: Ergonomic decorator-driven REST API with nested `@routeGroup`, `@middlewareDef`, `UpliftApp`, and live OpenAPI 3.1.0.
+##! Example 07: Ergonomic decorator-driven REST API with nested `@route.group`, unified `@middleware`, `@interceptor`, `UpliftApp`, and live OpenAPI 3.1.0.
 
 import json
 import UpliftApp from app.app
@@ -27,7 +27,7 @@ class TaskDto {
 }
 
 ## Reusable named middleware verifying an API token and attaching request locals.
-@middlewareDef("auth")
+@middleware("auth")
 func requireToken(c: Context) -> nil {
     tok = c.header("x-api-token")
     if tok == "" {
@@ -37,15 +37,28 @@ func requireToken(c: Context) -> nil {
     c.setLocal("caller", tok)
 }
 
-## Parent route group sharing `/api/v1` prefix, `auth` middleware, and rate limit with child groups.
-@apiInfo(title = "Tasks REST API", version = "1.0.0", description = "Nested @routeGroup API with automatic OpenAPI 3.1.0", server = "http://127.0.0.1:8080")
-@routeGroup("/api/v1", tag = "api")
+## Reusable interceptor attaching response timing headers and handling unexpected errors cleanly.
+@interceptor("api-envelope")
+class ApiEnvelopeInterceptor {
+    func before(c: Context) -> nil {
+        c.setHeader("X-Powered-By", "uplift")
+    }
+
+    func onError(c: Context) -> nil {
+        c.clearError().status(500).json("{\"ok\":false,\"error\":\"" + c.error() + "\"}")
+    }
+}
+
+## Parent route group sharing `/api/v1` prefix, `auth` middleware, `api-envelope` interceptor, and rate limit with child groups.
+@apiInfo(title = "Tasks REST API", version = "1.0.0", description = "Nested @route.group API with automatic OpenAPI 3.1.0", server = "http://127.0.0.1:8080")
+@route.group("/api/v1", tag = "api")
 @middleware("auth")
+@intercept("api-envelope")
 @rateLimit(120)
 class ApiV1Group {}
 
-## Nested child route group automatically inheriting `/api/v1` prefix, `auth` middleware, and rate limit.
-@routeGroup("/tasks", parent = ApiV1Group, tag = "tasks")
+## Nested child route group automatically inheriting `/api/v1` prefix, `auth` middleware, `api-envelope` interceptor, and rate limit.
+@route.group("/tasks", parent = ApiV1Group, tag = "tasks")
 class TasksRoutes {
     ## Lists tasks for the authenticated caller.
     @get("/")

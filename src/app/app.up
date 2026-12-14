@@ -1,4 +1,4 @@
-##! High-level ergonomic `UpliftApp` and fluent nested `AppGroup` powered by compile-time `@routeGroup`, `@controller`, `@get`..`@options`, `@middlewareDef`, and `reflect.invokeId`.
+##! High-level ergonomic `UpliftApp` and fluent nested `AppGroup` powered by compile-time `@route.group`, `@controller`, `@get`..`@options`, `@middleware`, `@interceptor`, `@intercept`, and `reflect.invokeId`.
 
 import net
 import asyncio
@@ -76,6 +76,9 @@ func encodeAppWorkerConfig(
         mws = json.array()
         for mi in range(len(rt.middlewares)) { mws.pushStr(rt.middlewares[mi]) }
         ro.set("middlewares", mws)
+        ics = json.array()
+        for ii in range(len(rt.interceptors)) { ics.pushStr(rt.interceptors[ii]) }
+        ro.set("interceptors", ics)
         exArr.push(ro)
     }
     root.set("extraRoutes", exArr)
@@ -242,6 +245,13 @@ class AppEngine {
                             }
                         }
                     }
+                    ics = ro.get("interceptors")
+                    if ics.isValid() && ics.kind() == "array" {
+                        for ii in range(ics.len()) {
+                            sp.interceptors.push(ics.at(ii).asStr())
+                        }
+                        this.registry.resolveSpecInterceptors(sp)
+                    }
                     this.registry.routes.push(sp)
                 }
             }
@@ -351,9 +361,43 @@ class AppEngine {
                         return ctx
                     }
                 }
-                # Dispatch directly via O(1) LLVM switch jump table
+                # Route/group @intercept before hooks (outer -> inner)
+                for ib in range(len(spec.interceptBeforeIds)) {
+                    reflect.invokeId(spec.interceptBeforeIds[ib], ctx)
+                    if ctx.aborted || ctx.written {
+                        this.runAfterHooks(ctx)
+                        return ctx
+                    }
+                }
+                # Dispatch directly via O(1) LLVM switch jump table with @intercept error/after wrapping
+                hadThrow = false
                 if spec.callableId > 0 {
-                    reflect.invokeId(spec.callableId, ctx)
+                    try {
+                        reflect.invokeId(spec.callableId, ctx)
+                    } catch err {
+                        hadThrow = true
+                        ctx.setError(err.message())
+                        ie = len(spec.interceptErrorIds) - 1
+                        while ie >= 0 {
+                            reflect.invokeId(spec.interceptErrorIds[ie], ctx)
+                            if !ctx.hasError || ctx.aborted || ctx.written { break }
+                            ie -= 1
+                        }
+                        if ctx.hasError && !ctx.aborted && !ctx.written {
+                            eo = json.object()
+                            eo.setStr("error", ctx.error())
+                            ctx.status(500).json(eo.stringify())
+                        }
+                    }
+                }
+                # Route/group @intercept after hooks in reverse onion order (inner -> outer)
+                if !hadThrow && !ctx.hasError && !ctx.aborted && !ctx.written {
+                    ia = len(spec.interceptAfterIds) - 1
+                    while ia >= 0 {
+                        reflect.invokeId(spec.interceptAfterIds[ia], ctx)
+                        if ctx.aborted || ctx.written { break }
+                        ia -= 1
+                    }
                 }
             }
             this.runAfterHooks(ctx)
@@ -530,6 +574,7 @@ class AppGroup {
     prefix: str
     groupTag: str
     middlewares: list<str>
+    interceptors: list<str>
     rateLimitRpm: int
 
     ## Initializes a scoped route group bound to `app`.
@@ -541,6 +586,7 @@ class AppGroup {
         this.prefix = prefix
         this.groupTag = groupTag
         this.middlewares = list<str>()
+        this.interceptors = list<str>()
         this.rateLimitRpm = 0
     }
 
@@ -552,11 +598,26 @@ class AppGroup {
         return this
     }
 
-    ## Attaches a named `@middlewareDef` middleware to every route in this group and its nested child groups.
-    ## @param name Middleware name declared with `@middlewareDef("name")`.
+    ## Attaches a named `@middleware` middleware to every route in this group and its nested child groups.
+    ## @param name Middleware name declared with `@middleware("name")`.
     ## @returns This `AppGroup` for fluent chaining.
     func useMiddleware(name: str) -> AppGroup {
         this.middlewares.push(name)
+        return this
+    }
+
+    ## Concise alias for `useMiddleware(name)` attaching a named `@middleware` to every route in this group.
+    ## @param name Middleware name declared with `@middleware("name")`.
+    ## @returns This `AppGroup` for fluent chaining.
+    func use(name: str) -> AppGroup {
+        return this.useMiddleware(name)
+    }
+
+    ## Attaches a named `@interceptor` / `@intercept.*` interceptor to every route in this group and its nested child groups.
+    ## @param name Interceptor name declared with `@interceptor("name")` or `@intercept.before/after/error("name")`.
+    ## @returns This `AppGroup` for fluent chaining.
+    func intercept(name: str) -> AppGroup {
+        this.interceptors.push(name)
         return this
     }
 
@@ -568,13 +629,16 @@ class AppGroup {
         return this
     }
 
-    ## Creates a nested child `AppGroup` inheriting this group's prefix, tag, middlewares, and rate limit.
+    ## Creates a nested child `AppGroup` inheriting this group's prefix, tag, middlewares, interceptors, and rate limit.
     ## @param subPrefix Child path prefix such as `/users`.
     ## @returns New nested `AppGroup`.
     func group(subPrefix: str) -> AppGroup {
         child = AppGroup(this.app, normalizeMvcPath(this.prefix, subPrefix), this.groupTag)
         for i in range(len(this.middlewares)) {
             child.middlewares.push(this.middlewares[i])
+        }
+        for i in range(len(this.interceptors)) {
+            child.interceptors.push(this.interceptors[i])
         }
         child.rateLimitRpm = this.rateLimitRpm
         return child
@@ -593,6 +657,9 @@ class AppGroup {
         sp.rateLimitRpm = this.rateLimitRpm
         for i in range(len(this.middlewares)) {
             sp.middlewares.push(this.middlewares[i])
+        }
+        for i in range(len(this.interceptors)) {
+            sp.interceptors.push(this.interceptors[i])
         }
         this.app.extraRoutes.push(sp)
         return this

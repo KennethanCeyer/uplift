@@ -1,4 +1,4 @@
-##! Request/response Context abstraction for uplift's ergonomic `@routeGroup`, `@get`/`@post`, and `@middlewareDef` handlers.
+##! Request/response Context abstraction for uplift's ergonomic `@route.group`, `@get`/`@post`, `@middleware`, and `@interceptor` handlers.
 
 import json
 import net
@@ -18,6 +18,8 @@ class Context {
     aborted: bool
     written: bool
     keepAlive: bool
+    hasError: bool
+    errMsg: str
 
     ## Initializes a request context for either live socket execution (`clientFd >= 0`) or in-process testing (`clientFd == -1`).
     ## @param req Parsed HTTP/1.1 request.
@@ -35,6 +37,8 @@ class Context {
         this.aborted = false
         this.written = false
         this.keepAlive = req.keepAlive
+        this.hasError = false
+        this.errMsg = ""
         this.res.setKeepAlive(req.keepAlive)
     }
 
@@ -259,6 +263,46 @@ class Context {
         this.aborted = true
         this.keepAlive = false
         this.res.status(statusCode).setKeepAlive(false).json(jsonBody)
+        return this
+    }
+
+    ## Returns the current HTTP response status code.
+    ## @returns HTTP status code integer.
+    func statusCode() -> int {
+        return this.res.statusCode
+    }
+
+    ## Returns the current buffered HTTP response body string (useful inside `@interceptor` `after` hooks).
+    ## @returns Buffered response body string.
+    func responseBody() -> str {
+        return this.res.body
+    }
+
+    ## Returns the error message captured from a thrown handler exception, or empty string when none.
+    ## @returns Captured error message.
+    func error() -> str {
+        return this.errMsg
+    }
+
+    ## Reports whether an unhandled handler error is currently recorded on this context.
+    ## @returns True if an error is pending.
+    func hasErr() -> bool {
+        return this.hasError
+    }
+
+    ## Records an error message on this context so `@interceptor` `onError` hooks can inspect or transform it.
+    ## @param msg Error message text.
+    ## @returns This `Context` for fluent chaining.
+    func setError(msg: str) -> Context {
+        this.hasError = true
+        this.errMsg = msg
+        return this
+    }
+
+    ## Marks the pending error as handled while preserving `c.error()` text for response formatting.
+    ## @returns This `Context` for fluent chaining.
+    func clearError() -> Context {
+        this.hasError = false
         return this
     }
 }

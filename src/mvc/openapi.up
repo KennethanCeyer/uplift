@@ -34,7 +34,7 @@ func extractPathParamNames(routePath: str) -> list<str> {
     return out
 }
 
-## Builds an OpenAPI 3.1.0 JSON document from compiled `@apiInfo`, `@routeGroup`, `@controller`, `@apiTag`, `@apiParam`, `@apiRequestBody`, `@apiResponse`, and `@schemaField` decorators.
+## Builds an OpenAPI 3.1.0 JSON document from compiled `@apiInfo`, `@route.group`, `@routeGroup`, `@controller`, `@apiTag`, `@apiParam`, `@apiRequestBody`, `@apiResponse`, and `@schemaField` decorators.
 class OpenApiGenerator {
     title: str
     version: str
@@ -246,6 +246,11 @@ class OpenApiGenerator {
                 mwArr = json.array()
                 for mi in range(len(rt.middlewares)) { mwArr.pushStr(rt.middlewares[mi]) }
                 op.set("x-uplift-middlewares", mwArr)
+            }
+            if len(rt.interceptors) > 0 {
+                icArr = json.array()
+                for ii in range(len(rt.interceptors)) { icArr.pushStr(rt.interceptors[ii]) }
+                op.set("x-uplift-interceptors", icArr)
             }
             if rt.rateLimitRpm > 0 {
                 op.setInt("x-uplift-rate-limit-rpm", rt.rateLimitRpm)

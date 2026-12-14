@@ -2,7 +2,7 @@
 
 Source: `src/app/app.up`
 
-High-level ergonomic `UpliftApp` and fluent nested `AppGroup` powered by compile-time `@routeGroup`, `@controller`, `@get`..`@options`, `@middlewareDef`, and `reflect.invokeId`.
+High-level ergonomic `UpliftApp` and fluent nested `AppGroup` powered by compile-time `@route.group`, `@controller`, `@get`..`@options`, `@middleware`, `@interceptor`, `@intercept`, and `reflect.invokeId`.
 
 ## Classes
 
@@ -105,6 +105,7 @@ Fluent, nestable route group for programmatic route registration on `UpliftApp` 
 | `prefix` | `prefix: str` |
 | `groupTag` | `groupTag: str` |
 | `middlewares` | `middlewares: list<str>` |
+| `interceptors` | `interceptors: list<str>` |
 | `rateLimitRpm` | `rateLimitRpm: int` |
 
 #### `init`
@@ -141,11 +142,39 @@ Sets the OpenAPI / telemetry tag for routes registered on this group.
 func useMiddleware(name: str) -> AppGroup
 ```
 
-Attaches a named `@middlewareDef` middleware to every route in this group and its nested child groups.
+Attaches a named `@middleware` middleware to every route in this group and its nested child groups.
 
 | Parameter | Description |
 | --- | --- |
-| `name` | Middleware name declared with `@middlewareDef("name")`. |
+| `name` | Middleware name declared with `@middleware("name")`. |
+
+**Returns:** This `AppGroup` for fluent chaining.
+
+#### `use`
+
+```up
+func use(name: str) -> AppGroup
+```
+
+Concise alias for `useMiddleware(name)` attaching a named `@middleware` to every route in this group.
+
+| Parameter | Description |
+| --- | --- |
+| `name` | Middleware name declared with `@middleware("name")`. |
+
+**Returns:** This `AppGroup` for fluent chaining.
+
+#### `intercept`
+
+```up
+func intercept(name: str) -> AppGroup
+```
+
+Attaches a named `@interceptor` / `@intercept.*` interceptor to every route in this group and its nested child groups.
+
+| Parameter | Description |
+| --- | --- |
+| `name` | Interceptor name declared with `@interceptor("name")` or `@intercept.before/after/error("name")`. |
 
 **Returns:** This `AppGroup` for fluent chaining.
 
@@ -169,7 +198,7 @@ Attaches a per-minute rate limit to every route in this group and its nested chi
 func group(subPrefix: str) -> AppGroup
 ```
 
-Creates a nested child `AppGroup` inheriting this group's prefix, tag, middlewares, and rate limit.
+Creates a nested child `AppGroup` inheriting this group's prefix, tag, middlewares, interceptors, and rate limit.
 
 | Parameter | Description |
 | --- | --- |
