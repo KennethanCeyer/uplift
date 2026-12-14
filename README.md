@@ -188,16 +188,24 @@ See [Auth: JWT & OAuth 2.0](./docs/guides/auth_and_oauth.md) and [MCP Server](./
 
 ## Benchmarks
 
-Measured against [`nginx`](https://github.com/nginx/nginx), [`actix-web`](https://github.com/actix/actix-web), [`fiber`](https://github.com/gofiber/fiber), [`.NET Minimal API`](https://github.com/dotnet/aspnetcore), [`express`](https://github.com/expressjs/express), [`FastAPI`](https://github.com/fastapi/fastapi), and [`Rails`](https://github.com/rails/rails) (4 workers each, 0 errors across all scenarios) using a pure-`up` benchmark driver ([bench_driver.up](./benchmarks/bench_driver.up)). All server implementations are published in [benchmarks/README.md](./benchmarks/README.md).
+> [!NOTE]
+> **Benchmarking environment and caveats:** The measurements below were collected on a shared local development machine (**AMD Ryzen 9 3900X 12-Core / 24-Thread, 47 GiB RAM, Linux 5.15 WSL2**), not on a dedicated isolated bare-metal benchmark runner. All traffic runs over `127.0.0.1` loopback in plaintext HTTP/1.1, SSE, WebSocket, and raw TCP (no TLS termination or external database I/O) with the pure-`up` load driver co-located on the same host. Background OS activity and virtualization timer ticks can introduce variance, particularly in tail latency (`p99`). Sub-second scenarios record the fastest zero-error run out of 3 consecutive trials across all servers. Because `nginx` has no application runtime for dynamic JSON, SSE, or WebSocket echo, it serves static fixtures for REST/SSE and its TCP `stream` module for sockets. Isolated bare-metal multi-host benchmarks will be published in a future update.
 
-![Execution Time](./docs/assets/bench_time_dark.svg#gh-dark-mode-only)
-![Execution Time](./docs/assets/bench_time_light.svg#gh-light-mode-only)
+Servers compared (4 workers each, 0 errors across all scenarios): **uplift** (`up` LLVM 18 `-O3`, dual `epoll` I/O lanes per worker), **nginx** (C, `worker_processes 4`), **actix** (Rust `actix-web` release, `.workers(4)`), **fiber** (Go `gofiber/fiber` v2, `GOMAXPROCS=4`), **.NET Minimal API** (.NET 8 Kestrel release, `DOTNET_PROCESSOR_COUNT=4`), **express** (Node.js `cluster` + `ws`, 4 processes), **FastAPI** (Python `uvicorn --workers 4`), and **Rails** (Ruby `puma -w 4 -t 8:16`). All server sources and the pure-`up` driver ([bench_driver.up](./benchmarks/bench_driver.up)) are published in [benchmarks/README.md](./benchmarks/README.md).
+
+- **REST API:** 10,000 Keep-Alive parameterized JSON requests (`GET /api/users/42?format=compact`, C=64).
+- **File Serving:** 4,000 Keep-Alive transfers of a 64 KiB binary fixture from Linux tmpfs (`256 MiB` total, C=32).
+- **SSE Streaming:** 1,000 `text/event-stream` responses of 10 events each (`GET /events?count=10`, C=32).
+- **Socket:** 9,984 64-byte WebSocket echo round-trips (plus `uplift` raw TCP echo and `nginx` 4,000 TCP stream returns, C=32).
+
+![Throughput (RPS)](./docs/assets/bench_throughput_dark.svg#gh-dark-mode-only)
+![Throughput (RPS)](./docs/assets/bench_throughput_light.svg#gh-light-mode-only)
 
 ![Request Latency](./docs/assets/bench_latency_dark.svg#gh-dark-mode-only)
 ![Request Latency](./docs/assets/bench_latency_light.svg#gh-light-mode-only)
 
-![Throughput](./docs/assets/bench_throughput_dark.svg#gh-dark-mode-only)
-![Throughput](./docs/assets/bench_throughput_light.svg#gh-light-mode-only)
+![Execution Time](./docs/assets/bench_time_dark.svg#gh-dark-mode-only)
+![Execution Time](./docs/assets/bench_time_light.svg#gh-light-mode-only)
 
 ![Peak Memory](./docs/assets/bench_memory_dark.svg#gh-dark-mode-only)
 ![Peak Memory](./docs/assets/bench_memory_light.svg#gh-light-mode-only)

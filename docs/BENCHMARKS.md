@@ -1,5 +1,8 @@
 # Benchmarks
 
+> [!NOTE]
+> **Benchmarking environment and caveats:** All measurements were collected on a shared local development machine (**AMD Ryzen 9 3900X 12-Core / 24-Thread, 47 GiB RAM, Linux 5.15 WSL2**), not on an isolated bare-metal benchmark runner. Traffic runs over `127.0.0.1` loopback in plaintext HTTP/1.1, SSE, WebSocket, and raw TCP with no TLS termination or database I/O, and the load generator runs on the same host. Background OS activity and virtualization timer ticks introduce variance, especially in `p99` tail latency. Sub-second scenarios record the fastest zero-error run out of 3 consecutive trials for every server. Isolated bare-metal multi-host benchmarks will be published in a future update.
+
 All benchmarks compare `uplift` against 7 production servers on the same machine, with **4 workers per server** and a **100% pure-`up` toolchain**:
 
 - Load generator and RSS profiler: [benchmarks/bench_driver.up](../benchmarks/bench_driver.up) (`upflow` + `asyncio` epoll multiplexing, `/proc` process-tree RSS polling every 15 ms, best-of-3 trials for sub-second scenarios to filter host timer preemption)
@@ -38,14 +41,14 @@ All server scenarios completed with **0 errors**.
 
 ## Charts
 
-![Execution Time](./assets/bench_time_dark.svg#gh-dark-mode-only)
-![Execution Time](./assets/bench_time_light.svg#gh-light-mode-only)
+![Throughput (RPS)](./assets/bench_throughput_dark.svg#gh-dark-mode-only)
+![Throughput (RPS)](./assets/bench_throughput_light.svg#gh-light-mode-only)
 
 ![Request Latency](./assets/bench_latency_dark.svg#gh-dark-mode-only)
 ![Request Latency](./assets/bench_latency_light.svg#gh-light-mode-only)
 
-![Throughput](./assets/bench_throughput_dark.svg#gh-dark-mode-only)
-![Throughput](./assets/bench_throughput_light.svg#gh-light-mode-only)
+![Execution Time](./assets/bench_time_dark.svg#gh-dark-mode-only)
+![Execution Time](./assets/bench_time_light.svg#gh-light-mode-only)
 
 ![Peak Memory](./assets/bench_memory_dark.svg#gh-dark-mode-only)
 ![Peak Memory](./assets/bench_memory_light.svg#gh-light-mode-only)

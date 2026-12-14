@@ -95,8 +95,8 @@ func formatVal(val: float, metric: str) -> str {
         return val.toFloat(1) + " us"
     }
     if metric == "rps" {
-        if val >= 1000.0 { return (val / 1000.0).toFloat(1) + "k" }
-        return str(int(val + 0.5))
+        if val >= 1000.0 { return (val / 1000.0).toFloat(1) + "k rps" }
+        return str(int(val + 0.5)) + " rps"
     }
     return val.toFloat(1) + " MB"
 }
@@ -173,7 +173,7 @@ func renderChartSvg(rawJson: str, metric: str, title: str, unit: str, theme: str
     order = ["uplift", "nginx", "actix", "fiber", "minimal_api", "express", "fastapi", "rails"]
 
     axisX = 64.0
-    plotRight = 356.0
+    plotRight = 344.0
     plotW = plotRight - axisX
 
     for pi in range(len(panelKeys)) {
@@ -290,10 +290,10 @@ func main() {
     themes = ["dark", "light"]
     for ti in range(len(themes)) {
         th = themes[ti]
-        file.writeAll(outDir + "/bench_time_" + th + ".svg", renderChartSvg(rawJson, "wall_ms", "Execution Time", "ms", th))
-        file.writeAll(outDir + "/bench_latency_" + th + ".svg", renderChartSvg(rawJson, "avg_lat_us", "Request Latency", "us", th))
-        file.writeAll(outDir + "/bench_throughput_" + th + ".svg", renderChartSvg(rawJson, "rps", "Throughput", "req/s", th))
-        file.writeAll(outDir + "/bench_memory_" + th + ".svg", renderChartSvg(rawJson, "peak_rss_mb", "Peak Memory", "MB", th))
+        file.writeAll(outDir + "/bench_throughput_" + th + ".svg", renderChartSvg(rawJson, "rps", "Throughput (RPS)", "RPS (higher is better)", th))
+        file.writeAll(outDir + "/bench_latency_" + th + ".svg", renderChartSvg(rawJson, "avg_lat_us", "Request Latency", "us (lower is better)", th))
+        file.writeAll(outDir + "/bench_time_" + th + ".svg", renderChartSvg(rawJson, "wall_ms", "Execution Time", "ms (lower is better)", th))
+        file.writeAll(outDir + "/bench_memory_" + th + ".svg", renderChartSvg(rawJson, "peak_rss_mb", "Peak Memory", "MB (lower is better)", th))
     }
     print("Generated 8 up-style SVG charts in " + outDir)
 }
