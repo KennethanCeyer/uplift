@@ -8,6 +8,13 @@
 </p>
 
 <p align="center">
+  <a href="https://github.com/KennethanCeyer/uplift/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/KennethanCeyer/uplift/ci.yml?branch=main&style=flat&label=CI&labelColor=222222" alt="CI" /></a>
+  <a href="https://github.com/KennethanCeyer/uplift/releases"><img src="https://img.shields.io/github/v/release/KennethanCeyer/uplift?style=flat&label=release&labelColor=222222&color=555555" alt="Release" /></a>
+  <a href="./LICENSE"><img src="https://img.shields.io/github/license/KennethanCeyer/uplift?style=flat&label=license&labelColor=222222&color=555555" alt="License" /></a>
+  <a href="https://github.com/KennethanCeyer/up"><img src="https://img.shields.io/badge/built%20with-up-555555?style=flat&labelColor=222222" alt="Built with up" /></a>
+</p>
+
+<p align="center">
   <img src="./docs/assets/demo_dark.svg#gh-dark-mode-only" width="820" alt="uplift terminal demo" />
   <img src="./docs/assets/demo_light.svg#gh-light-mode-only" width="820" alt="uplift terminal demo" />
 </p>
