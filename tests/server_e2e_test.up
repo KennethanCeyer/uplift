@@ -1,0 +1,256 @@
+##! Live multi-worker end-to-end tests covering HTTP/1.1 Keep-Alive, REST params, upquery route inspection, zero-copy static sendfile, side-coroutine SSE, WebSocket echo, raw TCP echo, and cooperative shutdown.
+
+import net
+import file
+import time
+import cancel
+import atomic
+import ServerConfig, TransportMode from core.types
+import UpliftServer, newHttpServer, newTcpEchoServer from runtime.server
+import runAsyncWorkerLoop, runReusePortWorker, dispatchHttpRequest, buildDefaultRouter from runtime.event_loop
+import parseHttpRequest from protocol.http_parser
+import wsEncodeFrame, wsDecodeFrame from protocol.socket
+
+## Helper worker that triggers server stop after `delayMs` milliseconds so blocking serveBlocking tests terminate cleanly.
+## @param cancelHandle Shared cancellation token handle.
+## @param delayMs Delay before triggering shutdown.
+## @returns `1` when triggered.
+func delayedStop(cancelHandle: int, delayMs: int) -> int {
+    time.sleepMs(delayMs)
+    cancel.triggerReason(cancelHandle, "test_complete")
+    return 1
+}
+
+## Reads one complete HTTP/1.1 response (headers + Content-Length body) from a TCP socket.
+## @param fd Connected client socket descriptor.
+## @returns Complete raw HTTP response bytes.
+func readOneHttpResp(fd: int) -> str {
+    buf = ""
+    while true {
+        ch = net.readFd(fd, 8192)
+        if len(ch) == 0 { break }
+        buf = buf + ch
+        sep = buf.indexOf("\r\n\r\n")
+        if sep >= 0 {
+            bodyStart = sep + 4
+            clIdx = buf.indexOf("Content-Length: ")
+            if clIdx >= 0 && clIdx < sep {
+                numStart = clIdx + 16
+                crIdx = buf.indexOf("\r\n")
+                # Find end of Content-Length line
+                p = numStart
+                while p < sep && buf.byteAt(p) != 13 { p += 1 }
+                clVal = buf.readN(numStart, p - numStart).toStr().trim().toInt()
+                if len(buf) >= bodyStart + clVal {
+                    return buf
+                }
+            } else {
+                return buf
+            }
+        }
+    }
+    return buf
+}
+
+## Helper client that exercises REST, Keep-Alive, dynamic params, POST echo, upquery routes, static sendfile, SSE, WebSocket, and 404/405 against a live UpliftServer.
+## @param port Bound server port.
+## @param cancelHandle Server cancellation token handle to trigger after all checks pass.
+## @returns Count of passing end-to-end checks.
+func runHttpE2eClient(port: int, cancelHandle: int) -> int {
+    time.sleepMs(30)
+    passed = 0
+
+    # 1. Keep-Alive multi-request exchange on a single TCP connection
+    fd = net.connect("127.0.0.1", port)
+    if fd >= 0 {
+        net.writeAllFd(fd, "GET /health HTTP/1.1\r\nHost: localhost\r\nConnection: keep-alive\r\n\r\n")
+        r1 = readOneHttpResp(fd)
+        if r1.contains("\"status\":\"ok\"") { passed += 1 }
+
+        net.writeAllFd(fd, "GET /api/json HTTP/1.1\r\nHost: localhost\r\nConnection: keep-alive\r\n\r\n")
+        r2 = readOneHttpResp(fd)
+        if r2.contains("\"zeroCopy\":true") { passed += 1 }
+
+        net.writeAllFd(fd, "GET /api/users/42?format=compact HTTP/1.1\r\nHost: localhost\r\nConnection: keep-alive\r\n\r\n")
+        r3 = readOneHttpResp(fd)
+        if r3.contains("\"id\":\"42\"") && r3.contains("\"format\":\"compact\"") { passed += 1 }
+
+        net.writeAllFd(fd, "POST /api/echo HTTP/1.1\r\nHost: localhost\r\nContent-Length: 9\r\nConnection: keep-alive\r\n\r\nhello-raw")
+        r4 = readOneHttpResp(fd)
+        if r4.contains("hello-raw") && r4.contains("\"bytes\":9") { passed += 1 }
+
+        net.writeAllFd(fd, "GET /api/routes?method=GET HTTP/1.1\r\nHost: localhost\r\nConnection: keep-alive\r\n\r\n")
+        r5 = readOneHttpResp(fd)
+        if r5.contains("/api/users/:id") { passed += 1 }
+
+        net.writeAllFd(fd, "GET /static/demo.txt HTTP/1.1\r\nHost: localhost\r\nConnection: keep-alive\r\n\r\n")
+        r6 = readOneHttpResp(fd)
+        if r6.contains("STATIC_E2E_OK") { passed += 1 }
+
+        net.writeAllFd(fd, "GET /files/demo.txt HTTP/1.1\r\nHost: localhost\r\nConnection: keep-alive\r\n\r\n")
+        r7 = readOneHttpResp(fd)
+        if r7.contains("STATIC_E2E_OK") { passed += 1 }
+
+        net.writeAllFd(fd, "DELETE /health HTTP/1.1\r\nHost: localhost\r\nConnection: keep-alive\r\n\r\n")
+        r8 = readOneHttpResp(fd)
+        if r8.contains("405 Method Not Allowed") { passed += 1 }
+
+        net.writeAllFd(fd, "GET /missing-page HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
+        r9 = readOneHttpResp(fd)
+        if r9.contains("404 Not Found") { passed += 1 }
+
+        net.closeFd(fd)
+    }
+
+    # 2. SSE streaming endpoint via side coroutine
+    fdSse = net.connect("127.0.0.1", port)
+    if fdSse >= 0 {
+        net.writeAllFd(fdSse, "GET /events?count=3 HTTP/1.1\r\nHost: localhost\r\nLast-Event-ID: 5\r\n\r\n")
+        sseBuf = StrBuf()
+        while true {
+            ch = net.readFd(fdSse, 4096)
+            if len(ch) == 0 { break }
+            sseBuf.append(ch)
+        }
+        sseAll = sseBuf.str()
+        if sseAll.contains("text/event-stream") && sseAll.contains("id: 6") && sseAll.contains("id: 8") {
+            passed += 1
+        }
+        net.closeFd(fdSse)
+    }
+
+    # 3. RFC 6455 WebSocket upgrade + text echo + ping/pong + close
+    fdWs = net.connect("127.0.0.1", port)
+    if fdWs >= 0 {
+        net.writeAllFd(fdWs, "GET /ws HTTP/1.1\r\nHost: localhost\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n")
+        hsResp = net.readFd(fdWs, 4096)
+        if hsResp.contains("101 Switching Protocols") && hsResp.contains("s3pPLMBiTxaQ9kYGzzhZRbK+xOo=") {
+            passed += 1
+        }
+        net.writeAllFd(fdWs, wsEncodeFrame(1, "ws-echo-ok", true))
+        wsRaw = net.readFd(fdWs, 4096)
+        dec = wsDecodeFrame(wsRaw)
+        if dec.complete && dec.payload == "ws-echo-ok" { passed += 1 }
+        net.writeAllFd(fdWs, wsEncodeFrame(9, "ping", true))
+        pongRaw = net.readFd(fdWs, 4096)
+        decP = wsDecodeFrame(pongRaw)
+        if decP.complete && decP.opcode == 10 { passed += 1 }
+        net.writeAllFd(fdWs, wsEncodeFrame(8, "", true))
+        net.readFd(fdWs, 256)
+        net.closeFd(fdWs)
+    }
+
+    # 4. Malformed HTTP request triggers 400 Bad Request cleanly
+    fdBad = net.connect("127.0.0.1", port)
+    if fdBad >= 0 {
+        net.writeAllFd(fdBad, "BROKEN_REQ\r\n\r\n")
+        rBad = net.readFd(fdBad, 1024)
+        if rBad.contains("400 Bad Request") { passed += 1 }
+        net.closeFd(fdBad)
+    }
+
+    cancel.triggerReason(cancelHandle, "e2e_done")
+    return passed
+}
+
+## Helper client testing the raw non-blocking TCP Echo server mode.
+## @param port Bound TCP echo server port.
+## @param cancelHandle Server cancellation token handle.
+## @returns `1` if echoed payload matched, `0` otherwise.
+func runTcpEchoClient(port: int, cancelHandle: int) -> int {
+    time.sleepMs(25)
+    fd = net.connect("127.0.0.1", port)
+    ok = 0
+    if fd >= 0 {
+        net.writeAllFd(fd, "ECHO_SOCKET_12345")
+        got = net.readFd(fd, 1024)
+        if got == "ECHO_SOCKET_12345" { ok = 1 }
+        net.closeFd(fd)
+    }
+    cancel.triggerReason(cancelHandle, "tcp_done")
+    return ok
+}
+
+test "multi-worker http sse websocket and static sendfile e2e" {
+    staticRoot = "/tmp/uplift_e2e_static"
+    file.mkdirAll(staticRoot)
+    file.writeAll(staticRoot + "/demo.txt", "STATIC_E2E_OK")
+
+    srv = newHttpServer("127.0.0.1", 0, 2)
+    srv.config.staticRoot = staticRoot
+    port = srv.bind()
+    assertTrue(port > 0)
+
+    cliFlow = up runHttpE2eClient(port, srv.cancelHandle)
+    handled = srv.serveBlocking(false)
+    passed = down cliFlow
+
+    assertEq(passed, 14)
+    assertTrue(handled >= 10)
+    st = srv.stats()
+    assertTrue(st.totalRequests >= 10)
+    assertTrue(st.rssBytes > 0)
+    srv.stop("done")
+    srv.release()
+}
+
+test "server bind error signal watcher mode and zero-leak request parsing" {
+    badCfg = ServerConfig("", 8080, 1)
+    badSrv = UpliftServer(badCfg, TransportMode.Http)
+    assertEq(badSrv.bind(), -1)
+    badSrv.release()
+
+    # Single-worker watchSignals=true stops cleanly on delayedStop
+    sigSrv = newHttpServer("127.0.0.1", 0, 1)
+    assertTrue(sigSrv.bind() > 0)
+    stopF = up delayedStop(sigSrv.cancelHandle, 40)
+    sigSrv.serveBlocking(true)
+    down stopF
+    sigSrv.release()
+
+    # Deterministic lexical scope reclamation check across 500 parsed requests
+    beforeLive = memLive()
+    for i in range(500) {
+        {
+            raw = "GET /api/users/" + str(i) + "?q=test HTTP/1.1\r\nHost: local\r\nConnection: keep-alive\r\n\r\n"
+            r = parseHttpRequest(raw, 4096)
+            assertTrue(r.complete)
+        }
+    }
+    afterLive = memLive()
+    assertEq(afterLive, beforeLive)
+}
+
+test "single-worker raw tcp echo server and dispatch cancellation" {
+    tcpSrv = newTcpEchoServer("127.0.0.1", 0, 1)
+    tPort = tcpSrv.bind()
+    assertTrue(tPort > 0)
+
+    cFlow = up runTcpEchoClient(tPort, tcpSrv.cancelHandle)
+    tHandled = tcpSrv.serveBlocking(false)
+    ok = down cFlow
+    assertEq(ok, 1)
+    assertTrue(tHandled >= 1)
+    tcpSrv.release()
+
+    # Verify dispatchHttpRequest returns 503 when cancellation token is already triggered
+    lfd = net.listenBlocking("127.0.0.1", 0, 16)
+    p2 = net.port(lfd)
+    cfd = net.connect("127.0.0.1", p2)
+    sfd = net.accept(lfd)
+    tok = cancel.new()
+    cancel.trigger(tok)
+    cCnt = atomic.new(0)
+    rtr = buildDefaultRouter(false)
+    req = parseHttpRequest("GET /health HTTP/1.1\r\n\r\n", 1024)
+    keep = dispatchHttpRequest(sfd, req, rtr, "", tok, 0, cCnt)
+    assertFalse(keep)
+    assertEq(atomic.load(cCnt), 1)
+    rx = net.readFd(cfd, 1024)
+    assertTrue(rx.contains("503 Service Unavailable"))
+    cancel.free(tok)
+    atomic.free(cCnt)
+    net.closeFd(sfd)
+    net.closeFd(cfd)
+    net.closeFd(lfd)
+}

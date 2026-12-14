@@ -1,0 +1,219 @@
+##! Server-Sent Events (SSE) protocol implementation featuring stackful side coroutine event generators, Last-Event-ID replay, heartbeat frames, and cooperative cancellation.
+
+import net
+import cancel
+import protocol.http_codec
+
+## Single WHATWG Server-Sent Event record with optional ID, event type, retry interval, and multi-line data payload.
+class SseEvent {
+    id: str
+    eventType: str
+    data: str
+    retryMs: int
+
+    ## Initializes an SSE event record.
+    ## @param id Optional event identifier for `Last-Event-ID` resumption.
+    ## @param eventType Optional named event type (empty for default `message` event).
+    ## @param data Event payload text (newlines automatically split into multiple `data:` lines).
+    ## @param retryMs Reconnection delay hint in milliseconds, or `<= 0` to omit.
+    func init(id: str, eventType: str, data: str, retryMs: int) {
+        this.id = id
+        this.eventType = eventType
+        this.data = data
+        this.retryMs = retryMs
+    }
+
+    ## Encodes this event into an RFC/WHATWG wire-compliant SSE frame ending in `\n\n`.
+    ## @returns Wire-formatted SSE text block.
+    ## @example
+    ## frame = SseEvent("1", "update", "hello", 3000).encode()
+    func encode() -> str {
+        sb = StrBuf()
+        if this.id != "" {
+            sb.append("id: " + this.id + "\n")
+        }
+        if this.eventType != "" {
+            sb.append("event: " + this.eventType + "\n")
+        }
+        if this.retryMs > 0 {
+            sb.append("retry: " + str(this.retryMs) + "\n")
+        }
+        lines = this.data.split("\n")
+        for i in range(len(lines)) {
+            sb.append("data: " + lines[i] + "\n")
+        }
+        sb.append("\n")
+        return sb.str()
+    }
+}
+
+## Returns the standard HTTP/1.1 response header block for an SSE event stream.
+## @param extraHeaders Optional extra headers each terminated with `\r\n`.
+## @returns Wire-ready SSE HTTP/1.1 response header block.
+func sseResponseHeaders(extraHeaders: str) -> str {
+    return "HTTP/1.1 200 OK\r\nServer: uplift/0.1\r\nContent-Type: text/event-stream\r\nCache-Control: no-cache\r\nConnection: keep-alive\r\nX-Accel-Buffering: no\r\n" + extraHeaders + "\r\n"
+}
+
+## Returns a comment-only SSE keep-alive heartbeat frame (`: heartbeat\n\n`).
+## @returns SSE heartbeat frame string.
+func sseHeartbeatFrame() -> str {
+    return ": heartbeat\n\n"
+}
+
+## Cooperative stackful side coroutine yielding a bounded sequence of SSE frames without buffering the stream in memory.
+## @param topic Event type name attached to each yielded frame.
+## @param count Total number of events to generate.
+## @param startId First numeric event ID (supports `Last-Event-ID` resumption).
+## @returns Empty string once all events have been yielded.
+## @example
+## stream = side sseEventGenerator("tick", 5, 1)
+side func sseEventGenerator(topic: str, count: int, startId: int) -> str {
+    i = 0
+    while i < count {
+        eid = startId + i
+        frame = "id: " + str(eid) + "\nevent: " + topic + "\ndata: {\"seq\":" + str(eid) + ",\"topic\":\"" + topic + "\"}\n\n"
+        down frame
+        i += 1
+    }
+    return ""
+}
+
+## Cooperative stackful side coroutine yielding HTTP/1.1 chunked frames from a payload buffer.
+## @param payload Source payload string.
+## @param chunkSize Maximum bytes per yielded chunk.
+## @returns Final zero-length HTTP chunk terminator.
+side func chunkedPayloadGenerator(payload: str, chunkSize: int) -> str {
+    sz = chunkSize
+    if sz <= 0 { sz = 1024 }
+    n = len(payload)
+    sp = payload.readN(0, n)
+    off = 0
+    while off < n {
+        take = sz
+        if off + take > n { take = n - off }
+        part = sp.readN(off, take).toStr()
+        frame = encodeHttpChunk(part)
+        down frame
+        off += take
+    }
+    return finalHttpChunk()
+}
+
+## Streams every frame produced by a `side<str>` SSE generator to `fd` while enforcing cooperative cancellation and disconnect checks.
+## @param fd Client TCP socket file descriptor.
+## @param gen Cooperative stackful side coroutine producing SSE frames.
+## @param cancelHandle Optional native cancellation token handle, or `0`.
+## @returns Number of SSE frames written before completion or cancellation.
+func pumpSseSideStream(fd: int, gen: side<str>, cancelHandle: int) -> int {
+    if net.writeAllFd(fd, sseResponseHeaders("")) < 0 { return 0 }
+    sent = 0
+    while !gen.done() {
+        if cancelHandle != 0 && cancel.isCancelled(cancelHandle) { break }
+        if net.peerClosed(fd) { break }
+        frame = down gen
+        if len(frame) == 0 { break }
+        w = net.writeAllFd(fd, frame)
+        if w < 0 { break }
+        sent += 1
+    }
+    return sent
+}
+
+## In-memory SSE topic broker supporting multiple subscribers, replay history for `Last-Event-ID`, and automatic dead-peer eviction.
+class SseBroker {
+    maxHistory: int
+    nextSeq: int
+    historyIds: list<int>
+    historyFrames: list<str>
+    subscriberFds: list<int>
+
+    ## Initializes an SSE pub/sub broker with bounded replay history.
+    ## @param maxHistory Maximum number of recent events retained for `Last-Event-ID` catch-up.
+    func init(maxHistory: int) {
+        mh = maxHistory
+        if mh <= 0 { mh = 64 }
+        this.maxHistory = mh
+        this.nextSeq = 1
+        this.historyIds = list<int>()
+        this.historyFrames = list<str>()
+        this.subscriberFds = list<int>()
+    }
+
+    ## Registers a client socket as an active SSE subscriber and replays any missed events after `lastEventId`.
+    ## @param fd Client TCP socket file descriptor.
+    ## @param lastEventId Last received event ID from `Last-Event-ID` header, or `0` for none.
+    ## @returns Number of replayed historical events delivered immediately.
+    func subscribe(fd: int, lastEventId: int) -> int {
+        if net.writeAllFd(fd, sseResponseHeaders("")) < 0 { return -1 }
+        this.subscriberFds.push(fd)
+        replayed = 0
+        if lastEventId > 0 {
+            for i in range(len(this.historyIds)) {
+                if this.historyIds[i] > lastEventId {
+                    if net.writeAllFd(fd, this.historyFrames[i]) < 0 { break }
+                    replayed += 1
+                }
+            }
+        }
+        return replayed
+    }
+
+    ## Publishes a new SSE event to replay history and broadcasts it to every connected subscriber, pruning closed sockets.
+    ## @param eventType Named SSE event type.
+    ## @param data Event payload text.
+    ## @returns Number of active subscribers that received the broadcast.
+    func publish(eventType: str, data: str) -> int {
+        eid = this.nextSeq
+        this.nextSeq += 1
+        ev = SseEvent(str(eid), eventType, data, 0)
+        frame = ev.encode()
+
+        if len(this.historyIds) >= this.maxHistory {
+            # Evict oldest entry while preserving order
+            newIds = list<int>()
+            newFrames = list<str>()
+            for i in range(1, len(this.historyIds)) {
+                newIds.push(this.historyIds[i])
+                newFrames.push(this.historyFrames[i])
+            }
+            this.historyIds = newIds
+            this.historyFrames = newFrames
+        }
+        this.historyIds.push(eid)
+        this.historyFrames.push(frame)
+
+        alive = list<int>()
+        delivered = 0
+        for i in range(len(this.subscriberFds)) {
+            sfd = this.subscriberFds[i]
+            if net.peerClosed(sfd) { continue }
+            if net.writeAllFd(sfd, frame) >= 0 {
+                alive.push(sfd)
+                delivered += 1
+            }
+        }
+        this.subscriberFds = alive
+        return delivered
+    }
+
+    ## Returns the current count of connected subscribers.
+    ## @returns Active subscriber count.
+    func subscriberCount() -> int {
+        return len(this.subscriberFds)
+    }
+
+    ## Sends a keep-alive heartbeat comment to every active subscriber and prunes dead connections.
+    ## @returns Count of subscribers still alive after heartbeat.
+    func broadcastHeartbeat() -> int {
+        hb = sseHeartbeatFrame()
+        alive = list<int>()
+        for i in range(len(this.subscriberFds)) {
+            sfd = this.subscriberFds[i]
+            if net.writeAllFd(sfd, hb) >= 0 {
+                alive.push(sfd)
+            }
+        }
+        this.subscriberFds = alive
+        return len(alive)
+    }
+}

@@ -1,0 +1,27 @@
+# Build artifacts
+/uplift
+/dist/
+*.o
+*.ll
+*.exe
+*.bin
+
+# Benchmark temporary build outputs
+benchmarks/bench_driver
+benchmarks/results/*.tmp
+benchmarks/servers/actix/target/
+benchmarks/servers/fiber/fiber_srv
+benchmarks/servers/minimal_api/bin/
+benchmarks/servers/minimal_api/obj/
+benchmarks/servers/express/node_modules/
+benchmarks/servers/rails/tmp/
+benchmarks/servers/rails/log/
+benchmarks/servers/uplift/uplift_srv
+benchmarks/servers/nginx/logs/
+benchmarks/servers/nginx/temp/
+
+# Coverage & temp files
+*.cov
+*.pyc
+__pycache__/
+.DS_Store

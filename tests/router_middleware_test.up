@@ -1,0 +1,154 @@
+##! Unit tests for uplift radix/segment Router, RouteGroup, RateLimiter, and MiddlewarePipeline.
+
+import time
+import cancel
+import Router, RouteGroup, splitPathSegments from routing.router
+import RateLimiter, MiddlewareContext, MiddlewarePipeline from middleware.middleware
+import HttpRequest, parseHttpRequest from protocol.http_parser
+import HttpResponse from protocol.http_codec
+
+test "router static fast path dynamic params wildcards 405 and upquery" {
+    segs = splitPathSegments("/api//v1/users/42/")
+    assertEq(len(segs), 4)
+    assertEq(segs[0], "api")
+    assertEq(segs[3], "42")
+    assertEq(len(splitPathSegments("")), 0)
+
+    r = Router()
+    r.get("/health", 1)
+    r.post("/items", 2)
+    r.put("/items/:id", 3)
+    r.del("/items/:id", 4)
+    r.addRoute("GET", "/users/:userId/posts/:postId", 10, "users", 50)
+    r.addRoute("GET", "/static/*filepath", 20, "assets", 10)
+
+    grp = RouteGroup(r, "/api/v1", "v1")
+    grp.get("/ping", 30)
+    grp.post("create", 31)
+
+    assertEq(r.routeCount(), 8)
+
+    # Static O(1) match + HEAD fallback
+    m1 = r.matchRoute("GET", "/health")
+    assertTrue(m1.matched)
+    assertEq(m1.handlerId, 1)
+    mHead = r.matchRoute("HEAD", "/health")
+    assertTrue(mHead.matched)
+    assertEq(mHead.handlerId, 1)
+
+    # Group routes
+    mg1 = r.matchRoute("GET", "/api/v1/ping")
+    assertTrue(mg1.matched)
+    assertEq(mg1.handlerId, 30)
+    mg2 = r.matchRoute("POST", "/api/v1/create")
+    assertTrue(mg2.matched)
+    assertEq(mg2.handlerId, 31)
+
+    # Dynamic multi-param match
+    md = r.matchRoute("GET", "/users/alice/posts/99")
+    assertTrue(md.matched)
+    assertEq(md.handlerId, 10)
+    assertEq(md.params["userId"], "alice")
+    assertEq(md.params["postId"], "99")
+
+    # Wildcard capture
+    mw = r.matchRoute("GET", "/static/js/vendor/app.min.js")
+    assertTrue(mw.matched)
+    assertEq(mw.handlerId, 20)
+    assertEq(mw.params["filepath"], "js/vendor/app.min.js")
+
+    # 405 Method Not Allowed (static & dynamic)
+    m405Static = r.matchRoute("POST", "/health")
+    assertFalse(m405Static.matched)
+    assertTrue(m405Static.methodNotAllowed)
+    assertTrue(m405Static.allowedMethods.contains("GET"))
+
+    m405Dyn = r.matchRoute("PATCH", "/items/42")
+    assertFalse(m405Dyn.matched)
+    assertTrue(m405Dyn.methodNotAllowed)
+    assertTrue(m405Dyn.allowedMethods.contains("PUT"))
+
+    # 404 Not Found
+    m404 = r.matchRoute("GET", "/does/not/exist")
+    assertFalse(m404.matched)
+    assertFalse(m404.methodNotAllowed)
+
+    # upquery route introspection
+    dynPats = r.dynamicPatterns()
+    assertEq(len(dynPats), 4)
+    assertEq(dynPats[0], "/users/:userId/posts/:postId")
+    getRoutes = r.routesForMethod("GET")
+    assertTrue(len(getRoutes) >= 4)
+}
+
+test "middleware pipeline cors rate limiter body limit cancellation and telemetry" {
+    rl = RateLimiter(2, 40)
+    assertTrue(rl.allow("ip1"))
+    assertEq(rl.remaining("ip1"), 1)
+    assertTrue(rl.allow("ip1"))
+    assertEq(rl.remaining("ip1"), 0)
+    assertFalse(rl.allow("ip1"))
+    time.sleepMs(50)
+    assertTrue(rl.allow("ip1"))
+
+    pipeLine = MiddlewarePipeline().withCors("https://uplift.dev").withRateLimit(2, 1000).withMaxBodyBytes(16)
+
+    # Normal request passes and receives Request-Id + Security + CORS + RateLimit headers
+    req1 = parseHttpRequest("GET /api/json HTTP/1.1\r\nHost: local\r\n\r\n", 1024)
+    ctx1 = MiddlewareContext(req1, HttpResponse(), "client-a")
+    assertTrue(pipeLine.runBefore(ctx1))
+    assertFalse(ctx1.aborted)
+    assertTrue(ctx1.req.requestId.startsWith("req-"))
+    rec1 = pipeLine.runAfter(ctx1, 128)
+    assertEq(rec1.status, 200)
+
+    # OPTIONS preflight short-circuits with 204
+    reqOpt = parseHttpRequest("OPTIONS /api/json HTTP/1.1\r\nHost: local\r\n\r\n", 1024)
+    ctxOpt = MiddlewareContext(reqOpt, HttpResponse(), "client-a")
+    assertFalse(pipeLine.runBefore(ctxOpt))
+    assertTrue(ctxOpt.aborted)
+    assertEq(ctxOpt.res.statusCode, 204)
+
+    # Body too large aborts with 413
+    reqBig = parseHttpRequest("POST /echo HTTP/1.1\r\nContent-Length: 32\r\n\r\n01234567890123456789012345678901", 1024)
+    ctxBig = MiddlewareContext(reqBig, HttpResponse(), "client-b")
+    assertFalse(pipeLine.runBefore(ctxBig))
+    assertEq(ctxBig.res.statusCode, 413)
+    pipeLine.runAfter(ctxBig, 32)
+
+    # Rate limit exceeded aborts with 429
+    reqRl1 = parseHttpRequest("GET /ok HTTP/1.1\r\n\r\n", 1024)
+    assertTrue(pipeLine.runBefore(MiddlewareContext(reqRl1, HttpResponse(), "client-c")))
+    assertTrue(pipeLine.runBefore(MiddlewareContext(reqRl1, HttpResponse(), "client-c")))
+    ctxRl3 = MiddlewareContext(reqRl1, HttpResponse(), "client-c")
+    assertFalse(pipeLine.runBefore(ctxRl3))
+    assertEq(ctxRl3.res.statusCode, 429)
+    pipeLine.runAfter(ctxRl3, 24)
+
+    # Cancelled request aborts with 499 or 504
+    tok = cancel.new()
+    cancel.triggerReason(tok, "client_disconnected")
+    reqCan = parseHttpRequest("GET /slow HTTP/1.1\r\n\r\n", 1024)
+    reqCan.cancelHandle = tok
+    ctxCan = MiddlewareContext(reqCan, HttpResponse(), "client-d")
+    assertFalse(pipeLine.runBefore(ctxCan))
+    assertEq(ctxCan.res.statusCode, 499)
+    pipeLine.runAfter(ctxCan, 20)
+    cancel.free(tok)
+
+    tokTo = cancel.withTimeout(10)
+    time.sleepMs(20)
+    reqTo = parseHttpRequest("GET /timeout HTTP/1.1\r\n\r\n", 1024)
+    reqTo.cancelHandle = tokTo
+    ctxTo = MiddlewareContext(reqTo, HttpResponse(), "client-e")
+    assertFalse(pipeLine.runBefore(ctxTo))
+    assertEq(ctxTo.res.statusCode, 504)
+    pipeLine.runAfter(ctxTo, 20)
+    cancel.free(tokTo)
+
+    # upquery telemetry queries on recorded requests
+    slow = pipeLine.slowestRequests(0, 3)
+    assertEq(len(slow), 3)
+    errPaths = pipeLine.errorPaths()
+    assertTrue(len(errPaths) >= 4)
+}

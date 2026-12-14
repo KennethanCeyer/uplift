@@ -1,0 +1,156 @@
+##! Unit tests for zero-copy HTTP/1.1 parser, chunked transfer decoding, URL decoding, Range parsing, and single-syscall writev2 codec.
+
+import net
+import HttpRequest, ChunkedResult, hexDigitValue, urlDecode, parseQueryString, decodeChunkedBody, parseHttpRequest from protocol.http_parser
+import HttpResponse, toHexLower, encodeHttpChunk, finalHttpChunk, fastWriteJson from protocol.http_codec
+
+test "url decode query string and hex helpers" {
+    assertEq(hexDigitValue(48), 0)
+    assertEq(hexDigitValue(57), 9)
+    assertEq(hexDigitValue(65), 10)
+    assertEq(hexDigitValue(70), 15)
+    assertEq(hexDigitValue(97), 10)
+    assertEq(hexDigitValue(102), 15)
+    assertEq(hexDigitValue(122), -1)
+
+    assertEq(urlDecode("plain"), "plain")
+    assertEq(urlDecode("hello+world%21%20%2f"), "hello world! /")
+    assertEq(urlDecode("bad%ZZesc"), "bad%ZZesc")
+
+    q = parseQueryString("name=up+lang&ver=0.2&flag&empty=")
+    assertEq(q["name"], "up lang")
+    assertEq(q["ver"], "0.2")
+    assertEq(q["flag"], "")
+    assertEq(q["empty"], "")
+    assertEq(len(parseQueryString("")), 0)
+}
+
+test "zero-copy http request parser standard chunked range websocket and errors" {
+    # Incomplete headers
+    inc = parseHttpRequest("GET /hello HTTP/1.1\r\nHost: local", 1024)
+    assertTrue(inc.valid)
+    assertFalse(inc.complete)
+
+    # Empty input
+    emp = parseHttpRequest("", 1024)
+    assertFalse(emp.valid)
+
+    # Full GET with query, keep-alive, and Range
+    rawGet = "GET /files/a.bin?dl=1&tag=hi%20there HTTP/1.1\r\nHost: localhost\r\nConnection: keep-alive\r\nRange: bytes=10-99\r\nX-Custom:  val  \r\n\r\n"
+    r1 = parseHttpRequest(rawGet, 1024)
+    assertTrue(r1.valid)
+    assertTrue(r1.complete)
+    assertEq(r1.method, "GET")
+    assertEq(r1.path, "/files/a.bin")
+    assertEq(r1.queryOr("dl", ""), "1")
+    assertEq(r1.queryOr("tag", ""), "hi there")
+    assertEq(r1.queryOr("missing", "fb"), "fb")
+    assertEq(r1.headerOr("x-custom", ""), "val")
+    assertEq(r1.headerOr("none", "def"), "def")
+    assertEq(r1.paramOr("id", "none"), "none")
+    assertTrue(r1.keepAlive)
+    assertTrue(r1.hasRange)
+    assertEq(r1.rangeStart, 10)
+    assertEq(r1.rangeEnd, 99)
+    assertEq(r1.consumedBytes, len(rawGet))
+
+    # Open-ended Range and HTTP/1.0 close
+    raw10 = "POST /items HTTP/1.0\r\nContent-Length: 5\r\nRange: bytes=20-\r\n\r\nhello"
+    r2 = parseHttpRequest(raw10, 1024)
+    assertTrue(r2.valid)
+    assertTrue(r2.complete)
+    assertEq(r2.method, "POST")
+    assertFalse(r2.keepAlive)
+    assertEq(r2.body, "hello")
+    assertTrue(r2.hasRange)
+    assertEq(r2.rangeStart, 20)
+    assertEq(r2.rangeEnd, -1)
+
+    # Incomplete body
+    rIncBody = parseHttpRequest("POST /x HTTP/1.1\r\nContent-Length: 10\r\n\r\nabc", 1024)
+    assertTrue(rIncBody.valid)
+    assertFalse(rIncBody.complete)
+
+    # Exceeds maxBodyBytes
+    rTooBig = parseHttpRequest("POST /x HTTP/1.1\r\nContent-Length: 500\r\n\r\nabc", 100)
+    assertFalse(rTooBig.valid)
+
+    # Other methods + Connection: close
+    rDel = parseHttpRequest("DELETE /x HTTP/1.1\r\nConnection: close\r\n\r\n", 1024)
+    assertEq(rDel.method, "DELETE")
+    assertFalse(rDel.keepAlive)
+    assertEq(parseHttpRequest("PUT /x HTTP/1.1\r\n\r\n", 1024).method, "PUT")
+    assertEq(parseHttpRequest("PATCH /x HTTP/1.1\r\n\r\n", 1024).method, "PATCH")
+    assertEq(parseHttpRequest("HEAD /x HTTP/1.1\r\n\r\n", 1024).method, "HEAD")
+    assertEq(parseHttpRequest("OPTIONS /x HTTP/1.1\r\n\r\n", 1024).method, "OPTIONS")
+    assertEq(parseHttpRequest("CUSTOM /x HTTP/1.1\r\n\r\n", 1024).method, "CUSTOM")
+
+    # WebSocket upgrade
+    rawWs = "GET /ws HTTP/1.1\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: abc123==\r\n\r\n"
+    rWs = parseHttpRequest(rawWs, 1024)
+    assertTrue(rWs.valid)
+    assertTrue(rWs.isWebSocketUpgrade)
+    assertEq(rWs.wsKey, "abc123==")
+
+    # Upgrade without Connection: Upgrade is rejected as WS
+    rawNoUp = "GET /ws HTTP/1.1\r\nUpgrade: websocket\r\nSec-WebSocket-Key: abc\r\n\r\n"
+    assertFalse(parseHttpRequest(rawNoUp, 1024).isWebSocketUpgrade)
+
+    # Chunked Transfer-Encoding
+    rawChunk = "POST /upload HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\n5\r\nhello\r\n6;ext=1\r\n world\r\n0\r\n\r\n"
+    rCh = parseHttpRequest(rawChunk, 1024)
+    assertTrue(rCh.valid)
+    assertTrue(rCh.complete)
+    assertTrue(rCh.isChunked)
+    assertEq(rCh.body, "hello world")
+
+    # Invalid chunked & invalid version
+    assertFalse(parseHttpRequest("GET / HTTP/2.0\r\n\r\n", 1024).valid)
+    assertFalse(parseHttpRequest("POST / HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\nZZ\r\nabc\r\n", 1024).valid)
+    assertFalse(parseHttpRequest("BADLINE\r\n\r\n", 1024).valid)
+}
+
+test "http response builder chunk encoding and writev2 socket transmission" {
+    assertEq(toHexLower(0), "0")
+    assertEq(toHexLower(255), "ff")
+    assertEq(encodeHttpChunk(""), "")
+    assertEq(encodeHttpChunk("hello"), "5\r\nhello\r\n")
+    assertEq(finalHttpChunk(), "0\r\n\r\n")
+
+    res = HttpResponse().status(201).json("{\"ok\":true}").cookie("sid", "xyz", "Path=/; HttpOnly").cors("*").etag("W/\"1\"").setKeepAlive(true)
+    hdr = res.formatHeaderBlock(len(res.body))
+    assertTrue(hdr.contains("HTTP/1.1 201 Created"))
+    assertTrue(hdr.contains("application/json"))
+    assertTrue(hdr.contains("Set-Cookie: sid=xyz; Path=/; HttpOnly"))
+    assertTrue(hdr.contains("Access-Control-Allow-Origin: *"))
+    assertTrue(hdr.contains("ETag: W/\"1\""))
+    assertTrue(hdr.contains("Connection: keep-alive"))
+
+    rHtml = HttpResponse().html("<h1>hi</h1>").setKeepAlive(false)
+    assertTrue(rHtml.formatHeaderBlock(len(rHtml.body)).contains("text/html"))
+    rRedir = HttpResponse().redirect("/login", 302)
+    assertTrue(rRedir.formatHeaderBlock(0).contains("Location: /login"))
+    r204 = HttpResponse().noContent()
+    assertTrue(r204.formatHeaderBlock(0).contains("204 No Content"))
+
+    # Loopback TCP transmission via writeToFd (writev2) and fastWriteJson
+    lfd = net.listenBlocking("127.0.0.1", 0, 16)
+    port = net.port(lfd)
+    cfd = net.connect("127.0.0.1", port)
+    sfd = net.accept(lfd)
+
+    w1 = res.writeToFd(sfd)
+    assertTrue(w1 > 0)
+    got1 = net.readFd(cfd, 4096)
+    assertTrue(got1.contains("{\"ok\":true}"))
+
+    w2 = fastWriteJson(sfd, "{\"fast\":1}", false)
+    assertTrue(w2 > 0)
+    got2 = net.readFd(cfd, 4096)
+    assertTrue(got2.contains("{\"fast\":1}"))
+    assertTrue(got2.contains("Connection: close"))
+
+    net.closeFd(sfd)
+    net.closeFd(cfd)
+    net.closeFd(lfd)
+}

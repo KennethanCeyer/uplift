@@ -1,0 +1,421 @@
+##! Zero-copy HTTP/1.1 request parser powered by StrSpan and readN views with support for Keep-Alive, Content-Length, Transfer-Encoding chunked, Range, and URL query decoding.
+
+import StrSpan from core.extensions
+
+## Result of decoding an HTTP/1.1 Transfer-Encoding chunked body.
+class ChunkedResult {
+    complete: bool
+    valid: bool
+    body: str
+    consumedBytes: int
+
+    ## Initializes a chunked decode result.
+    ## @param complete True when the terminating `0\r\n\r\n` chunk was received.
+    ## @param valid True when chunk framing syntax is well-formed.
+    ## @param body Decoded payload bytes.
+    ## @param consumedBytes Number of raw bytes consumed starting from body offset.
+    func init(complete: bool, valid: bool, body: str, consumedBytes: int) {
+        this.complete = complete
+        this.valid = valid
+        this.body = body
+        this.consumedBytes = consumedBytes
+    }
+}
+
+## Parsed HTTP/1.1 request carrying metadata, headers, query parameters, path parameters, and body payload.
+class HttpRequest {
+    valid: bool
+    complete: bool
+    consumedBytes: int
+    method: str
+    path: str
+    rawQuery: str
+    version: str
+    headers: Map<str, str>
+    queryParams: Map<str, str>
+    params: Map<str, str>
+    body: str
+    contentLength: int
+    keepAlive: bool
+    isChunked: bool
+    isWebSocketUpgrade: bool
+    wsKey: str
+    hasRange: bool
+    rangeStart: int
+    rangeEnd: int
+    requestId: str
+    cancelHandle: int
+
+    ## Constructs an empty HttpRequest with safe defaults.
+    func init() {
+        this.valid = false
+        this.complete = false
+        this.consumedBytes = 0
+        this.method = ""
+        this.path = "/"
+        this.rawQuery = ""
+        this.version = "HTTP/1.1"
+        this.headers = Map<str, str>()
+        this.queryParams = Map<str, str>()
+        this.params = Map<str, str>()
+        this.body = ""
+        this.contentLength = 0
+        this.keepAlive = true
+        this.isChunked = false
+        this.isWebSocketUpgrade = false
+        this.wsKey = ""
+        this.hasRange = false
+        this.rangeStart = 0
+        this.rangeEnd = -1
+        this.requestId = ""
+        this.cancelHandle = 0
+    }
+
+    ## Looks up a request header using lowercase normalized keys, returning a fallback if absent.
+    ## @param name Header name (case-insensitive).
+    ## @param fallback Default string returned when header is not present.
+    ## @returns Header value or `fallback`.
+    func headerOr(name: str, fallback: str) -> str {
+        k = name.toLower()
+        if this.headers.has(k) { return this.headers[k] }
+        return fallback
+    }
+
+    ## Looks up a decoded URL query parameter by name, returning a fallback if absent.
+    ## @param name Query parameter key.
+    ## @param fallback Default value when key is missing.
+    ## @returns Decoded query value or `fallback`.
+    func queryOr(name: str, fallback: str) -> str {
+        if this.queryParams.has(name) { return this.queryParams[name] }
+        return fallback
+    }
+
+    ## Looks up a matched dynamic route parameter by name, returning a fallback if absent.
+    ## @param name Parameter name without leading colon.
+    ## @param fallback Default value when key is missing.
+    ## @returns Matched path parameter or `fallback`.
+    func paramOr(name: str, fallback: str) -> str {
+        if this.params.has(name) { return this.params[name] }
+        return fallback
+    }
+}
+
+## Converts an ASCII hex digit byte into its numeric value 0..15, or -1 if invalid.
+## @param b ASCII byte code.
+## @returns Integer value 0..15, or -1 for non-hex bytes.
+func hexDigitValue(b: int) -> int {
+    if b >= 48 && b <= 57 { return b - 48 }
+    if b >= 65 && b <= 70 { return b - 55 }
+    if b >= 97 && b <= 102 { return b - 87 }
+    return -1
+}
+
+## Decodes a percent-encoded URL component (`%XX` and `+` as space) using zero-copy span scanning.
+## @param input Encoded URL string.
+## @returns Decoded UTF-8 string.
+## @example
+## decoded = urlDecode("hello%20world+ok")
+func urlDecode(input: str) -> str {
+    n = len(input)
+    sp = input.readN(0, n)
+    needsDecode = false
+    for i in range(n) {
+        b = sp.byteAt(i)
+        if b == 37 || b == 43 {
+            needsDecode = true
+            break
+        }
+    }
+    if !needsDecode { return input }
+    sb = StrBuf()
+    i = 0
+    while i < n {
+        b = sp.byteAt(i)
+        if b == 43 {
+            sb.appendByte(byte(32))
+            i += 1
+        } else if b == 37 && i + 2 < n {
+            h1 = hexDigitValue(sp.byteAt(i + 1))
+            h2 = hexDigitValue(sp.byteAt(i + 2))
+            if h1 >= 0 && h2 >= 0 {
+                sb.appendByte(byte(h1 * 16 + h2))
+                i += 3
+            } else {
+                sb.appendByte(byte(b))
+                i += 1
+            }
+        } else {
+            sb.appendByte(byte(b))
+            i += 1
+        }
+    }
+    return sb.str()
+}
+
+## Parses an HTTP query string (`a=1&b=hello%20world`) into a decoded key-value map.
+## @param rawQuery Raw query string without leading `?`.
+## @returns Map of decoded query keys to decoded values.
+func parseQueryString(rawQuery: str) -> Map<str, str> {
+    out = Map<str, str>()
+    n = len(rawQuery)
+    if n == 0 { return out }
+    sp = rawQuery.readN(0, n)
+    pos = 0
+    while pos < n {
+        amp = sp.indexOfByte(38, pos)
+        segEnd = amp
+        if segEnd < 0 { segEnd = n }
+        if segEnd > pos {
+            eq = sp.indexOfByte(61, pos)
+            if eq >= pos && eq < segEnd {
+                k = urlDecode(sp.readN(pos, eq - pos).toStr())
+                v = urlDecode(sp.readN(eq + 1, segEnd - eq - 1).toStr())
+                out[k] = v
+            } else {
+                k = urlDecode(sp.readN(pos, segEnd - pos).toStr())
+                out[k] = ""
+            }
+        }
+        pos = segEnd + 1
+    }
+    return out
+}
+
+## Parses a single-range HTTP `Range: bytes=start-end` header value.
+## @param val Raw Range header string.
+## @param req Request object to populate with `hasRange`, `rangeStart`, and `rangeEnd`.
+func parseRangeHeader(val: str, req: HttpRequest) -> nil {
+    if !val.startsWith("bytes=") { return }
+    spec = val.readN(6, len(val) - 6).toStr().trim()
+    dash = spec.indexOf("-")
+    if dash < 0 { return }
+    sPart = spec.readN(0, dash).toStr().trim()
+    ePart = spec.readN(dash + 1, len(spec) - dash - 1).toStr().trim()
+    if sPart == "" { return }
+    req.hasRange = true
+    req.rangeStart = sPart.toInt()
+    if ePart != "" {
+        req.rangeEnd = ePart.toInt()
+    } else {
+        req.rangeEnd = -1
+    }
+}
+
+## Decodes an RFC 9112 chunked transfer-encoding payload starting at `bodyOffset`.
+## @param raw Full buffered HTTP wire data.
+## @param bodyOffset Byte index immediately following `\r\n\r\n`.
+## @returns ChunkedResult indicating completion, validity, decoded body, and consumed bytes.
+func decodeChunkedBody(raw: str, bodyOffset: int) -> ChunkedResult {
+    n = len(raw)
+    sp = raw.readN(0, n)
+    pos = bodyOffset
+    sb = StrBuf()
+    while pos < n {
+        cr = sp.indexOfByte(13, pos)
+        if cr < 0 || cr + 1 >= n || sp.byteAt(cr + 1) != 10 {
+            return ChunkedResult(false, true, "", 0)
+        }
+        # Parse hex chunk size (ignoring optional `;ext`)
+        chunkSize = 0
+        hasDigits = false
+        j = pos
+        while j < cr {
+            b = sp.byteAt(j)
+            if b == 59 || b == 32 { break }
+            hv = hexDigitValue(b)
+            if hv < 0 {
+                return ChunkedResult(false, false, "", 0)
+            }
+            chunkSize = chunkSize * 16 + hv
+            hasDigits = true
+            j += 1
+        }
+        if !hasDigits {
+            return ChunkedResult(false, false, "", 0)
+        }
+        dataStart = cr + 2
+        if chunkSize == 0 {
+            # Expect trailing CRLF (or trailers ending in CRLF)
+            if dataStart + 2 > n {
+                return ChunkedResult(false, true, "", 0)
+            }
+            if sp.byteAt(dataStart) == 13 && sp.byteAt(dataStart + 1) == 10 {
+                return ChunkedResult(true, true, sb.str(), (dataStart + 2) - bodyOffset)
+            }
+            return ChunkedResult(false, false, "", 0)
+        }
+        if dataStart + chunkSize + 2 > n {
+            return ChunkedResult(false, true, "", 0)
+        }
+        if sp.byteAt(dataStart + chunkSize) != 13 || sp.byteAt(dataStart + chunkSize + 1) != 10 {
+            return ChunkedResult(false, false, "", 0)
+        }
+        sb.append(sp.readN(dataStart, chunkSize))
+        pos = dataStart + chunkSize + 2
+    }
+    return ChunkedResult(false, true, "", 0)
+}
+
+## Finds the byte offset of the HTTP header terminator `\r\n\r\n` using zero-copy StrSpan scanning.
+## @param sp Zero-copy StrSpan view over the raw TCP receive buffer.
+## @returns Byte offset of the first `\r` in `\r\n\r\n`, or `-1` if incomplete.
+func findHeaderEnd(sp: StrSpan) -> int {
+    n = len(sp)
+    pos = 0
+    while pos + 3 < n {
+        cr = sp.indexOfByte(13, pos)
+        if cr < 0 || cr + 3 >= n { return -1 }
+        if sp.byteAt(cr + 1) == 10 && sp.byteAt(cr + 2) == 13 && sp.byteAt(cr + 3) == 10 {
+            return cr
+        }
+        pos = cr + 1
+    }
+    return -1
+}
+
+## Parses an HTTP/1.1 request from a raw buffer using zero-copy StrSpan and readN views.
+## @param raw Raw bytes accumulated from a client socket.
+## @param maxBodyBytes Maximum permitted request body length in bytes.
+## @returns Parsed HttpRequest indicating completeness, validity, and consumed byte length.
+## @example
+## req = parseHttpRequest("GET /health HTTP/1.1\r\nHost: localhost\r\n\r\n", 1048576)
+func parseHttpRequest(raw: str, maxBodyBytes: int) -> HttpRequest {
+    req = HttpRequest()
+    n = len(raw)
+    if n == 0 { return req }
+    sp = raw.readN(0, n)
+
+    hdrEnd = findHeaderEnd(sp)
+    if hdrEnd < 0 {
+        req.valid = true
+        req.complete = false
+        return req
+    }
+
+    # Parse request line: METHOD SP TARGET SP VERSION CRLF
+    lineEnd = sp.indexOfByte(13, 0)
+    if lineEnd < 0 || lineEnd > hdrEnd || lineEnd + 1 >= n || sp.byteAt(lineEnd + 1) != 10 {
+        return req
+    }
+    sp1 = sp.indexOfByte(32, 0)
+    if sp1 <= 0 || sp1 >= lineEnd { return req }
+    sp2 = sp.indexOfByte(32, sp1 + 1)
+    if sp2 <= sp1 + 1 || sp2 >= lineEnd { return req }
+
+    methSp = sp.readN(0, sp1)
+    if methSp.eqStr("GET") { req.method = "GET" }
+    else if methSp.eqStr("POST") { req.method = "POST" }
+    else if methSp.eqStr("PUT") { req.method = "PUT" }
+    else if methSp.eqStr("DELETE") { req.method = "DELETE" }
+    else if methSp.eqStr("PATCH") { req.method = "PATCH" }
+    else if methSp.eqStr("HEAD") { req.method = "HEAD" }
+    else if methSp.eqStr("OPTIONS") { req.method = "OPTIONS" }
+    else { req.method = methSp.toStr() }
+
+    targetSp = sp.readN(sp1 + 1, sp2 - sp1 - 1)
+    qIdx = targetSp.indexOfByte(63, 0)
+    if qIdx >= 0 {
+        req.path = targetSp.readN(0, qIdx).toStr()
+        req.rawQuery = targetSp.readN(qIdx + 1, len(targetSp) - qIdx - 1).toStr()
+        req.queryParams = parseQueryString(req.rawQuery)
+    } else {
+        req.path = targetSp.toStr()
+    }
+
+    verSp = sp.readN(sp2 + 1, lineEnd - sp2 - 1)
+    if verSp.eqStr("HTTP/1.1") {
+        req.version = "HTTP/1.1"
+        req.keepAlive = true
+    } else if verSp.eqStr("HTTP/1.0") {
+        req.version = "HTTP/1.0"
+        req.keepAlive = false
+    } else {
+        return req
+    }
+
+    # Parse headers zero-copy via StrSpan
+    hasUpgrade = false
+    pos = lineEnd + 2
+    while pos < hdrEnd {
+        nl = sp.indexOfByte(13, pos)
+        if nl < 0 || nl > hdrEnd { break }
+        colon = sp.indexOfByte(58, pos)
+        if colon > pos && colon < nl {
+            ks = pos
+            ke = colon
+            while ks < ke && (sp.byteAt(ks) == 32 || sp.byteAt(ks) == 9) { ks += 1 }
+            while ke > ks && (sp.byteAt(ke - 1) == 32 || sp.byteAt(ke - 1) == 9) { ke -= 1 }
+            vs = colon + 1
+            ve = nl
+            while vs < ve && (sp.byteAt(vs) == 32 || sp.byteAt(vs) == 9) { vs += 1 }
+            while ve > vs && (sp.byteAt(ve - 1) == 32 || sp.byteAt(ve - 1) == 9) { ve -= 1 }
+            keySp = sp.readN(ks, ke - ks)
+            valSp = sp.readN(vs, ve - vs)
+            if keySp.eqIgnoreCase("content-length") {
+                req.contentLength = valSp.toInt()
+                req.headers["content-length"] = valSp.toStr()
+            } else if keySp.eqIgnoreCase("connection") {
+                vLow = valSp.toStr().toLower()
+                req.headers["connection"] = vLow
+                if vLow.contains("close") { req.keepAlive = false }
+                else if vLow.contains("keep-alive") { req.keepAlive = true }
+                if vLow.contains("upgrade") { hasUpgrade = true }
+            } else if keySp.eqIgnoreCase("transfer-encoding") {
+                vLow2 = valSp.toStr().toLower()
+                req.headers["transfer-encoding"] = vLow2
+                if vLow2.contains("chunked") { req.isChunked = true }
+            } else if keySp.eqIgnoreCase("upgrade") {
+                vLow3 = valSp.toStr().toLower()
+                req.headers["upgrade"] = vLow3
+                if vLow3 == "websocket" { req.isWebSocketUpgrade = true }
+            } else if keySp.eqIgnoreCase("sec-websocket-key") {
+                req.wsKey = valSp.toStr()
+                req.headers["sec-websocket-key"] = req.wsKey
+            } else if keySp.eqIgnoreCase("range") {
+                rVal = valSp.toStr()
+                req.headers["range"] = rVal
+                parseRangeHeader(rVal, req)
+            } else {
+                req.headers[keySp.toStr().toLower()] = valSp.toStr()
+            }
+        }
+        pos = nl + 2
+    }
+    if req.isWebSocketUpgrade && !hasUpgrade {
+        req.isWebSocketUpgrade = false
+    }
+
+    bodyStart = hdrEnd + 4
+    if req.isChunked {
+        cr = decodeChunkedBody(raw, bodyStart)
+        if !cr.valid { return req }
+        if !cr.complete {
+            req.valid = true
+            req.complete = false
+            return req
+        }
+        if len(cr.body) > maxBodyBytes { return req }
+        req.body = cr.body
+        req.contentLength = len(cr.body)
+        req.consumedBytes = bodyStart + cr.consumedBytes
+        req.valid = true
+        req.complete = true
+        return req
+    }
+
+    if req.contentLength < 0 || req.contentLength > maxBodyBytes {
+        return req
+    }
+    if bodyStart + req.contentLength > n {
+        req.valid = true
+        req.complete = false
+        return req
+    }
+    if req.contentLength > 0 {
+        req.body = sp.readN(bodyStart, req.contentLength).toStr()
+    }
+    req.consumedBytes = bodyStart + req.contentLength
+    req.valid = true
+    req.complete = true
+    return req
+}

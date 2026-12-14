@@ -1,0 +1,17 @@
+##! Zero-copy static file server powered by kernel sendfile(2), ETag 304 caching, and HTTP Range 206 partial content.
+
+import os
+import newHttpServer from runtime.server
+
+func main() {
+    srv = newHttpServer("127.0.0.1", 8081, os.cpuCount())
+    srv.config.staticRoot = "./docs"
+    port = srv.bind()
+    if port < 0 {
+        print("failed to bind port 8081")
+        return
+    }
+    print("Static file server listening on http://127.0.0.1:" + str(port) + "/static/")
+    srv.serveBlocking(true)
+    srv.release()
+}

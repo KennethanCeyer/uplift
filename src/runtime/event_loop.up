@@ -1,0 +1,406 @@
+##! Non-blocking asyncio (epoll) multi-protocol worker reactor handling HTTP/1.1 Keep-Alive, REST JSON, zero-copy sendfile static files, side-coroutine SSE streaming, WebSockets, and raw TCP echo.
+
+import net
+import asyncio
+import cancel
+import atomic
+import time
+import ServerConfig, TransportMode from core.types
+import core.extensions
+import HttpRequest, parseHttpRequest from protocol.http_parser
+import HttpResponse, fastWriteJson from protocol.http_codec
+import sseEventGenerator, pumpSseSideStream from protocol.sse
+import wsHandshakeResponse, wsDecodeFrame, wsEncodeFrame from protocol.socket
+import Router from routing.router
+import serveStaticFileZeroCopy from runtime.static_files
+
+## Per-connection state tracked by a single-threaded asyncio worker event loop.
+class ConnState {
+    fd: int
+    mode: int
+    readBuf: str
+    lastActiveMs: int
+    requestsHandled: int
+
+    ## Initializes per-connection reactor state.
+    ## @param fd Accepted client socket descriptor.
+    ## @param mode Connection protocol mode (0=HTTP, 1=TCP Echo, 2=WebSocket).
+    ## @param nowMs Current monotonic millisecond timestamp.
+    func init(fd: int, mode: int, nowMs: int) {
+        this.fd = fd
+        this.mode = mode
+        this.readBuf = ""
+        this.lastActiveMs = nowMs
+        this.requestsHandled = 0
+    }
+}
+
+## Built-in high-performance handler dispatcher supporting REST JSON, path parameters, query parameters, SSE side streams, static zero-copy files, and health checks.
+## @param clientFd Connected client socket descriptor.
+## @param req Parsed HTTP request with route parameters populated.
+## @param router Configured Router instance.
+## @param staticRoot Static file root directory (empty if disabled).
+## @param cancelHandle Server/request cooperative cancellation token handle.
+## @param reqCountHandle Shared atomic request counter handle.
+## @param cancelCountHandle Shared atomic cancelled-request counter handle.
+## @returns True if the TCP connection should stay open (Keep-Alive), false if it should be closed.
+func dispatchHttpRequest(clientFd: int, req: HttpRequest, router: Router, staticRoot: str, cancelHandle: int, reqCountHandle: int, cancelCountHandle: int) -> bool {
+    if cancelHandle != 0 && cancel.isCancelled(cancelHandle) {
+        if cancelCountHandle != 0 { atomic.add(cancelCountHandle, 1) }
+        res503 = HttpResponse().status(503).setKeepAlive(false).json("{\"error\":\"server shutting down\"}")
+        res503.writeToFd(clientFd)
+        return false
+    }
+
+    if reqCountHandle != 0 { atomic.add(reqCountHandle, 1) }
+
+    # Fast path for built-in benchmark & framework endpoints
+    if req.method == "GET" {
+        if req.path == "/health" {
+            fastWriteJson(clientFd, "{\"status\":\"ok\",\"server\":\"uplift\"}", req.keepAlive)
+            return req.keepAlive
+        }
+        if req.path == "/api/json" || req.path == "/json" {
+            fastWriteJson(clientFd, "{\"message\":\"Hello from uplift\",\"framework\":\"uplift\",\"zeroCopy\":true}", req.keepAlive)
+            return req.keepAlive
+        }
+        if req.path == "/sse" || req.path == "/events" {
+            cnt = 10
+            cStr = req.queryOr("count", "")
+            if cStr != "" {
+                parsedC = cStr.toInt()
+                if parsedC > 0 && parsedC <= 10000 { cnt = parsedC }
+            }
+            startId = 1
+            leId = req.headerOr("last-event-id", "")
+            if leId != "" {
+                startId = leId.toInt() + 1
+                if startId <= 0 { startId = 1 }
+            }
+            reqTok = cancel.child(cancelHandle)
+            gen = side sseEventGenerator("tick", cnt, startId)
+            pumpSseSideStream(clientFd, gen, reqTok)
+            cancel.free(reqTok)
+            return false
+        }
+    }
+
+    # Route table lookup (static O(1) map + dynamic :param / *wildcard)
+    rm = router.matchRoute(req.method, req.path)
+    if rm.matched {
+        req.params = rm.params
+        hid = rm.handlerId
+        if hid == 100 {
+            # GET /api/users/:id -> JSON user projection
+            uid = req.paramOr("id", "0")
+            qFmt = req.queryOr("format", "full")
+            body = "{\"id\":\"" + uid.jsonEscape() + "\",\"name\":\"user-" + uid.jsonEscape() + "\",\"format\":\"" + qFmt.jsonEscape() + "\",\"ok\":true}"
+            fastWriteJson(clientFd, body, req.keepAlive)
+            return req.keepAlive
+        }
+        if hid == 101 {
+            # POST /api/echo -> echoes JSON body back
+            bodyEcho = "{\"echo\":\"" + req.body.jsonEscape() + "\",\"bytes\":" + str(len(req.body)) + "}"
+            fastWriteJson(clientFd, bodyEcho, req.keepAlive)
+            return req.keepAlive
+        }
+        if hid == 102 {
+            # GET /api/routes -> upquery introspection of registered routes
+            mFilter = req.queryOr("method", "")
+            sbR = StrBuf()
+            sbR.append("{\"count\":" + str(router.routeCount()) + ",\"routes\":[")
+            selected = router.routes
+            if mFilter != "" {
+                selected = router.routesForMethod(mFilter)
+            }
+            for ri in range(len(selected)) {
+                if ri > 0 { sbR.append(",") }
+                rt = selected[ri]
+                sbR.append("{\"method\":\"" + rt.method + "\",\"pattern\":\"" + rt.pattern.jsonEscape() + "\",\"tag\":\"" + rt.tag + "\"}")
+            }
+            sbR.append("]}")
+            fastWriteJson(clientFd, sbR.str(), req.keepAlive)
+            return req.keepAlive
+        }
+        if hid == 103 && staticRoot != "" {
+            # GET /static/*filepath -> kernel zero-copy sendfile(2)
+            relP = "/" + req.paramOr("filepath", "index.html")
+            serveStaticFileZeroCopy(clientFd, req, staticRoot, relP)
+            return req.keepAlive
+        }
+        # Generic registered route response
+        fastWriteJson(clientFd, "{\"handler\":" + str(hid) + ",\"path\":\"" + req.path.jsonEscape() + "\"}", req.keepAlive)
+        return req.keepAlive
+    }
+
+    if rm.methodNotAllowed {
+        res405 = HttpResponse().status(405).header("Allow", rm.allowedMethods).setKeepAlive(req.keepAlive).json("{\"error\":\"method not allowed\"}")
+        res405.writeToFd(clientFd)
+        return req.keepAlive
+    }
+
+    # Static file fallback when staticRoot is configured and path starts with /static/ or /files/
+    if staticRoot != "" && (req.method == "GET" || req.method == "HEAD") {
+        if req.path.startsWith("/static/") {
+            rel = req.path.readN(7, len(req.path) - 7).toStr()
+            serveStaticFileZeroCopy(clientFd, req, staticRoot, rel)
+            return req.keepAlive
+        }
+        if req.path.startsWith("/files/") {
+            rel2 = req.path.readN(6, len(req.path) - 6).toStr()
+            serveStaticFileZeroCopy(clientFd, req, staticRoot, rel2)
+            return req.keepAlive
+        }
+    }
+
+    res404 = HttpResponse().status(404).setKeepAlive(req.keepAlive).json("{\"error\":\"not found\",\"path\":\"" + req.path.jsonEscape() + "\"}")
+    res404.writeToFd(clientFd)
+    return req.keepAlive
+}
+
+## Creates the default Router populated with REST, echo, route introspection, and static file endpoints.
+## @param hasStatic True when static file serving should be mounted on `/static/*filepath`.
+## @returns Populated Router instance.
+func buildDefaultRouter(hasStatic: bool) -> Router {
+    r = Router()
+    r.addRoute("GET", "/health", 1, "system", 100)
+    r.addRoute("GET", "/api/json", 2, "api", 100)
+    r.addRoute("GET", "/events", 3, "sse", 90)
+    r.addRoute("GET", "/api/users/:id", 100, "api", 80)
+    r.addRoute("POST", "/api/echo", 101, "api", 80)
+    r.addRoute("GET", "/api/routes", 102, "system", 70)
+    if hasStatic {
+        r.addRoute("GET", "/static/*filepath", 103, "static", 50)
+    }
+    return r
+}
+
+## Runs a single-threaded non-blocking asyncio (epoll) event-loop worker until cancelled.
+## Every incoming request executes inside a tight lexical scope so all temporary heap memory is reclaimed synchronously.
+## @param workerId Zero-based worker index.
+## @param listenFd Non-blocking TCP listening socket descriptor (`SO_REUSEPORT` or shared).
+## @param wakeFd Eventfd wakeup descriptor for instant shutdown notification, or `-1`.
+## @param modeVal Numeric TransportMode (`0`=HTTP, `1`=TCP Echo, `2`=WebSocket).
+## @param maxBodyBytes Maximum HTTP request payload size in bytes.
+## @param keepAliveMs Idle keep-alive timeout in milliseconds.
+## @param staticRoot Static files directory path, or empty string.
+## @param cancelHandle Shared Sendable cancellation token handle.
+## @param reqCountHandle Shared Sendable atomic request counter handle.
+## @param activeConnHandle Shared Sendable atomic active-connection gauge handle.
+## @param cancelCountHandle Shared Sendable atomic cancelled-request counter handle.
+## @returns Total requests/messages processed by this worker.
+func runAsyncWorkerLoop(workerId: int, listenFd: int, wakeFd: int, modeVal: int, maxBodyBytes: int, keepAliveMs: int, staticRoot: str, cancelHandle: int, reqCountHandle: int, activeConnHandle: int, cancelCountHandle: int) -> int {
+    loopId = asyncio.loopNew(512)
+    if loopId == 0 { return 0 }
+
+    asyncio.loopAdd(loopId, listenFd, 1, listenFd)
+    if wakeFd >= 0 {
+        asyncio.loopAdd(loopId, wakeFd, 1, wakeFd)
+    }
+
+    router = buildDefaultRouter(staticRoot != "")
+    conns = Map<int, ConnState>()
+    localReqs = 0
+    lastSweepMs = time.nowMs()
+
+    while !cancel.isCancelled(cancelHandle) {
+        nEv = asyncio.loopWait(loopId, 25)
+        nowMs = time.nowMs()
+
+        for ei in range(nEv) {
+            tagFd = asyncio.loopEventTag(loopId, ei)
+            flags = asyncio.loopEventFlags(loopId, ei)
+
+            if wakeFd >= 0 && tagFd == wakeFd {
+                asyncio.wakeDrain(wakeFd)
+                continue
+            }
+
+            if tagFd == listenFd {
+                # Drain all pending incoming TCP connections in non-blocking accept batch
+                while true {
+                    cfd = net.acceptNb(listenFd)
+                    if cfd < 0 { break }
+                    initMode = 0
+                    if modeVal == 1 { initMode = 1 }
+                    conns[cfd] = ConnState(cfd, initMode, nowMs)
+                    asyncio.loopAdd(loopId, cfd, 9, cfd)
+                    if activeConnHandle != 0 { atomic.add(activeConnHandle, 1) }
+                }
+                continue
+            }
+
+            if !conns.has(tagFd) {
+                asyncio.loopDel(loopId, tagFd)
+                net.closeFd(tagFd)
+                continue
+            }
+
+            # Close immediately on peer error/hangup when not readable
+            if (flags & 4) != 0 && (flags & 1) == 0 {
+                asyncio.loopDel(loopId, tagFd)
+                net.closeFd(tagFd)
+                conns.delete(tagFd)
+                if activeConnHandle != 0 { atomic.sub(activeConnHandle, 1) }
+                continue
+            }
+
+            # Process client data inside tight lexical scope for deterministic per-request reclamation
+            shouldClose = false
+            {
+                st = conns[tagFd]
+                st.lastActiveMs = nowMs
+                chunk = net.readFd(tagFd, 16384)
+                rc = net.lastStatus()
+
+                if rc == 0 || rc == -1 {
+                    shouldClose = true
+                } else if rc > 0 {
+                    if st.mode == 1 {
+                        # Raw TCP echo mode (zero-copy direct write back)
+                        w = net.writeAllFd(tagFd, chunk)
+                        if w < 0 { shouldClose = true }
+                        else {
+                            localReqs += 1
+                            if reqCountHandle != 0 { atomic.add(reqCountHandle, 1) }
+                        }
+                    } else if st.mode == 2 {
+                        # Upgraded RFC 6455 WebSocket connection
+                        if len(st.readBuf) == 0 {
+                            st.readBuf = chunk
+                        } else {
+                            st.readBuf = st.readBuf + chunk
+                        }
+                        while len(st.readBuf) > 0 {
+                            wf = wsDecodeFrame(st.readBuf)
+                            if !wf.valid {
+                                shouldClose = true
+                                break
+                            }
+                            if !wf.complete { break }
+                            if wf.consumedBytes >= len(st.readBuf) {
+                                st.readBuf = ""
+                            } else {
+                                st.readBuf = st.readBuf.readN(wf.consumedBytes, len(st.readBuf) - wf.consumedBytes).toStr()
+                            }
+                            if wf.opcode == 8 {
+                                net.writeAllFd(tagFd, wsEncodeFrame(8, "", true))
+                                shouldClose = true
+                                break
+                            }
+                            if wf.opcode == 9 {
+                                net.writeAllFd(tagFd, wsEncodeFrame(10, wf.payload, true))
+                            } else if wf.opcode == 1 || wf.opcode == 2 {
+                                w2 = net.writeAllFd(tagFd, wsEncodeFrame(wf.opcode, wf.payload, true))
+                                if w2 < 0 {
+                                    shouldClose = true
+                                    break
+                                }
+                                localReqs += 1
+                                if reqCountHandle != 0 { atomic.add(reqCountHandle, 1) }
+                            }
+                        }
+                    } else {
+                        # HTTP/1.1 Keep-Alive & Pipelining + WebSocket upgrade
+                        if len(st.readBuf) == 0 {
+                            st.readBuf = chunk
+                        } else {
+                            st.readBuf = st.readBuf + chunk
+                        }
+                        while len(st.readBuf) > 0 {
+                            req = parseHttpRequest(st.readBuf, maxBodyBytes)
+                            if !req.valid {
+                                res400 = HttpResponse().status(400).setKeepAlive(false).json("{\"error\":\"malformed http request\"}")
+                                res400.writeToFd(tagFd)
+                                shouldClose = true
+                                break
+                            }
+                            if !req.complete { break }
+
+                            if req.consumedBytes >= len(st.readBuf) {
+                                st.readBuf = ""
+                            } else {
+                                st.readBuf = st.readBuf.readN(req.consumedBytes, len(st.readBuf) - req.consumedBytes).toStr()
+                            }
+
+                            if req.isWebSocketUpgrade && req.wsKey != "" {
+                                hs = wsHandshakeResponse(req.wsKey)
+                                if net.writeAllFd(tagFd, hs) < 0 {
+                                    shouldClose = true
+                                } else {
+                                    st.mode = 2
+                                }
+                                break
+                            }
+
+                            keepOpen = dispatchHttpRequest(tagFd, req, router, staticRoot, cancelHandle, reqCountHandle, cancelCountHandle)
+                            localReqs += 1
+                            st.requestsHandled += 1
+                            if !keepOpen {
+                                shouldClose = true
+                                break
+                            }
+                        }
+                    }
+                }
+            }
+
+            if shouldClose {
+                asyncio.loopDel(loopId, tagFd)
+                net.closeFd(tagFd)
+                conns.delete(tagFd)
+                if activeConnHandle != 0 { atomic.sub(activeConnHandle, 1) }
+            }
+        }
+
+        # Periodic idle Keep-Alive connection timeout sweep
+        if keepAliveMs > 0 && nowMs - lastSweepMs >= 1000 {
+            lastSweepMs = nowMs
+            ks = conns.keys()
+            for ki in range(len(ks)) {
+                kfd = ks[ki]
+                cst = conns[kfd]
+                if nowMs - cst.lastActiveMs >= keepAliveMs {
+                    asyncio.loopDel(loopId, kfd)
+                    net.closeFd(kfd)
+                    conns.delete(kfd)
+                    if activeConnHandle != 0 { atomic.sub(activeConnHandle, 1) }
+                }
+            }
+        }
+    }
+
+    # Graceful teardown of remaining worker sockets
+    remKeys = conns.keys()
+    for ki in range(len(remKeys)) {
+        kfd = remKeys[ki]
+        asyncio.loopDel(loopId, kfd)
+        net.closeFd(kfd)
+        if activeConnHandle != 0 { atomic.sub(activeConnHandle, 1) }
+    }
+    asyncio.loopClose(loopId)
+    return localReqs
+}
+
+## Launches a dedicated SO_REUSEPORT listener on `host:port` inside an upflow worker thread and runs its asyncio loop.
+## @param workerId Zero-based worker index.
+## @param host Bind IPv4 address.
+## @param port Bound TCP port number (must be > 0 when using SO_REUSEPORT).
+## @param backlog Socket listen backlog size.
+## @param modeVal TransportMode integer value.
+## @param maxBodyBytes Maximum permitted HTTP payload bytes.
+## @param keepAliveMs Idle keep-alive timeout in milliseconds.
+## @param staticRoot Static file serving root directory.
+## @param cancelHandle Shared cancellation token handle.
+## @param reqCountHandle Shared atomic total-requests handle.
+## @param activeConnHandle Shared atomic active-connections handle.
+## @param cancelCountHandle Shared atomic cancelled-requests handle.
+## @param wakeFd Shared wakeup eventfd handle, or `-1`.
+## @returns Total requests processed by this worker thread.
+func runReusePortWorker(workerId: int, host: str, port: int, backlog: int, modeVal: int, maxBodyBytes: int, keepAliveMs: int, staticRoot: str, cancelHandle: int, reqCountHandle: int, activeConnHandle: int, cancelCountHandle: int, wakeFd: int) -> int {
+    lfd = net.listenReuse(host, port, backlog)
+    if lfd < 0 { return 0 }
+    handled = runAsyncWorkerLoop(workerId, lfd, wakeFd, modeVal, maxBodyBytes, keepAliveMs, staticRoot, cancelHandle, reqCountHandle, activeConnHandle, cancelCountHandle)
+    net.closeFd(lfd)
+    return handled
+}

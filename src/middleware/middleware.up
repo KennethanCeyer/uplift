@@ -1,0 +1,219 @@
+##! Composable HTTP middleware pipeline providing request IDs, CORS, security headers, rate limiting, body size limits, cooperative cancellation checks, and upquery request telemetry.
+
+import time
+import cancel
+import RequestRecord from core.types
+import core.extensions
+import HttpRequest from protocol.http_parser
+import HttpResponse from protocol.http_codec
+
+## Fixed-window per-client rate limiter for abuse protection and backpressure.
+class RateLimiter {
+    maxRequests: int
+    windowMs: int
+    windowStartMs: int
+    counts: Map<str, int>
+
+    ## Initializes a fixed-window rate limiter.
+    ## @param maxRequests Maximum permitted requests per client key within each window.
+    ## @param windowMs Window duration in milliseconds.
+    func init(maxRequests: int, windowMs: int) {
+        this.maxRequests = maxRequests
+        this.windowMs = windowMs
+        this.windowStartMs = time.nowMs()
+        this.counts = Map<str, int>()
+    }
+
+    ## Checks and consumes one quota unit for `clientKey`, resetting the window when expired.
+    ## @param clientKey Client identifier such as IP address or API key.
+    ## @returns True if the request is within quota, false when rate-limited.
+    func allow(clientKey: str) -> bool {
+        now = time.nowMs()
+        if now - this.windowStartMs >= this.windowMs {
+            this.counts = Map<str, int>()
+            this.windowStartMs = now
+        }
+        cur = 0
+        if this.counts.has(clientKey) { cur = this.counts[clientKey] }
+        if cur >= this.maxRequests { return false }
+        this.counts[clientKey] = cur + 1
+        return true
+    }
+
+    ## Returns the remaining request quota for `clientKey` in the current window.
+    ## @param clientKey Client identifier.
+    ## @returns Remaining allowed requests (`>= 0`).
+    func remaining(clientKey: str) -> int {
+        cur = 0
+        if this.counts.has(clientKey) { cur = this.counts[clientKey] }
+        rem = this.maxRequests - cur
+        if rem < 0 { return 0 }
+        return rem
+    }
+}
+
+## Mutable per-request middleware execution context tracking timing, abort state, and response mutation.
+class MiddlewareContext {
+    req: HttpRequest
+    res: HttpResponse
+    aborted: bool
+    startUs: int
+    clientKey: str
+
+    ## Initializes a middleware context for a single HTTP request lifecycle.
+    ## @param req Parsed HTTP request.
+    ## @param res Mutable HTTP response builder.
+    ## @param clientKey Client identifier string for rate limiting and logging.
+    func init(req: HttpRequest, res: HttpResponse, clientKey: str) {
+        this.req = req
+        this.res = res
+        this.aborted = false
+        this.startUs = time.nowUs()
+        this.clientKey = clientKey
+    }
+
+    ## Aborts further middleware and route execution with an explicit HTTP status and JSON error payload.
+    ## @param statusCode HTTP error status code.
+    ## @param message Human-readable error message.
+    func abortJson(statusCode: int, message: str) -> nil {
+        this.aborted = true
+        this.res.status(statusCode).json("{\"error\":\"" + message.jsonEscape() + "\"}")
+    }
+}
+
+## Composable HTTP middleware pipeline enforcing security, CORS, rate limits, cancellation, and structured telemetry.
+class MiddlewarePipeline {
+    enableCors: bool
+    corsOrigin: str
+    enableSecurityHeaders: bool
+    enableRequestId: bool
+    maxBodyBytes: int
+    enableRateLimit: bool
+    limiter: RateLimiter
+    reqCounter: int
+    records: list<RequestRecord>
+    maxRecords: int
+
+    ## Initializes a middleware pipeline with sensible production defaults.
+    func init() {
+        this.enableCors = false
+        this.corsOrigin = "*"
+        this.enableSecurityHeaders = true
+        this.enableRequestId = true
+        this.maxBodyBytes = 1048576
+        this.enableRateLimit = false
+        this.limiter = RateLimiter(1000, 1000)
+        this.reqCounter = 0
+        this.records = list<RequestRecord>()
+        this.maxRecords = 2048
+    }
+
+    ## Enables CORS headers and automatic `OPTIONS` preflight handling for `origin`.
+    ## @param origin Allowed origin such as `*` or `https://app.example.com`.
+    ## @returns This MiddlewarePipeline for fluent configuration.
+    func withCors(origin: str) -> MiddlewarePipeline {
+        this.enableCors = true
+        this.corsOrigin = origin
+        return this
+    }
+
+    ## Enables fixed-window rate limiting across client keys.
+    ## @param maxRequests Maximum requests per window.
+    ## @param windowMs Window length in milliseconds.
+    ## @returns This MiddlewarePipeline for fluent configuration.
+    func withRateLimit(maxRequests: int, windowMs: int) -> MiddlewarePipeline {
+        this.enableRateLimit = true
+        this.limiter = RateLimiter(maxRequests, windowMs)
+        return this
+    }
+
+    ## Configures the maximum accepted request payload size in bytes.
+    ## @param limitBytes Payload size threshold in bytes.
+    ## @returns This MiddlewarePipeline for fluent configuration.
+    func withMaxBodyBytes(limitBytes: int) -> MiddlewarePipeline {
+        this.maxBodyBytes = limitBytes
+        return this
+    }
+
+    ## Executes all pre-handler middleware checks (request ID, cancellation, CORS preflight, body limit, rate limit).
+    ## @param ctx Active MiddlewareContext for the request.
+    ## @returns True if processing should continue to the route handler, false if aborted.
+    func runBefore(ctx: MiddlewareContext) -> bool {
+        this.reqCounter += 1
+        if this.enableRequestId {
+            rid = ctx.req.headerOr("x-request-id", "")
+            if rid == "" { rid = "req-" + str(this.reqCounter) }
+            ctx.req.requestId = rid
+            ctx.res.header("X-Request-Id", rid)
+        }
+
+        if this.enableSecurityHeaders {
+            ctx.res.header("X-Content-Type-Options", "nosniff")
+            ctx.res.header("X-Frame-Options", "DENY")
+            ctx.res.header("Referrer-Policy", "no-referrer")
+        }
+
+        if this.enableCors {
+            ctx.res.cors(this.corsOrigin)
+            if ctx.req.method == "OPTIONS" {
+                ctx.aborted = true
+                ctx.res.noContent()
+                return false
+            }
+        }
+
+        if ctx.req.cancelHandle != 0 && cancel.isCancelled(ctx.req.cancelHandle) {
+            rsn = cancel.reason(ctx.req.cancelHandle)
+            code = 499
+            if rsn == "deadline_exceeded" { code = 504 }
+            ctx.abortJson(code, "request cancelled: " + rsn)
+            return false
+        }
+
+        if len(ctx.req.body) > this.maxBodyBytes {
+            ctx.abortJson(413, "payload exceeds max body limit")
+            return false
+        }
+
+        if this.enableRateLimit {
+            if !this.limiter.allow(ctx.clientKey) {
+                ctx.res.header("X-RateLimit-Remaining", "0")
+                ctx.abortJson(429, "rate limit exceeded")
+                return false
+            }
+            ctx.res.header("X-RateLimit-Remaining", str(this.limiter.remaining(ctx.clientKey)))
+        }
+
+        return true
+    }
+
+    ## Records structured request completion telemetry and latency in microseconds.
+    ## @param ctx Completed MiddlewareContext.
+    ## @param bytesSent Total response payload bytes written.
+    ## @returns Recorded RequestRecord entry.
+    func runAfter(ctx: MiddlewareContext, bytesSent: int) -> RequestRecord {
+        elapsed = time.nowUs() - ctx.startUs
+        if elapsed < 0 { elapsed = 0 }
+        wasCancelled = ctx.req.cancelHandle != 0 && cancel.isCancelled(ctx.req.cancelHandle)
+        rec = RequestRecord(ctx.req.method, ctx.req.path, ctx.res.statusCode, elapsed, bytesSent, wasCancelled)
+        if len(this.records) >= this.maxRecords {
+            this.records = list<RequestRecord>()
+        }
+        this.records.push(rec)
+        return rec
+    }
+
+    ## Queries the slowest recorded requests using upquery via the `list<RequestRecord>` receiver extension.
+    ## @param minLatencyUs Minimum latency threshold in microseconds.
+    ## @param limit Maximum records to return.
+    ## @returns Slowest RequestRecord entries ordered by descending latency.
+    func slowestRequests(minLatencyUs: int, limit: int) -> list<RequestRecord> {
+        return this.records.slowest(minLatencyUs, limit)
+    }
+
+    ## Queries all paths that returned HTTP 4xx or 5xx responses using upquery.
+    ## @returns List of failing request paths.
+    func errorPaths() -> list<str> {
+        return this.records.errorPaths()
+    }
+}

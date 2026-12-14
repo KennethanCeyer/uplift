@@ -1,0 +1,244 @@
+##! Unit and loopback tests for SSE side coroutines, SSE broker replay, RFC 6455 WebSocket codec, TCP/UDP sockets, and zero-copy static file serving.
+
+import net
+import file
+import cancel
+import SseEvent, sseResponseHeaders, sseHeartbeatFrame, sseEventGenerator, chunkedPayloadGenerator, pumpSseSideStream, SseBroker from protocol.sse
+import WsOpcode, WsFrame, wsComputeAcceptKey, wsHandshakeResponse, wsEncodeFrame, wsDecodeFrame, TcpSocket, UdpSocket from protocol.socket
+import sanitizeStaticPath, computeStaticEtag, serveStaticFileZeroCopy from runtime.static_files
+import parseHttpRequest from protocol.http_parser
+
+test "sse event formatting side coroutines and broker pubsub replay" {
+    ev = SseEvent("42", "alert", "line1\nline2", 3000)
+    enc = ev.encode()
+    assertTrue(enc.contains("id: 42\n"))
+    assertTrue(enc.contains("event: alert\n"))
+    assertTrue(enc.contains("retry: 3000\n"))
+    assertTrue(enc.contains("data: line1\ndata: line2\n\n"))
+    assertTrue(sseResponseHeaders("X-Test: 1\r\n").contains("text/event-stream"))
+    assertEq(sseHeartbeatFrame(), ": heartbeat\n\n")
+
+    # Side coroutine SSE generator
+    gen = side sseEventGenerator("metrics", 3, 10)
+    f0 = down gen
+    f1 = gen.next()
+    f2 = down gen
+    fEnd = down gen
+    assertTrue(f0.contains("id: 10"))
+    assertTrue(f1.contains("id: 11"))
+    assertTrue(f2.contains("id: 12"))
+    assertEq(fEnd, "")
+    assertTrue(gen.done())
+
+    # Side coroutine HTTP chunked payload generator
+    cg = side chunkedPayloadGenerator("abcdefghij", 4)
+    c0 = down cg
+    c1 = down cg
+    c2 = down cg
+    c3 = down cg
+    assertEq(c0, "4\r\nabcd\r\n")
+    assertEq(c1, "4\r\nefgh\r\n")
+    assertEq(c2, "2\r\nij\r\n")
+    assertEq(c3, "0\r\n\r\n")
+    assertTrue(cg.done())
+
+    # Loopback pumpSseSideStream + SseBroker Last-Event-ID replay
+    lfd = net.listenBlocking("127.0.0.1", 0, 16)
+    port = net.port(lfd)
+    cfd = net.connect("127.0.0.1", port)
+    sfd = net.accept(lfd)
+    tok = cancel.new()
+    g2 = side sseEventGenerator("tick", 2, 1)
+    pumped = pumpSseSideStream(sfd, g2, tok)
+    assertEq(pumped, 2)
+    rx = net.readFd(cfd, 4096)
+    assertTrue(rx.contains("text/event-stream"))
+    assertTrue(rx.contains("id: 1"))
+    assertTrue(rx.contains("id: 2"))
+    cancel.free(tok)
+    net.closeFd(sfd)
+    net.closeFd(cfd)
+
+    # Broker subscribe + publish + replay + heartbeat
+    broker = SseBroker(2)
+    broker.publish("news", "evt-1")
+    broker.publish("news", "evt-2")
+    broker.publish("news", "evt-3")
+
+    cfd2 = net.connect("127.0.0.1", port)
+    sfd2 = net.accept(lfd)
+    replayed = broker.subscribe(sfd2, 2)
+    assertEq(replayed, 1)
+    assertEq(broker.subscriberCount(), 1)
+    deliv = broker.publish("news", "evt-4")
+    assertEq(deliv, 1)
+    hbAlive = broker.broadcastHeartbeat()
+    assertEq(hbAlive, 1)
+    rx2 = net.readFd(cfd2, 4096)
+    assertTrue(rx2.contains("evt-3"))
+    assertTrue(rx2.contains("evt-4"))
+    assertTrue(rx2.contains(": heartbeat"))
+
+    net.closeFd(sfd2)
+    net.closeFd(cfd2)
+    net.closeFd(lfd)
+}
+
+test "websocket rfc6455 handshake framing masking tcp and udp sockets" {
+    assertEq(wsComputeAcceptKey("dGhlIHNhbXBsZSBub25jZQ=="), "s3pPLMBiTxaQ9kYGzzhZRbK+xOo=")
+    hs = wsHandshakeResponse("dGhlIHNhbXBsZSBub25jZQ==")
+    assertTrue(hs.contains("101 Switching Protocols"))
+    assertTrue(hs.contains("Sec-WebSocket-Accept: s3pPLMBiTxaQ9kYGzzhZRbK+xOo="))
+
+    # Small unmasked frame round-trip
+    enc1 = wsEncodeFrame(1, "hello uplift", true)
+    dec1 = wsDecodeFrame(enc1)
+    assertTrue(dec1.valid)
+    assertTrue(dec1.complete)
+    assertTrue(dec1.fin)
+    assertEq(dec1.opcode, 1)
+    assertEq(dec1.payload, "hello uplift")
+
+    # Medium 16-bit extended length frame (200 bytes)
+    medPayload = "a".repeat(200)
+    enc2 = wsEncodeFrame(2, medPayload, true)
+    dec2 = wsDecodeFrame(enc2)
+    assertTrue(dec2.valid)
+    assertTrue(dec2.complete)
+    assertEq(dec2.opcode, 2)
+    assertEq(len(dec2.payload), 200)
+
+    # Masked client frame decoding (RFC 6455 example: "Hello" with mask 37 fa 21 3d)
+    mb = StrBuf()
+    mb.appendByte(byte(129))
+    mb.appendByte(byte(133))
+    mb.appendByte(byte(55))
+    mb.appendByte(byte(250))
+    mb.appendByte(byte(33))
+    mb.appendByte(byte(61))
+    mb.appendByte(byte(127))
+    mb.appendByte(byte(159))
+    mb.appendByte(byte(77))
+    mb.appendByte(byte(81))
+    mb.appendByte(byte(88))
+    decM = wsDecodeFrame(mb.str())
+    assertTrue(decM.valid)
+    assertTrue(decM.complete)
+    assertTrue(decM.masked)
+    assertEq(decM.payload, "Hello")
+
+    # Incomplete frames (header, 16-bit len, 64-bit len, truncated payload)
+    assertFalse(wsDecodeFrame("x").complete)
+    b16 = StrBuf()
+    b16.appendByte(byte(130))
+    b16.appendByte(byte(126))
+    assertFalse(wsDecodeFrame(b16.str()).complete)
+    b64 = StrBuf()
+    b64.appendByte(byte(130))
+    b64.appendByte(byte(127))
+    assertFalse(wsDecodeFrame(b64.str()).complete)
+
+    # Large > 65535-byte 64-bit extended length WebSocket frame round-trip
+    bigPayload = "z".repeat(70000)
+    encBig = wsEncodeFrame(2, bigPayload, true)
+    decBig = wsDecodeFrame(encBig)
+    assertTrue(decBig.valid)
+    assertTrue(decBig.complete)
+    assertEq(len(decBig.payload), 70000)
+
+    # Closed socket guards return safe defaults
+    closedTcp = TcpSocket(-1)
+    assertEq(closedTcp.read(16), "")
+    assertEq(closedTcp.writeAll("x"), -1)
+    closedTcp.close()
+    closedUdp = UdpSocket("", 0)
+    closedUdp.close()
+    assertEq(closedUdp.sendTo("127.0.0.1", 9, "x"), -1)
+    assertEq(closedUdp.recv(16), "")
+
+    # TcpSocket and UdpSocket wrappers
+    lfd = net.listenBlocking("127.0.0.1", 0, 16)
+    port = net.port(lfd)
+    cli = TcpSocket(net.connect("127.0.0.1", port))
+    srv = TcpSocket(net.accept(lfd))
+    assertTrue(srv.sendWsText("hi-ws") > 0)
+    assertTrue(srv.sendWsPong("p") > 0)
+    gotTcp = cli.read(256)
+    assertTrue(len(gotTcp) > 0)
+    cli.close()
+    srv.close()
+    net.closeFd(lfd)
+
+    uSrv = UdpSocket("127.0.0.1", 0)
+    uCli = UdpSocket("", 0)
+    assertTrue(uSrv.boundPort > 0)
+    assertTrue(uCli.sendTo("127.0.0.1", uSrv.boundPort, "udp-hello") > 0)
+    assertEq(uSrv.recv(64), "udp-hello")
+    uCli.close()
+    uSrv.close()
+}
+
+test "static file zero-copy sendfile etag 304 range 206 416 and traversal guard" {
+    assertEq(sanitizeStaticPath("/srv/www", "/../etc/passwd"), "")
+    assertEq(sanitizeStaticPath("/srv/www", "/bad\\path"), "")
+    assertEq(sanitizeStaticPath("", "/index.html"), "")
+    assertEq(sanitizeStaticPath("/srv/www/", "/"), "/srv/www/index.html")
+    assertEq(sanitizeStaticPath("/srv/www", "app.js"), "/srv/www/app.js")
+
+    tmpRoot = "/tmp/uplift_static_test"
+    file.mkdirAll(tmpRoot)
+    file.writeAll(tmpRoot + "/hello.txt", "0123456789ABCDEF")
+    etag = computeStaticEtag(tmpRoot + "/hello.txt", 16)
+    assertTrue(etag.startsWith("W/\""))
+
+    lfd = net.listenBlocking("127.0.0.1", 0, 16)
+    port = net.port(lfd)
+
+    # 200 OK via sendfile
+    c1 = net.connect("127.0.0.1", port)
+    s1 = net.accept(lfd)
+    req200 = parseHttpRequest("GET /hello.txt HTTP/1.1\r\nHost: local\r\n\r\n", 1024)
+    r200 = serveStaticFileZeroCopy(s1, req200, tmpRoot, "/hello.txt")
+    assertEq(r200.statusCode, 200)
+    assertEq(r200.bytesSent, 16)
+    assertTrue(r200.servedZeroCopy)
+    got200 = net.readFd(c1, 4096)
+    assertTrue(got200.contains("0123456789ABCDEF"))
+    net.closeFd(s1)
+    net.closeFd(c1)
+
+    # 304 Not Modified via If-None-Match
+    c2 = net.connect("127.0.0.1", port)
+    s2 = net.accept(lfd)
+    req304 = parseHttpRequest("GET /hello.txt HTTP/1.1\r\nIf-None-Match: " + etag + "\r\n\r\n", 1024)
+    r304 = serveStaticFileZeroCopy(s2, req304, tmpRoot, "/hello.txt")
+    assertEq(r304.statusCode, 304)
+    net.closeFd(s2)
+    net.closeFd(c2)
+
+    # 206 Partial Content Range
+    c3 = net.connect("127.0.0.1", port)
+    s3 = net.accept(lfd)
+    req206 = parseHttpRequest("GET /hello.txt HTTP/1.1\r\nRange: bytes=4-9\r\n\r\n", 1024)
+    r206 = serveStaticFileZeroCopy(s3, req206, tmpRoot, "/hello.txt")
+    assertEq(r206.statusCode, 206)
+    assertEq(r206.bytesSent, 6)
+    got206 = net.readFd(c3, 4096)
+    assertTrue(got206.contains("206 Partial Content"))
+    assertTrue(got206.contains("456789"))
+    net.closeFd(s3)
+    net.closeFd(c3)
+
+    # 416 Range Not Satisfiable, 403 traversal, 404 missing, HEAD
+    c4 = net.connect("127.0.0.1", port)
+    s4 = net.accept(lfd)
+    req416 = parseHttpRequest("GET /hello.txt HTTP/1.1\r\nRange: bytes=50-60\r\n\r\n", 1024)
+    assertEq(serveStaticFileZeroCopy(s4, req416, tmpRoot, "/hello.txt").statusCode, 416)
+    assertEq(serveStaticFileZeroCopy(s4, req200, tmpRoot, "/../secret").statusCode, 403)
+    assertEq(serveStaticFileZeroCopy(s4, req200, tmpRoot, "/missing.txt").statusCode, 404)
+    reqHead = parseHttpRequest("HEAD /hello.txt HTTP/1.1\r\n\r\n", 1024)
+    assertEq(serveStaticFileZeroCopy(s4, reqHead, tmpRoot, "/hello.txt").bytesSent, 0)
+    net.closeFd(s4)
+    net.closeFd(c4)
+    net.closeFd(lfd)
+}

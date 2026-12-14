@@ -1,0 +1,260 @@
+##! Zero-copy HTTP/1.1 response builder and single-syscall writev(2) wire serializer.
+
+import net
+import statusReason from core.types
+
+## Fluent HTTP/1.1 response builder supporting zero-copy scatter-gather transmission, Keep-Alive, cookies, CORS, and static sendfile metadata.
+class HttpResponse {
+    statusCode: int
+    contentTypeVal: str
+    body: str
+    keepAlive: bool
+    headerKeys: list<str>
+    headerVals: list<str>
+    staticFilePath: str
+    staticOffset: int
+    staticLength: int
+    isHeadOnly: bool
+    isStreaming: bool
+
+    ## Initializes a 200 OK HTTP/1.1 response with Keep-Alive enabled.
+    func init() {
+        this.statusCode = 200
+        this.contentTypeVal = "text/plain; charset=utf-8"
+        this.body = ""
+        this.keepAlive = true
+        this.headerKeys = list<str>()
+        this.headerVals = list<str>()
+        this.staticFilePath = ""
+        this.staticOffset = 0
+        this.staticLength = 0
+        this.isHeadOnly = false
+        this.isStreaming = false
+    }
+
+    ## Sets the numeric HTTP status code.
+    ## @param code Standard HTTP status code such as 200, 201, or 404.
+    ## @returns This response for fluent chaining.
+    func status(code: int) -> HttpResponse {
+        this.statusCode = code
+        return this
+    }
+
+    ## Appends a custom HTTP response header.
+    ## @param key Header field name.
+    ## @param val Header field value.
+    ## @returns This response for fluent chaining.
+    func header(key: str, val: str) -> HttpResponse {
+        this.headerKeys.push(key)
+        this.headerVals.push(val)
+        return this
+    }
+
+    ## Sets the `Content-Type` header value.
+    ## @param ct MIME media type string.
+    ## @returns This response for fluent chaining.
+    func contentType(ct: str) -> HttpResponse {
+        this.contentTypeVal = ct
+        return this
+    }
+
+    ## Configures a UTF-8 plain text response body.
+    ## @param payload Response text string.
+    ## @returns This response for fluent chaining.
+    func text(payload: str) -> HttpResponse {
+        this.contentTypeVal = "text/plain; charset=utf-8"
+        this.body = payload
+        return this
+    }
+
+    ## Configures an `application/json` response body.
+    ## @param payload Pre-serialized JSON string.
+    ## @returns This response for fluent chaining.
+    func json(payload: str) -> HttpResponse {
+        this.contentTypeVal = "application/json; charset=utf-8"
+        this.body = payload
+        return this
+    }
+
+    ## Configures a UTF-8 HTML response body.
+    ## @param payload HTML document string.
+    ## @returns This response for fluent chaining.
+    func html(payload: str) -> HttpResponse {
+        this.contentTypeVal = "text/html; charset=utf-8"
+        this.body = payload
+        return this
+    }
+
+    ## Configures a `204 No Content` empty response.
+    ## @returns This response for fluent chaining.
+    func noContent() -> HttpResponse {
+        this.statusCode = 204
+        this.body = ""
+        return this
+    }
+
+    ## Configures an HTTP redirect response to `location`.
+    ## @param location Destination URL or path.
+    ## @param code Redirect status code such as 301 or 302.
+    ## @returns This response for fluent chaining.
+    func redirect(location: str, code: int) -> HttpResponse {
+        this.statusCode = code
+        this.header("Location", location)
+        this.body = ""
+        return this
+    }
+
+    ## Appends a `Set-Cookie` response header.
+    ## @param name Cookie name.
+    ## @param val Cookie value.
+    ## @param attrs Additional cookie attributes such as `Path=/; HttpOnly`.
+    ## @returns This response for fluent chaining.
+    func cookie(name: str, val: str, attrs: str) -> HttpResponse {
+        line = name + "=" + val
+        if attrs != "" { line = line + "; " + attrs }
+        this.header("Set-Cookie", line)
+        return this
+    }
+
+    ## Appends standard CORS headers permitting `origin`.
+    ## @param origin Allowed origin value such as `*` or `https://example.com`.
+    ## @returns This response for fluent chaining.
+    func cors(origin: str) -> HttpResponse {
+        this.header("Access-Control-Allow-Origin", origin)
+        this.header("Access-Control-Allow-Methods", "GET, POST, PUT, DELETE, PATCH, OPTIONS")
+        this.header("Access-Control-Allow-Headers", "Content-Type, Authorization, X-Request-Id")
+        return this
+    }
+
+    ## Sets the `ETag` validator header for conditional caching.
+    ## @param tag ETag value including quotes if desired.
+    ## @returns This response for fluent chaining.
+    func etag(tag: str) -> HttpResponse {
+        this.header("ETag", tag)
+        return this
+    }
+
+    ## Configures whether the underlying TCP connection remains open after sending this response.
+    ## @param enabled True for HTTP/1.1 Keep-Alive, false for `Connection: close`.
+    ## @returns This response for fluent chaining.
+    func setKeepAlive(enabled: bool) -> HttpResponse {
+        this.keepAlive = enabled
+        return this
+    }
+
+    ## Formats the HTTP/1.1 status line and response headers into a wire-ready header block.
+    ## @param contentLen Exact body byte length to advertise in `Content-Length`.
+    ## @returns Wire-formatted header string terminated by `\r\n\r\n`.
+    func formatHeaderBlock(contentLen: int) -> str {
+        sb = StrBuf()
+        if this.statusCode == 200 {
+            sb.append("HTTP/1.1 200 OK\r\n")
+        } else {
+            sb.append("HTTP/1.1 " + str(this.statusCode) + " " + statusReason(this.statusCode) + "\r\n")
+        }
+        sb.append("Server: uplift/0.1\r\n")
+        if this.statusCode != 204 && this.statusCode != 304 && this.contentTypeVal != "" {
+            sb.append("Content-Type: " + this.contentTypeVal + "\r\n")
+        }
+        for i in range(len(this.headerKeys)) {
+            sb.append(this.headerKeys[i] + ": " + this.headerVals[i] + "\r\n")
+        }
+        if this.statusCode != 204 && this.statusCode != 304 {
+            sb.append("Content-Length: " + str(contentLen) + "\r\n")
+        }
+        if this.keepAlive {
+            sb.append("Connection: keep-alive\r\n\r\n")
+        } else {
+            sb.append("Connection: close\r\n\r\n")
+        }
+        return sb.str()
+    }
+
+    ## Writes response headers and body to a client socket using a single zero-copy `writev(2)` syscall.
+    ## @param fd Client TCP socket file descriptor.
+    ## @returns Total bytes written, or negative on socket error.
+    func writeToFd(fd: int) -> int {
+        if this.isHeadOnly || this.statusCode == 204 || this.statusCode == 304 {
+            hdrOnly = this.formatHeaderBlock(len(this.body))
+            return net.writeAllFd(fd, hdrOnly)
+        }
+        hdr = this.formatHeaderBlock(len(this.body))
+        if len(this.body) == 0 {
+            return net.writeAllFd(fd, hdr)
+        }
+        w = net.writev2Fd(fd, hdr, this.body)
+        total = len(hdr) + len(this.body)
+        if w == total { return w }
+        if w < 0 { return w }
+        # Finish any short non-blocking write cleanly
+        if w < len(hdr) {
+            r1 = net.writeAllFd(fd, hdr.readN(w, len(hdr) - w).toStr())
+            if r1 < 0 { return -1 }
+            r2 = net.writeAllFd(fd, this.body)
+            if r2 < 0 { return -1 }
+            return total
+        }
+        bodyWritten = w - len(hdr)
+        r3 = net.writeAllFd(fd, this.body.readN(bodyWritten, len(this.body) - bodyWritten).toStr())
+        if r3 < 0 { return -1 }
+        return total
+    }
+}
+
+## Converts a non-negative integer into lowercase hexadecimal for HTTP chunked framing.
+## @param n Non-negative byte count.
+## @returns Lowercase hexadecimal string.
+func toHexLower(n: int) -> str {
+    if n <= 0 { return "0" }
+    digits = "0123456789abcdef"
+    rev = list<int>()
+    v = n
+    while v > 0 {
+        rev.push(v & 15)
+        v = v >> 4
+    }
+    sb = StrBuf()
+    i = len(rev) - 1
+    while i >= 0 {
+        sb.appendByte(byte(digits.byteAt(rev[i])))
+        i -= 1
+    }
+    return sb.str()
+}
+
+## Encodes a data payload as a single RFC 9112 HTTP/1.1 chunked transfer frame.
+## @param data Payload bytes for this chunk.
+## @returns Wire-formatted chunk `<hex>\r\n<data>\r\n`.
+func encodeHttpChunk(data: str) -> str {
+    if len(data) == 0 { return "" }
+    return toHexLower(len(data)) + "\r\n" + data + "\r\n"
+}
+
+## Returns the RFC 9112 terminating empty chunk sequence `0\r\n\r\n`.
+## @returns Terminating chunk frame string.
+func finalHttpChunk() -> str {
+    return "0\r\n\r\n"
+}
+
+## Builds a pre-formatted 200 OK JSON response directly into a socket using single-syscall `writev(2)` for maximum REST throughput.
+## @param fd Client socket descriptor.
+## @param jsonBody Pre-formatted JSON body string.
+## @param keepAlive True for Keep-Alive, false for `Connection: close`.
+## @returns Total bytes written, or negative on error.
+func fastWriteJson(fd: int, jsonBody: str, keepAlive: bool) -> int {
+    connHdr = "Connection: close\r\n\r\n"
+    if keepAlive { connHdr = "Connection: keep-alive\r\n\r\n" }
+    hdr = "HTTP/1.1 200 OK\r\nServer: uplift/0.1\r\nContent-Type: application/json; charset=utf-8\r\nContent-Length: " + str(len(jsonBody)) + "\r\n" + connHdr
+    w = net.writev2Fd(fd, hdr, jsonBody)
+    total = len(hdr) + len(jsonBody)
+    if w == total { return w }
+    if w < 0 { return w }
+    if w < len(hdr) {
+        if net.writeAllFd(fd, hdr.readN(w, len(hdr) - w).toStr()) < 0 { return -1 }
+        if net.writeAllFd(fd, jsonBody) < 0 { return -1 }
+        return total
+    }
+    rem = w - len(hdr)
+    if net.writeAllFd(fd, jsonBody.readN(rem, len(jsonBody) - rem).toStr()) < 0 { return -1 }
+    return total
+}

@@ -1,0 +1,177 @@
+##! Cooperative cancellation specification with hierarchical parent-child tokens, monotonic deadlines, client-disconnect probes, and graceful shutdown draining.
+
+import cancel
+import net
+import atomic
+import time
+
+## Cooperative cancellation context combining atomic flags, monotonic deadlines, and optional client socket disconnect detection.
+class CancelContext {
+    handle: int
+    clientFd: int
+    owned: bool
+
+    ## Wraps a native lock-free cancellation token handle.
+    ## @param handle Opaque native cancellation token handle.
+    ## @param clientFd Optional peer socket descriptor for disconnect detection, or `-1`.
+    ## @param owned True when this wrapper owns and should release the native handle.
+    func init(handle: int, clientFd: int, owned: bool) {
+        this.handle = handle
+        this.clientFd = clientFd
+        this.owned = owned
+    }
+
+    ## Triggers cancellation immediately with the default reason.
+    func trigger() -> nil {
+        cancel.trigger(this.handle)
+    }
+
+    ## Triggers cancellation immediately with an explicit diagnostic reason string.
+    ## @param reason Human-readable cancellation reason such as `shutdown` or `client_disconnected`.
+    func triggerWithReason(reason: str) -> nil {
+        cancel.triggerReason(this.handle, reason)
+    }
+
+    ## Returns true if this context, any ancestor context, its deadline, or its linked client socket has cancelled.
+    ## @returns True when execution should abort cooperatively.
+    func isCancelled() -> bool {
+        if cancel.isCancelled(this.handle) { return true }
+        if this.clientFd >= 0 && net.peerClosed(this.clientFd) {
+            cancel.triggerReason(this.handle, "client_disconnected")
+            return true
+        }
+        return false
+    }
+
+    ## Returns the active cancellation reason string, or empty string if still active.
+    ## @returns Cancellation reason such as `deadline_exceeded`, `client_disconnected`, or custom reason.
+    func reason() -> str {
+        if this.clientFd >= 0 && !cancel.isCancelled(this.handle) {
+            if net.peerClosed(this.clientFd) {
+                cancel.triggerReason(this.handle, "client_disconnected")
+            }
+        }
+        return cancel.reason(this.handle)
+    }
+
+    ## Returns remaining milliseconds before deadline expiration, `-1` if unbounded, or `0` if expired/cancelled.
+    ## @returns Remaining deadline duration in milliseconds.
+    func remainingMs() -> int {
+        return cancel.remainingMs(this.handle)
+    }
+
+    ## Derives a linked child cancellation context that automatically cancels when this parent cancels.
+    ## @returns Newly allocated child CancelContext linked to this parent.
+    func deriveChild() -> CancelContext {
+        return CancelContext(cancel.child(this.handle), this.clientFd, true)
+    }
+
+    ## Derives a linked child cancellation context with an additional timeout deadline in milliseconds.
+    ## @param timeoutMs Maximum lifetime for the child context in milliseconds.
+    ## @returns Newly allocated child CancelContext with deadline bound.
+    func deriveTimeout(timeoutMs: int) -> CancelContext {
+        return CancelContext(cancel.childWithTimeout(this.handle, timeoutMs), this.clientFd, true)
+    }
+
+    ## Releases the underlying native cancellation token when owned by this wrapper.
+    func release() -> nil {
+        if this.owned && this.handle != 0 {
+            cancel.free(this.handle)
+            this.handle = 0
+            this.owned = false
+        }
+    }
+}
+
+## Creates a root unbounded cancellation context.
+## @returns New root CancelContext.
+## @example
+## ctx = newCancelContext()
+func newCancelContext() -> CancelContext {
+    return CancelContext(cancel.new(), -1, true)
+}
+
+## Creates a root cancellation context that automatically cancels after `timeoutMs` milliseconds.
+## @param timeoutMs Deadline duration in milliseconds.
+## @returns New deadline-bounded CancelContext.
+func newTimeoutContext(timeoutMs: int) -> CancelContext {
+    return CancelContext(cancel.withTimeout(timeoutMs), -1, true)
+}
+
+## Creates a request-scoped cancellation context linked to a server shutdown token, request deadline, and client socket.
+## @param parentHandle Parent server cancellation token handle.
+## @param timeoutMs Per-request timeout in milliseconds, or `<= 0` for unbounded.
+## @param clientFd Peer TCP socket descriptor for disconnect probing, or `-1`.
+## @returns New request-scoped CancelContext.
+func newRequestCancelContext(parentHandle: int, timeoutMs: int, clientFd: int) -> CancelContext {
+    if timeoutMs > 0 {
+        return CancelContext(cancel.childWithTimeout(parentHandle, timeoutMs), clientFd, true)
+    }
+    return CancelContext(cancel.child(parentHandle), clientFd, true)
+}
+
+## Coordinates graceful server shutdown and tracks in-flight requests across multi-worker threads.
+class GracefulShutdown {
+    tokenHandle: int
+    inFlightHandle: int
+    drainingHandle: int
+
+    ## Initializes a graceful shutdown coordinator backed by Sendable lock-free handles.
+    func init() {
+        this.tokenHandle = cancel.new()
+        this.inFlightHandle = atomic.new(0)
+        this.drainingHandle = atomic.new(0)
+    }
+
+    ## Marks the start of an in-flight request; returns false if shutdown draining has already begun.
+    ## @returns True if the request is admitted, false when draining.
+    func enterRequest() -> bool {
+        if atomic.load(this.drainingHandle) != 0 { return false }
+        atomic.add(this.inFlightHandle, 1)
+        return true
+    }
+
+    ## Marks completion of an in-flight request.
+    func leaveRequest() -> nil {
+        atomic.sub(this.inFlightHandle, 1)
+    }
+
+    ## Returns the current count of active in-flight requests.
+    ## @returns Number of active requests across all workers.
+    func inFlightCount() -> int {
+        return atomic.load(this.inFlightHandle)
+    }
+
+    ## Begins draining new requests and waits up to `graceMs` milliseconds for in-flight work to finish before cancelling active tokens.
+    ## @param graceMs Maximum drain grace period in milliseconds.
+    ## @returns True if all in-flight requests drained cleanly before the grace deadline.
+    func initiateAndDrain(graceMs: int) -> bool {
+        atomic.store(this.drainingHandle, 1)
+        startMs = time.nowMs()
+        while atomic.load(this.inFlightHandle) > 0 {
+            if time.nowMs() - startMs >= graceMs {
+                cancel.triggerReason(this.tokenHandle, "grace_period_expired")
+                return false
+            }
+            time.sleepMs(2)
+        }
+        cancel.triggerReason(this.tokenHandle, "shutdown")
+        return true
+    }
+
+    ## Releases all underlying atomic and cancellation handles.
+    func release() -> nil {
+        if this.tokenHandle != 0 {
+            cancel.free(this.tokenHandle)
+            this.tokenHandle = 0
+        }
+        if this.inFlightHandle != 0 {
+            atomic.free(this.inFlightHandle)
+            this.inFlightHandle = 0
+        }
+        if this.drainingHandle != 0 {
+            atomic.free(this.drainingHandle)
+            this.drainingHandle = 0
+        }
+    }
+}

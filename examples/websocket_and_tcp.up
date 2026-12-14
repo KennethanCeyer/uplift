@@ -1,0 +1,16 @@
+##! Raw TCP Echo and WebSocket socket server example using non-blocking asyncio workers.
+
+import os
+import newTcpEchoServer from runtime.server
+
+func main() {
+    srv = newTcpEchoServer("127.0.0.1", 9000, os.cpuCount())
+    port = srv.bind()
+    if port < 0 {
+        print("failed to bind port 9000")
+        return
+    }
+    print("TCP echo server listening on 127.0.0.1:" + str(port))
+    srv.serveBlocking(true)
+    srv.release()
+}

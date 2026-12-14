@@ -1,0 +1,260 @@
+##! Core domain types, protocol enumerations, server configuration, and metrics models for uplift.
+
+## Standard HTTP/1.1 request methods supported by uplift routers and handlers.
+enum HttpMethod {
+    Get = 0
+    Post = 1
+    Put = 2
+    Delete = 3
+    Patch = 4
+    Head = 5
+    Options = 6
+    Unknown = 7
+}
+
+## Standard HTTP response status codes with symbolic names.
+enum HttpStatus {
+    Ok = 200
+    Created = 201
+    Accepted = 202
+    NoContent = 204
+    PartialContent = 206
+    MovedPermanently = 301
+    Found = 302
+    NotModified = 304
+    BadRequest = 400
+    Unauthorized = 401
+    Forbidden = 403
+    NotFound = 404
+    MethodNotAllowed = 405
+    RequestTimeout = 408
+    PayloadTooLarge = 413
+    RangeNotSatisfiable = 416
+    TooManyRequests = 429
+    ClientClosedRequest = 499
+    InternalServerError = 500
+    NotImplemented = 501
+    ServiceUnavailable = 503
+    GatewayTimeout = 504
+}
+
+## Transport mode served by an uplift worker reactor.
+enum TransportMode {
+    Http = 0
+    TcpEcho = 1
+    WebSocket = 2
+    Udp = 3
+}
+
+## Immutable runtime configuration for an uplift server instance.
+class ServerConfig {
+    host: str
+    port: int
+    workers: int
+    backlog: int
+    maxConnections: int
+    readBufferBytes: int
+    maxBodyBytes: int
+    keepAliveTimeoutMs: int
+    requestTimeoutMs: int
+    shutdownGraceMs: int
+    enableKeepAlive: bool
+    enableReusePort: bool
+    staticRoot: str
+
+    ## Initializes a server configuration with production-ready defaults.
+    ## @param host Bind IPv4 address such as `127.0.0.1` or `0.0.0.0`.
+    ## @param port TCP listen port, or `0` for an OS-assigned ephemeral port.
+    ## @param workers Number of parallel SO_REUSEPORT event-loop workers.
+    func init(host: str, port: int, workers: int) {
+        this.host = host
+        this.port = port
+        w = workers
+        if w <= 0 { w = 1 }
+        this.workers = w
+        this.backlog = 4096
+        this.maxConnections = 16384
+        this.readBufferBytes = 16384
+        this.maxBodyBytes = 1048576
+        this.keepAliveTimeoutMs = 30000
+        this.requestTimeoutMs = 15000
+        this.shutdownGraceMs = 5000
+        this.enableKeepAlive = true
+        this.enableReusePort = true
+        this.staticRoot = ""
+    }
+
+    ## Returns a human-readable summary of the listen address and concurrency settings.
+    ## @returns Formatted host, port, and worker count string.
+    func describe() -> str {
+        return "uplift://" + this.host + ":" + str(this.port) + " (workers=" + str(this.workers) + ", backlog=" + str(this.backlog) + ")"
+    }
+
+    ## Validates configuration bounds and returns an empty string when valid.
+    ## @returns Empty string on success, or a diagnostic description on invalid settings.
+    func validate() -> str {
+        if this.host == "" { return "host must not be empty" }
+        if this.port < 0 || this.port > 65535 { return "port must be within 0..65535" }
+        if this.workers <= 0 || this.workers > 256 { return "workers must be within 1..256" }
+        if this.backlog <= 0 { return "backlog must be positive" }
+        if this.maxBodyBytes <= 0 { return "maxBodyBytes must be positive" }
+        return ""
+    }
+}
+
+## Metadata describing a registered HTTP route for introspection and upquery filtering.
+class RouteMeta {
+    id: int
+    method: str
+    pattern: str
+    tag: str
+    priority: int
+    isDynamic: bool
+
+    ## Constructs route metadata used by the router and route query helpers.
+    ## @param id Unique handler dispatch identifier.
+    ## @param method Uppercase HTTP method verb.
+    ## @param pattern URL path pattern such as `/users/:id`.
+    ## @param tag Logical route group or documentation tag.
+    ## @param priority Matching priority (higher values rank first).
+    ## @param isDynamic True when the route contains `:param` or `*wildcard` segments.
+    func init(id: int, method: str, pattern: str, tag: str, priority: int, isDynamic: bool) {
+        this.id = id
+        this.method = method
+        this.pattern = pattern
+        this.tag = tag
+        this.priority = priority
+        this.isDynamic = isDynamic
+    }
+}
+
+## Structured request telemetry record captured by access logging and metrics middleware.
+class RequestRecord {
+    method: str
+    path: str
+    status: int
+    latencyUs: int
+    bytesSent: int
+    cancelled: bool
+
+    ## Initializes a completed request telemetry record.
+    ## @param method HTTP method string.
+    ## @param path Request path without query string.
+    ## @param status HTTP response status code.
+    ## @param latencyUs Total request processing latency in microseconds.
+    ## @param bytesSent Total response payload bytes written.
+    ## @param cancelled True if cooperative cancellation aborted the request.
+    func init(method: str, path: str, status: int, latencyUs: int, bytesSent: int, cancelled: bool) {
+        this.method = method
+        this.path = path
+        this.status = status
+        this.latencyUs = latencyUs
+        this.bytesSent = bytesSent
+        this.cancelled = cancelled
+    }
+}
+
+## Snapshot of aggregated server metrics across all workers.
+class ServerStats {
+    totalRequests: int
+    activeConnections: int
+    totalBytesSent: int
+    cancelledRequests: int
+    rssBytes: int
+
+    ## Initializes a server statistics snapshot.
+    ## @param totalRequests Cumulative handled requests.
+    ## @param activeConnections Currently open client sockets.
+    ## @param totalBytesSent Cumulative response bytes sent.
+    ## @param cancelledRequests Requests terminated by timeout or disconnect.
+    ## @param rssBytes Current process resident set size in bytes.
+    func init(totalRequests: int, activeConnections: int, totalBytesSent: int, cancelledRequests: int, rssBytes: int) {
+        this.totalRequests = totalRequests
+        this.activeConnections = activeConnections
+        this.totalBytesSent = totalBytesSent
+        this.cancelledRequests = cancelledRequests
+        this.rssBytes = rssBytes
+    }
+}
+
+## Converts an uppercase HTTP method string into an HttpMethod enum value.
+## @param verb Method string such as `GET` or `POST`.
+## @returns Matching HttpMethod enum variant.
+## @example
+## m = parseHttpMethod("GET")
+func parseHttpMethod(verb: str) -> HttpMethod {
+    match verb {
+        "GET" => return HttpMethod.Get
+        "POST" => return HttpMethod.Post
+        "PUT" => return HttpMethod.Put
+        "DELETE" => return HttpMethod.Delete
+        "PATCH" => return HttpMethod.Patch
+        "HEAD" => return HttpMethod.Head
+        "OPTIONS" => return HttpMethod.Options
+        _ => return HttpMethod.Unknown
+    }
+}
+
+## Returns the canonical RFC 9110 reason phrase for an HTTP status code.
+## @param code Numeric HTTP status code.
+## @returns Reason phrase such as `OK` or `Not Found`.
+## @example
+## reason = statusReason(404)
+func statusReason(code: int) -> str {
+    match code {
+        101 => return "Switching Protocols"
+        200 => return "OK"
+        201 => return "Created"
+        202 => return "Accepted"
+        204 => return "No Content"
+        206 => return "Partial Content"
+        301 => return "Moved Permanently"
+        302 => return "Found"
+        304 => return "Not Modified"
+        400 => return "Bad Request"
+        401 => return "Unauthorized"
+        403 => return "Forbidden"
+        404 => return "Not Found"
+        405 => return "Method Not Allowed"
+        408 => return "Request Timeout"
+        413 => return "Payload Too Large"
+        416 => return "Range Not Satisfiable"
+        429 => return "Too Many Requests"
+        499 => return "Client Closed Request"
+        500 => return "Internal Server Error"
+        501 => return "Not Implemented"
+        503 => return "Service Unavailable"
+        504 => return "Gateway Timeout"
+        _ => return "OK"
+    }
+}
+
+## Resolves an RFC-compliant MIME Content-Type string from a file path or extension.
+## @param filePath File path or extension string such as `index.html` or `.json`.
+## @returns MIME media type string defaulting to `application/octet-stream`.
+## @example
+## ct = mimeTypeForPath("/assets/app.js")
+func mimeTypeForPath(filePath: str) -> str {
+    dotIdx = filePath.lastIndexOf(".")
+    if dotIdx < 0 { return "application/octet-stream" }
+    ext = filePath.readN(dotIdx, len(filePath) - dotIdx).toStr().toLower()
+    match ext {
+        ".html", ".htm" => return "text/html; charset=utf-8"
+        ".css" => return "text/css; charset=utf-8"
+        ".js", ".mjs" => return "application/javascript; charset=utf-8"
+        ".json" => return "application/json; charset=utf-8"
+        ".xml" => return "application/xml; charset=utf-8"
+        ".txt", ".log", ".md" => return "text/plain; charset=utf-8"
+        ".svg" => return "image/svg+xml"
+        ".png" => return "image/png"
+        ".jpg", ".jpeg" => return "image/jpeg"
+        ".gif" => return "image/gif"
+        ".webp" => return "image/webp"
+        ".ico" => return "image/x-icon"
+        ".wasm" => return "application/wasm"
+        ".pdf" => return "application/pdf"
+        ".gz" => return "application/gzip"
+        ".bin" => return "application/octet-stream"
+        _ => return "application/octet-stream"
+    }
+}

@@ -1,0 +1,13 @@
+##! Server-Sent Events (SSE) streaming example powered by stackful side coroutines and cooperative cancellation.
+
+import sseEventGenerator from protocol.sse
+
+func main() {
+    stream = side sseEventGenerator("metrics", 5, 1)
+    while !stream.done() {
+        frame = down stream
+        if len(frame) > 0 {
+            print(frame.trim())
+        }
+    }
+}

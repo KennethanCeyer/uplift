@@ -1,0 +1,92 @@
+##! Command-line entrypoint for running uplift HTTP, static file, SSE, WebSocket, and raw TCP echo servers.
+
+import os
+import io
+import ServerConfig, TransportMode from core.types
+import UpliftServer from runtime.server
+
+## Prints command-line usage instructions for the uplift server binary.
+func printCliUsage() -> nil {
+    print("""uplift 0.1.0 - Zero-copy async multi-worker web server framework for up
+
+Usage:
+  uplift serve [--host H] [--port P] [--workers W] [--static DIR] [--mode http|tcp]
+  uplift info
+  uplift version""")
+}
+
+## Prints host runtime capabilities detected by uplift (CPU cores, platform, RSS).
+func printRuntimeInfo() -> nil {
+    print("uplift 0.1.0")
+    print("  platform :", os.platform())
+    print("  cpus     :", os.cpuCount())
+    print("  rss      :", os.rssBytes(), "bytes")
+}
+
+func main() {
+    args = os.args()
+    if len(args) < 2 {
+        printCliUsage()
+        return
+    }
+    cmd = args[1]
+    if cmd == "version" || cmd == "-v" || cmd == "--version" {
+        print("uplift 0.1.0")
+        return
+    }
+    if cmd == "help" || cmd == "-h" || cmd == "--help" {
+        printCliUsage()
+        return
+    }
+    if cmd == "info" {
+        printRuntimeInfo()
+        return
+    }
+    if cmd == "serve" {
+        host = "127.0.0.1"
+        port = 8080
+        workers = os.cpuCount()
+        staticDir = ""
+        mode = TransportMode.Http
+
+        i = 2
+        while i < len(args) {
+            a = args[i]
+            if a == "--host" && i + 1 < len(args) {
+                i += 1
+                host = args[i]
+            } else if a == "--port" && i + 1 < len(args) {
+                i += 1
+                port = args[i].toInt()
+            } else if a == "--workers" && i + 1 < len(args) {
+                i += 1
+                workers = args[i].toInt()
+            } else if a == "--static" && i + 1 < len(args) {
+                i += 1
+                staticDir = args[i]
+            } else if a == "--mode" && i + 1 < len(args) {
+                i += 1
+                if args[i] == "tcp" { mode = TransportMode.TcpEcho }
+            }
+            i += 1
+        }
+
+        cfg = ServerConfig(host, port, workers)
+        cfg.staticRoot = staticDir
+        srv = UpliftServer(cfg, mode)
+        bound = srv.bind()
+        if bound < 0 {
+            io.eprintln("error: failed to bind " + host + ":" + str(port))
+            os.exit(1)
+        }
+        modeLabel = "http"
+        if mode == TransportMode.TcpEcho { modeLabel = "tcp" }
+        print("uplift listening on " + host + ":" + str(bound) + " (mode=" + modeLabel + ", workers=" + str(cfg.workers) + ")")
+        io.flush()
+        srv.serveBlocking(true)
+        srv.release()
+        return
+    }
+    printCliUsage()
+    os.exit(1)
+}

@@ -1,0 +1,8 @@
+[package]
+name = "uplift"
+version = "0.1.0"
+edition = "2026"
+description = "Zero-copy, async multi-worker web server framework written in up"
+license = "Apache-2.0"
+
+[dependencies]

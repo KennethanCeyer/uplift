@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 300 88" width="300" height="88" role="img" aria-label="uplift logo">
+  <style>
+    @import url('https://fonts.googleapis.com/css2?family=Roboto+Mono:wght@400;500;700&amp;display=swap');
+    .m { font-family: 'Roboto Mono', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 16px; font-weight: 500; fill: #ffffff; white-space: pre; }
+    .s { font-family: 'Roboto Mono', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 16px; font-weight: 400; fill: #a1a1aa; white-space: pre; }
+    .w { font-family: 'Roboto Mono', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 32px; font-weight: 700; letter-spacing: -0.5px; fill: #ffffff; }
+  </style>
+  <rect width="300" height="88" fill="#000000"/>
+  <text x="28" y="31" class="m">   ▲   </text>
+  <text x="28" y="49" class="m"> ╱ █ ╲ </text>
+  <text x="28" y="67" class="s">└─▓▓▓─┘</text>
+  <text x="122" y="56" class="w">uplift</text>
+</svg>

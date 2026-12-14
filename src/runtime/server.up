@@ -1,0 +1,192 @@
+##! Multi-worker uplift server orchestrator combining SO_REUSEPORT upflow worker pools, asyncio event loops, graceful signal shutdown, and live atomic telemetry.
+
+import net
+import asyncio
+import cancel
+import atomic
+import os
+import signal
+import time
+import ServerConfig, ServerStats, TransportMode from core.types
+import runAsyncWorkerLoop, runReusePortWorker from runtime.event_loop
+
+## High-level multi-worker web and socket server orchestrator built on upflow, SO_REUSEPORT, and asyncio.
+class UpliftServer {
+    config: ServerConfig
+    modeVal: int
+    boundPort: int
+    primaryListenFd: int
+    cancelHandle: int
+    reqCountHandle: int
+    activeConnHandle: int
+    cancelCountHandle: int
+    wakeFds: list<int>
+    started: bool
+
+    ## Creates an UpliftServer configured with `config` and `mode`.
+    ## @param config ServerConfig defining bind address, worker count, timeouts, and static root.
+    ## @param mode TransportMode selecting HTTP/REST/SSE/WS or raw TCP Echo.
+    func init(config: ServerConfig, mode: TransportMode) {
+        this.config = config
+        this.modeVal = 0
+        if mode == TransportMode.TcpEcho { this.modeVal = 1 }
+        else if mode == TransportMode.WebSocket { this.modeVal = 2 }
+        else if mode == TransportMode.Udp { this.modeVal = 3 }
+        this.boundPort = config.port
+        this.primaryListenFd = -1
+        this.cancelHandle = cancel.new()
+        this.reqCountHandle = atomic.new(0)
+        this.activeConnHandle = atomic.new(0)
+        this.cancelCountHandle = atomic.new(0)
+        this.wakeFds = list<int>()
+        this.started = false
+    }
+
+    ## Binds the primary non-blocking listening socket and resolves any ephemeral OS-assigned port.
+    ## @returns Bound TCP port (> 0) on success, or `-1` on bind failure.
+    func bind() -> int {
+        err = this.config.validate()
+        if err != "" { return -1 }
+        lfd = net.listenReuse(this.config.host, this.config.port, this.config.backlog)
+        if lfd < 0 { return -1 }
+        this.primaryListenFd = lfd
+        this.boundPort = net.port(lfd)
+        return this.boundPort
+    }
+
+    ## Triggers cooperative cancellation and wakes all worker event loops for immediate graceful shutdown.
+    ## @param reason Diagnostic shutdown reason string.
+    func stop(reason: str) -> nil {
+        cancel.triggerReason(this.cancelHandle, reason)
+        for i in range(len(this.wakeFds)) {
+            asyncio.wakeSignal(this.wakeFds[i])
+        }
+    }
+
+    ## Captures a thread-safe snapshot of current server request, connection, and memory metrics.
+    ## @returns ServerStats snapshot.
+    func stats() -> ServerStats {
+        return ServerStats(
+            atomic.load(this.reqCountHandle),
+            atomic.load(this.activeConnHandle),
+            0,
+            atomic.load(this.cancelCountHandle),
+            os.rssBytes()
+        )
+    }
+
+    ## Runs the server across `config.workers` parallel SO_REUSEPORT upflow worker threads until cancelled or SIGINT/SIGTERM is received.
+    ## @param watchSignals True to install POSIX SIGINT/SIGTERM graceful shutdown watchers.
+    ## @returns Total requests processed across all worker threads.
+    func serveBlocking(watchSignals: bool) -> int {
+        if this.primaryListenFd < 0 {
+            if this.bind() < 0 { return -1 }
+        }
+        this.started = true
+        if watchSignals {
+            signal.watch(signal.sigInt())
+            signal.watch(signal.sigTerm())
+        }
+
+        wCount = this.config.workers
+        if wCount <= 1 {
+            wfd0 = asyncio.wakeNew()
+            if wfd0 >= 0 { this.wakeFds.push(wfd0) }
+            if watchSignals {
+                fSingle = up runAsyncWorkerLoop(0, this.primaryListenFd, wfd0, this.modeVal, this.config.maxBodyBytes, this.config.keepAliveTimeoutMs, this.config.staticRoot, this.cancelHandle, this.reqCountHandle, this.activeConnHandle, this.cancelCountHandle)
+                while !fSingle.isDone() {
+                    if signal.received(signal.sigInt()) || signal.received(signal.sigTerm()) {
+                        this.stop("signal_shutdown")
+                        break
+                    }
+                    time.sleepMs(10)
+                }
+                totalSingle = down fSingle
+                return totalSingle
+            }
+            return runAsyncWorkerLoop(0, this.primaryListenFd, wfd0, this.modeVal, this.config.maxBodyBytes, this.config.keepAliveTimeoutMs, this.config.staticRoot, this.cancelHandle, this.reqCountHandle, this.activeConnHandle, this.cancelCountHandle)
+        }
+
+        # Multi-worker SO_REUSEPORT fan-out via native upflow thread pool
+        flows = list<upflow<int>>()
+        wfdMain = asyncio.wakeNew()
+        if wfdMain >= 0 { this.wakeFds.push(wfdMain) }
+        flows.push(up runAsyncWorkerLoop(0, this.primaryListenFd, wfdMain, this.modeVal, this.config.maxBodyBytes, this.config.keepAliveTimeoutMs, this.config.staticRoot, this.cancelHandle, this.reqCountHandle, this.activeConnHandle, this.cancelCountHandle))
+
+        wi = 1
+        while wi < wCount {
+            wfd = asyncio.wakeNew()
+            if wfd >= 0 { this.wakeFds.push(wfd) }
+            flows.push(up runReusePortWorker(wi, this.config.host, this.boundPort, this.config.backlog, this.modeVal, this.config.maxBodyBytes, this.config.keepAliveTimeoutMs, this.config.staticRoot, this.cancelHandle, this.reqCountHandle, this.activeConnHandle, this.cancelCountHandle, wfd))
+            wi += 1
+        }
+
+        if watchSignals {
+            while !cancel.isCancelled(this.cancelHandle) {
+                if signal.received(signal.sigInt()) || signal.received(signal.sigTerm()) {
+                    this.stop("signal_shutdown")
+                    break
+                }
+                time.sleepMs(15)
+            }
+        }
+
+        total = 0
+        for fi in range(len(flows)) {
+            total += down flows[fi]
+        }
+        return total
+    }
+
+    ## Releases all listening sockets, wakeup descriptors, and atomic telemetry handles.
+    func release() -> nil {
+        if this.primaryListenFd >= 0 {
+            net.closeFd(this.primaryListenFd)
+            this.primaryListenFd = -1
+        }
+        for i in range(len(this.wakeFds)) {
+            net.closeFd(this.wakeFds[i])
+        }
+        this.wakeFds = list<int>()
+        if this.cancelHandle != 0 {
+            cancel.free(this.cancelHandle)
+            this.cancelHandle = 0
+        }
+        if this.reqCountHandle != 0 {
+            atomic.free(this.reqCountHandle)
+            this.reqCountHandle = 0
+        }
+        if this.activeConnHandle != 0 {
+            atomic.free(this.activeConnHandle)
+            this.activeConnHandle = 0
+        }
+        if this.cancelCountHandle != 0 {
+            atomic.free(this.cancelCountHandle)
+            this.cancelCountHandle = 0
+        }
+    }
+}
+
+## Convenience factory creating an HTTP/REST/SSE/WebSocket UpliftServer with automatic CPU-core worker scaling.
+## @param host Bind IPv4 address such as `127.0.0.1` or `0.0.0.0`.
+## @param port Bind port number (`0` for ephemeral).
+## @param workers Worker thread count (`<= 0` selects `os.cpuCount()`).
+## @returns Configured UpliftServer instance.
+func newHttpServer(host: str, port: int, workers: int) -> UpliftServer {
+    w = workers
+    if w <= 0 { w = os.cpuCount() }
+    cfg = ServerConfig(host, port, w)
+    return UpliftServer(cfg, TransportMode.Http)
+}
+
+## Convenience factory creating a raw non-blocking TCP Echo UpliftServer.
+## @param host Bind IPv4 address.
+## @param port Bind port number.
+## @param workers Worker thread count (`<= 0` selects `os.cpuCount()`).
+## @returns Configured TCP Echo UpliftServer instance.
+func newTcpEchoServer(host: str, port: int, workers: int) -> UpliftServer {
+    w = workers
+    if w <= 0 { w = os.cpuCount() }
+    cfg = ServerConfig(host, port, w)
+    return UpliftServer(cfg, TransportMode.TcpEcho)
+}
