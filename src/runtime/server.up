@@ -8,7 +8,7 @@ import os
 import signal
 import time
 import ServerConfig, ServerStats, TransportMode from core.types
-import runAsyncWorkerLoop, runReusePortWorker from runtime.event_loop
+import runAsyncWorkerLoop, runQueuedWorkerLoop from runtime.event_loop
 
 ## High-level multi-worker web and socket server orchestrator built on upflow, SO_REUSEPORT, and asyncio.
 class UpliftServer {
@@ -107,33 +107,75 @@ class UpliftServer {
             return runAsyncWorkerLoop(0, this.primaryListenFd, wfd0, this.modeVal, this.config.maxBodyBytes, this.config.keepAliveTimeoutMs, this.config.staticRoot, this.cancelHandle, this.reqCountHandle, this.activeConnHandle, this.cancelCountHandle)
         }
 
-        # Multi-worker SO_REUSEPORT fan-out via native upflow thread pool
+        # Multi-worker round-robin acceptor -> per-worker lock-free fd queue + eventfd wakeup
+        # Guarantees exact 1/N connection balance across workers (eliminates SO_REUSEPORT hash skew on persistent WS/TCP sockets)
         flows = list<upflow<int>>()
-        wfdMain = asyncio.wakeNew()
-        if wfdMain >= 0 { this.wakeFds.push(wfdMain) }
-        flows.push(up runAsyncWorkerLoop(0, this.primaryListenFd, wfdMain, this.modeVal, this.config.maxBodyBytes, this.config.keepAliveTimeoutMs, this.config.staticRoot, this.cancelHandle, this.reqCountHandle, this.activeConnHandle, this.cancelCountHandle))
-
-        wi = 1
-        while wi < wCount {
+        fdqs = list<int>()
+        wWakeFds = list<int>()
+        for wi in range(wCount) {
+            fdq = asyncio.fdqNew(4096)
             wfd = asyncio.wakeNew()
+            fdqs.push(fdq)
+            wWakeFds.push(wfd)
             if wfd >= 0 { this.wakeFds.push(wfd) }
-            flows.push(up runReusePortWorker(wi, this.config.host, this.boundPort, this.config.backlog, this.modeVal, this.config.maxBodyBytes, this.config.keepAliveTimeoutMs, this.config.staticRoot, this.cancelHandle, this.reqCountHandle, this.activeConnHandle, this.cancelCountHandle, wfd))
-            wi += 1
+            flows.push(up runQueuedWorkerLoop(wi, fdq, wfd, this.modeVal, this.config.maxBodyBytes, this.config.keepAliveTimeoutMs, this.config.staticRoot, this.cancelHandle, this.reqCountHandle, this.activeConnHandle, this.cancelCountHandle))
         }
 
-        if watchSignals {
+        accLoop = asyncio.loopNew(64)
+        if accLoop != 0 {
+            asyncio.loopAdd(accLoop, this.primaryListenFd, 1, this.primaryListenFd)
+            rr = 0
+            dirty = list<int>()
+            for di in range(wCount) { dirty.push(0) }
+            waitMs = 5
+            if watchSignals { waitMs = 15 }
             while !cancel.isCancelled(this.cancelHandle) {
-                if signal.received(signal.sigInt()) || signal.received(signal.sigTerm()) {
-                    this.stop("signal_shutdown")
-                    break
+                if watchSignals {
+                    if signal.received(signal.sigInt()) || signal.received(signal.sigTerm()) {
+                        this.stop("signal_shutdown")
+                        break
+                    }
                 }
-                time.sleepMs(15)
+                nEv = asyncio.loopWait(accLoop, waitMs)
+                if nEv > 0 {
+                    anyAccepted = false
+                    while true {
+                        cfd = net.acceptNb(this.primaryListenFd)
+                        if cfd < 0 { break }
+                        target = rr
+                        rr += 1
+                        if rr >= wCount { rr = 0 }
+                        if asyncio.fdqPush(fdqs[target], cfd) {
+                            dirty[target] = 1
+                            anyAccepted = true
+                        } else {
+                            net.closeFd(cfd)
+                        }
+                    }
+                    if anyAccepted {
+                        for di in range(wCount) {
+                            if dirty[di] != 0 {
+                                asyncio.wakeSignal(wWakeFds[di])
+                                dirty[di] = 0
+                            }
+                        }
+                    }
+                }
             }
+            asyncio.loopClose(accLoop)
+        }
+
+        # Wake all workers to exit cleanly after cancellation
+        for wi in range(wCount) {
+            asyncio.wakeSignal(wWakeFds[wi])
         }
 
         total = 0
         for fi in range(len(flows)) {
             total += down flows[fi]
+        }
+        for fi in range(len(fdqs)) {
+            asyncio.fdqFree(fdqs[fi])
         }
         return total
     }

@@ -38,6 +38,55 @@ Initializes per-connection reactor state.
 | `mode` | Connection protocol mode (0=HTTP, 1=TCP Echo, 2=WebSocket). |
 | `nowMs` | Current monotonic millisecond timestamp. |
 
+### `WorkerServices`
+
+```up
+class WorkerServices
+```
+
+Lazy worker-local container for OAuth 2.0 / JWT and MCP services so non-auth/TCP/WS workers pay zero startup memory or CPU.
+
+#### Fields
+
+| Field | Declaration |
+| --- | --- |
+| `oauthReady` | `oauthReady: bool` |
+| `mcpReady` | `mcpReady: bool` |
+| `oauthProv` | `oauthProv: OAuth2Provider?` |
+| `mcpSrv` | `mcpSrv: McpServer?` |
+
+#### `init`
+
+```up
+func init()
+```
+
+Initializes an empty lazy service container.
+
+#### `getOAuth`
+
+```up
+func getOAuth() -> OAuth2Provider
+```
+
+Returns the worker-local `OAuth2Provider`, creating it lazily on first auth/JWT request.
+
+**Returns:** Initialized `OAuth2Provider`.
+
+#### `getMcp`
+
+```up
+func getMcp(router: Router) -> McpServer
+```
+
+Returns the worker-local `McpServer`, creating it lazily on first `POST /mcp` request.
+
+| Parameter | Description |
+| --- | --- |
+| `router` | Configured Router instance for route introspection resources. |
+
+**Returns:** Initialized `McpServer`.
+
 ## Functions
 
 ### `formatRouterTableJson`
@@ -55,13 +104,67 @@ Formats registered routes from `router` into a compact JSON string (used by `/ap
 
 **Returns:** Serialized JSON routes object.
 
+### `ensureFdCapacity`
+
+```up
+func ensureFdCapacity(modes: list<int>, activeMs: list<int>, fd: int)
+```
+
+Ensures O(1) fd-indexed state arrays can address descriptor `fd`.
+
+| Parameter | Description |
+| --- | --- |
+| `modes` | Per-fd protocol mode table (`0`=unused, `1`=HTTP, `2`=TCP, `3`=WS). |
+| `activeMs` | Per-fd last activity millisecond table. |
+| `fd` | File descriptor index to accommodate. |
+
+### `registerWorkerClientFd`
+
+```up
+func registerWorkerClientFd(loopId: int, cfd: int, initMode: int, nowMs: int, fdModes: list<int>, fdActiveMs: list<int>, activeFds: list<int>, activeConnHandle: int)
+```
+
+Registers an accepted client descriptor into a worker's epoll loop and O(1) fd state tables.
+
+| Parameter | Description |
+| --- | --- |
+| `loopId` | Worker asyncio epoll handle. |
+| `cfd` | Accepted non-blocking client descriptor. |
+| `initMode` | Protocol mode (`1`=HTTP, `2`=TCP, `3`=WS). |
+| `nowMs` | Current monotonic millisecond timestamp. |
+| `fdModes` | Per-fd mode table. |
+| `fdActiveMs` | Per-fd activity timestamp table. |
+| `activeFds` | Compact list of open client fds for timeout sweep and teardown. |
+| `activeConnHandle` | Shared atomic active-connection gauge handle. |
+
+### `dispatchHttpRequestLazy`
+
+```up
+func dispatchHttpRequestLazy(clientFd: int, req: HttpRequest, router: Router, staticRoot: str, cancelHandle: int, reqCountHandle: int, cancelCountHandle: int, services: WorkerServices) -> bool
+```
+
+Built-in high-performance handler dispatcher supporting REST JSON, lazy OAuth 2.0 / JWT, lazy MCP, SSE side streams, static zero-copy files, OpenAPI `/docs`, and health checks.
+
+| Parameter | Description |
+| --- | --- |
+| `clientFd` | Connected client socket descriptor. |
+| `req` | Parsed HTTP request with route parameters populated. |
+| `router` | Configured Router instance. |
+| `staticRoot` | Static file root directory (empty if disabled). |
+| `cancelHandle` | Server/request cooperative cancellation token handle. |
+| `reqCountHandle` | Shared atomic request counter handle. |
+| `cancelCountHandle` | Shared atomic cancelled-request counter handle. |
+| `services` | Lazy worker-local `WorkerServices` container. |
+
+**Returns:** True if the TCP connection should stay open (Keep-Alive), false if it should be closed.
+
 ### `dispatchHttpRequestFull`
 
 ```up
 func dispatchHttpRequestFull(clientFd: int, req: HttpRequest, router: Router, staticRoot: str, cancelHandle: int, reqCountHandle: int, cancelCountHandle: int, oauthProv: OAuth2Provider, mcpSrv: McpServer) -> bool
 ```
 
-Built-in high-performance handler dispatcher supporting REST JSON, OAuth 2.0 / JWT, MCP, SSE side streams, static zero-copy files, OpenAPI `/docs`, and health checks.
+Built-in high-performance handler dispatcher accepting explicit OAuth 2.0 and MCP service instances.
 
 | Parameter | Description |
 | --- | --- |
@@ -83,7 +186,19 @@ Built-in high-performance handler dispatcher supporting REST JSON, OAuth 2.0 / J
 func dispatchHttpRequest(clientFd: int, req: HttpRequest, router: Router, staticRoot: str, cancelHandle: int, reqCountHandle: int, cancelCountHandle: int) -> bool
 ```
 
-Convenience wrapper preserving the 7-argument HTTP dispatcher signature with default OAuth 2.0 and MCP services.
+Convenience wrapper preserving the 7-argument HTTP dispatcher signature with lazy default OAuth 2.0 and MCP services.
+
+| Parameter | Description |
+| --- | --- |
+| `clientFd` | Connected client socket descriptor. |
+| `req` | Parsed HTTP request. |
+| `router` | Configured Router instance. |
+| `staticRoot` | Static file root directory. |
+| `cancelHandle` | Server cooperative cancellation handle. |
+| `reqCountHandle` | Shared atomic request counter handle. |
+| `cancelCountHandle` | Shared atomic cancelled-request counter handle. |
+
+**Returns:** True if Keep-Alive connection should remain open.
 
 ### `fastQueryParam`
 
@@ -134,20 +249,68 @@ Creates the default Router populated with REST, echo, route introspection, and s
 
 **Returns:** Populated Router instance.
 
+### `runWorkerCore`
+
+```up
+func runWorkerCore(workerId: int, listenFd: int, fdqHandle: int, wakeFd: int, modeVal: int, maxBodyBytes: int, keepAliveMs: int, staticRoot: str, cancelHandle: int, reqCountHandle: int, activeConnHandle: int, cancelCountHandle: int) -> int
+```
+
+Core single-threaded asyncio (epoll) event-loop worker supporting both direct-accept listeners (`listenFd >= 0`) and round-robin acceptor fd queues (`fdqHandle != 0`), with O(1) fd tables and zero-alloc TCP/WebSocket fast paths.
+
+| Parameter | Description |
+| --- | --- |
+| `workerId` | Zero-based worker index. |
+| `listenFd` | Non-blocking TCP listening socket descriptor, or `-1` when receiving fds from `fdqHandle`. |
+| `fdqHandle` | Lock-free fd handoff queue handle from `asyncio.fdqNew`, or `0` when accepting directly. |
+| `wakeFd` | Eventfd wakeup descriptor for instant connection handoff and shutdown notification, or `-1`. |
+| `modeVal` | Numeric TransportMode (`0`=HTTP, `1`=TCP Echo, `2`=WebSocket). |
+| `maxBodyBytes` | Maximum HTTP request payload size in bytes. |
+| `keepAliveMs` | Idle keep-alive timeout in milliseconds. |
+| `staticRoot` | Static files directory path, or empty string. |
+| `cancelHandle` | Shared Sendable cancellation token handle. |
+| `reqCountHandle` | Shared Sendable atomic request counter handle. |
+| `activeConnHandle` | Shared Sendable atomic active-connection gauge handle. |
+| `cancelCountHandle` | Shared Sendable atomic cancelled-request counter handle. |
+
+**Returns:** Total requests/messages processed by this worker.
+
 ### `runAsyncWorkerLoop`
 
 ```up
 func runAsyncWorkerLoop(workerId: int, listenFd: int, wakeFd: int, modeVal: int, maxBodyBytes: int, keepAliveMs: int, staticRoot: str, cancelHandle: int, reqCountHandle: int, activeConnHandle: int, cancelCountHandle: int) -> int
 ```
 
-Runs a single-threaded non-blocking asyncio (epoll) event-loop worker until cancelled.
-Every incoming request executes inside a tight lexical scope so all temporary heap memory is reclaimed synchronously.
+Runs a single-threaded non-blocking asyncio (epoll) event-loop worker bound directly to `listenFd` until cancelled.
 
 | Parameter | Description |
 | --- | --- |
 | `workerId` | Zero-based worker index. |
-| `listenFd` | Non-blocking TCP listening socket descriptor (`SO_REUSEPORT` or shared). |
+| `listenFd` | Non-blocking TCP listening socket descriptor. |
 | `wakeFd` | Eventfd wakeup descriptor for instant shutdown notification, or `-1`. |
+| `modeVal` | Numeric TransportMode (`0`=HTTP, `1`=TCP Echo, `2`=WebSocket). |
+| `maxBodyBytes` | Maximum HTTP request payload size in bytes. |
+| `keepAliveMs` | Idle keep-alive timeout in milliseconds. |
+| `staticRoot` | Static files directory path, or empty string. |
+| `cancelHandle` | Shared Sendable cancellation token handle. |
+| `reqCountHandle` | Shared Sendable atomic request counter handle. |
+| `activeConnHandle` | Shared Sendable atomic active-connection gauge handle. |
+| `cancelCountHandle` | Shared Sendable atomic cancelled-request counter handle. |
+
+**Returns:** Total requests/messages processed by this worker.
+
+### `runQueuedWorkerLoop`
+
+```up
+func runQueuedWorkerLoop(workerId: int, fdqHandle: int, wakeFd: int, modeVal: int, maxBodyBytes: int, keepAliveMs: int, staticRoot: str, cancelHandle: int, reqCountHandle: int, activeConnHandle: int, cancelCountHandle: int) -> int
+```
+
+Runs a worker loop receiving round-robin accepted client descriptors from `fdqHandle` and waking via `wakeFd`.
+
+| Parameter | Description |
+| --- | --- |
+| `workerId` | Zero-based worker index. |
+| `fdqHandle` | Lock-free fd handoff queue handle created by `asyncio.fdqNew`. |
+| `wakeFd` | Eventfd wakeup descriptor signalled when new fds arrive or on shutdown. |
 | `modeVal` | Numeric TransportMode (`0`=HTTP, `1`=TCP Echo, `2`=WebSocket). |
 | `maxBodyBytes` | Maximum HTTP request payload size in bytes. |
 | `keepAliveMs` | Idle keep-alive timeout in milliseconds. |

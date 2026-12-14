@@ -31,12 +31,14 @@ See [examples/04_sse_stream.up](../../examples/04_sse_stream.up).
 HTTP workers automatically handle `Upgrade: websocket` requests on `/ws`:
 
 1. `wsHandshakeResponse` computes `Base64(SHA-1(Sec-WebSocket-Key + GUID))` using `crypto.sha1B64` and returns `101 Switching Protocols`.
-2. The connection switches from HTTP mode (`mode = 0`) to WebSocket mode (`mode = 2`) inside the same `asyncio` epoll loop without migrating threads.
-3. `wsDecodeFrame` handles 7-bit, 16-bit, and 64-bit payload lengths, client XOR unmasking, Ping (`0x9`) -> Pong (`0xA`) replies, Close (`0x8`) handshakes, and Text/Binary (`0x1`/`0x2`) echo frames.
+2. The connection switches in place from HTTP mode (`mode = 1`) to WebSocket mode (`mode = 3`) inside the worker's O(1) fd-indexed state table without migrating threads.
+3. Complete masked Text/Binary (`0x1`/`0x2`) frames (including coalesced multi-frame reads) run through `net.wsEchoFd`, performing 64-bit XOR unmasking and single-syscall `MSG_NOSIGNAL` transmission directly across thread-local buffers with zero heap allocations. Partial frames, unmasked frames, Close (`0x8`), and Ping (`0x9`) -> Pong (`0xA`) control frames fall back losslessly via `net.lastReadBuf()` to `wsDecodeFrame`.
 
-## Raw TCP Echo Mode
+## Multi-Worker Socket Balancing and Raw TCP Echo Mode
 
-For low-level socket workloads without HTTP framing overhead, launch `uplift` in TCP echo mode:
+Multi-worker `UpliftServer` instances use a non-blocking round-robin acceptor dispatching accepted descriptors across lock-free per-worker `asyncio.fdq*` queues with `eventfd` wakeups and adaptive non-blocking hot polling. This guarantees exact `1/N` persistent connection distribution across workers without `SO_REUSEPORT` hash skew.
+
+For low-level socket workloads without HTTP framing overhead, launch `uplift` in raw TCP echo mode (`net.echoOnceFd` zero-alloc direct echo):
 
 ```up
 import newTcpEchoServer from runtime.server
