@@ -22,16 +22,41 @@
 
 ## Guides
 
-[Getting Started](./docs/GETTING_STARTED.md) ·
-[MVC & OpenAPI 3.1](./docs/guides/mvc_and_openapi.md) ·
-[Routing & Middleware](./docs/guides/routing_and_middleware.md) ·
-[Asyncio & Workers](./docs/guides/async_and_workers.md) ·
-[Zero-Copy Files](./docs/guides/zero_copy_files.md) ·
-[SSE & Sockets](./docs/guides/sse_and_sockets.md) ·
-[Cancellation](./docs/guides/cancellation.md) ·
-[Architecture](./docs/ARCHITECTURE.md) ·
-[Examples](./examples/README.md) ·
-[API Reference](./docs/REFERENCE.md)
+| Guide | What it covers |
+| --- | --- |
+| [Getting Started](./docs/GETTING_STARTED.md) | Building, configuring, and running your first `uplift` server |
+| [MVC & OpenAPI 3.1](./docs/guides/mvc_and_openapi.md) | Declarative `@` annotation controllers and live `/openapi.json` generation |
+| [Routing & Middleware](./docs/guides/routing_and_middleware.md) | Static and dynamic routes, CORS, rate limiting, and middleware pipelines |
+| [Asyncio & Workers](./docs/guides/async_and_workers.md) | `SO_REUSEPORT` multi-worker loops and `upflow` scheduling |
+| [Zero-Copy Files](./docs/guides/zero_copy_files.md) | Kernel `sendfile(2)`, ETag caching, Range requests, and traversal guards |
+| [SSE & Sockets](./docs/guides/sse_and_sockets.md) | Stackful `side` SSE streaming, WebSockets, and raw TCP/UDP sockets |
+| [Cancellation](./docs/guides/cancellation.md) | Hierarchical deadlines, peer disconnect detection, and graceful drain |
+| [Architecture](./docs/ARCHITECTURE.md) | Internal protocol, event loop, and zero-copy buffer design |
+| [Examples](./examples/README.md) | Runnable REST, static, SSE, WebSocket, and MVC examples |
+| [API Reference](./docs/REFERENCE.md) | Generated module and symbol reference |
+
+## Installation
+
+Install the `uplift` CLI binary in one command with `curl` or `wget` (requires `up` and `git`):
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/KennethanCeyer/uplift/main/install.sh | sh
+```
+
+With `wget`:
+
+```bash
+wget -qO- https://raw.githubusercontent.com/KennethanCeyer/uplift/main/install.sh | sh
+```
+
+To customize the install directory or pin a release tag, set `UPLIFT_INSTALL_DIR` or `UPLIFT_REF` (for example `curl -fsSL https://raw.githubusercontent.com/KennethanCeyer/uplift/main/install.sh | UPLIFT_REF=v0.1.0 sh`).
+
+To use `uplift` as a library from another `up` project, clone `uplift` beside your repository and declare it in `upkg.toml`:
+
+```toml
+[dependencies]
+uplift = "../uplift"
+```
 
 ## Quick Start
 
@@ -170,6 +195,17 @@ up doc src/ -o docs/api --single docs/REFERENCE.md --check --min-coverage 95
 up build -O2 --target x86_64-windows-gnu -o uplift.exe src/main.up
 ```
 
+## Security and Limitations
+
+> [!WARNING]
+> **Experimental network server framework without native TLS termination.** `uplift` is built on the experimental `up` toolchain and does not terminate HTTPS/TLS directly.
+
+Keep the following operational boundaries in mind when deploying `uplift`:
+
+- **TLS and network boundary:** Place `uplift` behind a TLS-terminating reverse proxy (such as nginx, Caddy, or Envoy) or a private VPN mesh whenever handling traffic outside localhost.
+- **Input validation and hardening:** Configure explicit request body limits, rate limits, CORS origins, and static file root directories appropriate to your deployment. Security depends on your host environment, network policies, and application-level validation.
+- **No warranty or liability:** `uplift` is provided as-is without warranty or liability for service outages, security incidents, or data loss.
+
 ## License
 
-MIT
+`uplift` is released under the [Apache License 2.0](LICENSE).
