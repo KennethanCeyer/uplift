@@ -1,0 +1,161 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="960" height="520" viewBox="0 0 960 520" role="img" aria-label="Request Latency">
+  <defs>
+    <style>
+      @import url('https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;600;700&amp;display=swap');
+      text { font-family: 'Plus Jakarta Sans', 'Gilroy', -apple-system, BlinkMacSystemFont, sans-serif; fill: #f3f4f6; }
+      .title { font-size: 20px; font-weight: 700; letter-spacing: -0.3px; }
+      .unit { font-size: 12px; font-weight: 700; fill: #8b949e; }
+      .panel { font-size: 13px; font-weight: 700; }
+      .lbl { font-size: 11px; font-weight: 400; fill: #8b949e; }
+      .lbl-up { font-size: 11px; font-weight: 700; fill: #f3f4f6; }
+      .val { font-size: 10.5px; font-weight: 400; fill: #8b949e; }
+      .val-up { font-size: 10.5px; font-weight: 700; fill: #f3f4f6; }
+      .tick { font-size: 10px; font-weight: 400; fill: #8b949e; }
+    </style>
+  </defs>
+  <rect x="1" y="1" width="958" height="518" rx="20" ry="20" fill="#0d1117" stroke="#30363d" stroke-width="2"/>
+  <text x="36" y="46" class="title">Request Latency</text>
+  <text x="924" y="44" text-anchor="end" class="unit">us</text>
+  <g transform="translate(36,74)">
+    <text x="0" y="14" class="panel">rest</text>
+    <line x1="64.0" y1="26" x2="64.0" y2="190.0" stroke="#161b22" stroke-width="2"/>
+    <text x="64.0" y="205.0" text-anchor="middle" class="tick">100</text>
+    <line x1="161.3" y1="26" x2="161.3" y2="190.0" stroke="#161b22" stroke-width="2"/>
+    <text x="161.3" y="205.0" text-anchor="middle" class="tick">1k</text>
+    <line x1="258.7" y1="26" x2="258.7" y2="190.0" stroke="#161b22" stroke-width="2"/>
+    <text x="258.7" y="205.0" text-anchor="middle" class="tick">10k</text>
+    <line x1="356.0" y1="26" x2="356.0" y2="190.0" stroke="#161b22" stroke-width="2"/>
+    <text x="356.0" y="205.0" text-anchor="middle" class="tick">100k</text>
+    <line x1="64" y1="26" x2="64" y2="190.0" stroke="#e5e7eb" stroke-width="2" stroke-linecap="round"/>
+    <text x="54" y="39.5" text-anchor="end" class="lbl-up">uplift</text>
+    <rect x="64" y="29.0" width="72.3" height="13.5" rx="4.5" ry="4.5" fill="#f3f4f6" stroke="#f3f4f6" stroke-width="2"/>
+    <text x="144.3" y="39.5" class="val-up">552.9 us</text>
+    <text x="54" y="60.0" text-anchor="end" class="lbl">nginx</text>
+    <rect x="64" y="49.5" width="75.8" height="13.5" rx="4.5" ry="4.5" fill="#161b22" stroke="#d1d5db" stroke-width="2"/>
+    <text x="147.8" y="60.0" class="val">601.5 us</text>
+    <text x="54" y="80.5" text-anchor="end" class="lbl">actix</text>
+    <rect x="64" y="70.0" width="66.7" height="13.5" rx="4.5" ry="4.5" fill="#1c2128" stroke="#d1d5db" stroke-width="2"/>
+    <text x="138.7" y="80.5" class="val">484.8 us</text>
+    <text x="54" y="101.0" text-anchor="end" class="lbl">fiber</text>
+    <rect x="64" y="90.5" width="65.1" height="13.5" rx="4.5" ry="4.5" fill="#161b22" stroke="#d1d5db" stroke-width="2"/>
+    <text x="137.1" y="101.0" class="val">466.3 us</text>
+    <text x="54" y="121.5" text-anchor="end" class="lbl">minimal</text>
+    <rect x="64" y="111.0" width="114.8" height="13.5" rx="4.5" ry="4.5" fill="#1c2128" stroke="#d1d5db" stroke-width="2"/>
+    <text x="186.8" y="121.5" class="val">1.51 ms</text>
+    <text x="54" y="142.0" text-anchor="end" class="lbl">express</text>
+    <rect x="64" y="131.5" width="138.5" height="13.5" rx="4.5" ry="4.5" fill="#161b22" stroke="#d1d5db" stroke-width="2"/>
+    <text x="210.5" y="142.0" class="val">2.65 ms</text>
+    <text x="54" y="162.5" text-anchor="end" class="lbl">fastapi</text>
+    <rect x="64" y="152.0" width="264.6" height="13.5" rx="4.5" ry="4.5" fill="#1c2128" stroke="#d1d5db" stroke-width="2"/>
+    <text x="336.6" y="162.5" class="val">52.24 ms</text>
+    <text x="54" y="183.0" text-anchor="end" class="lbl">rails</text>
+    <rect x="64" y="172.5" width="250.2" height="13.5" rx="4.5" ry="4.5" fill="#161b22" stroke="#d1d5db" stroke-width="2"/>
+    <text x="322.2" y="183.0" class="val">37.23 ms</text>
+  </g>
+  <g transform="translate(496,74)">
+    <text x="0" y="14" class="panel">file</text>
+    <line x1="64.0" y1="26" x2="64.0" y2="190.0" stroke="#161b22" stroke-width="2"/>
+    <text x="64.0" y="205.0" text-anchor="middle" class="tick">1k</text>
+    <line x1="210.0" y1="26" x2="210.0" y2="190.0" stroke="#161b22" stroke-width="2"/>
+    <text x="210.0" y="205.0" text-anchor="middle" class="tick">10k</text>
+    <line x1="356.0" y1="26" x2="356.0" y2="190.0" stroke="#161b22" stroke-width="2"/>
+    <text x="356.0" y="205.0" text-anchor="middle" class="tick">100k</text>
+    <line x1="64" y1="26" x2="64" y2="190.0" stroke="#e5e7eb" stroke-width="2" stroke-linecap="round"/>
+    <text x="54" y="39.5" text-anchor="end" class="lbl-up">uplift</text>
+    <rect x="64" y="29.0" width="62.1" height="13.5" rx="4.5" ry="4.5" fill="#f3f4f6" stroke="#f3f4f6" stroke-width="2"/>
+    <text x="134.1" y="39.5" class="val-up">2.66 ms</text>
+    <text x="54" y="60.0" text-anchor="end" class="lbl">nginx</text>
+    <rect x="64" y="49.5" width="61.9" height="13.5" rx="4.5" ry="4.5" fill="#161b22" stroke="#d1d5db" stroke-width="2"/>
+    <text x="133.9" y="60.0" class="val">2.66 ms</text>
+    <text x="54" y="80.5" text-anchor="end" class="lbl">actix</text>
+    <rect x="64" y="70.0" width="14.2" height="13.5" rx="4.5" ry="4.5" fill="#1c2128" stroke="#d1d5db" stroke-width="2"/>
+    <text x="86.2" y="80.5" class="val">1.25 ms</text>
+    <text x="54" y="101.0" text-anchor="end" class="lbl">fiber</text>
+    <rect x="64" y="90.5" width="251.5" height="13.5" rx="4.5" ry="4.5" fill="#161b22" stroke="#d1d5db" stroke-width="2"/>
+    <text x="323.5" y="101.0" class="val">52.79 ms</text>
+    <text x="54" y="121.5" text-anchor="end" class="lbl">minimal</text>
+    <rect x="64" y="111.0" width="77.2" height="13.5" rx="4.5" ry="4.5" fill="#1c2128" stroke="#d1d5db" stroke-width="2"/>
+    <text x="149.2" y="121.5" class="val">3.38 ms</text>
+    <text x="54" y="142.0" text-anchor="end" class="lbl">express</text>
+    <rect x="64" y="131.5" width="116.8" height="13.5" rx="4.5" ry="4.5" fill="#161b22" stroke="#d1d5db" stroke-width="2"/>
+    <text x="188.8" y="142.0" class="val">6.30 ms</text>
+    <text x="54" y="162.5" text-anchor="end" class="lbl">fastapi</text>
+    <rect x="64" y="152.0" width="188.7" height="13.5" rx="4.5" ry="4.5" fill="#1c2128" stroke="#d1d5db" stroke-width="2"/>
+    <text x="260.7" y="162.5" class="val">19.59 ms</text>
+    <text x="54" y="183.0" text-anchor="end" class="lbl">rails</text>
+    <rect x="64" y="172.5" width="162.6" height="13.5" rx="4.5" ry="4.5" fill="#161b22" stroke="#d1d5db" stroke-width="2"/>
+    <text x="234.6" y="183.0" class="val">13.00 ms</text>
+  </g>
+  <g transform="translate(36,298)">
+    <text x="0" y="14" class="panel">sse</text>
+    <line x1="64.0" y1="26" x2="64.0" y2="190.0" stroke="#161b22" stroke-width="2"/>
+    <text x="64.0" y="205.0" text-anchor="middle" class="tick">100</text>
+    <line x1="161.3" y1="26" x2="161.3" y2="190.0" stroke="#161b22" stroke-width="2"/>
+    <text x="161.3" y="205.0" text-anchor="middle" class="tick">1k</text>
+    <line x1="258.7" y1="26" x2="258.7" y2="190.0" stroke="#161b22" stroke-width="2"/>
+    <text x="258.7" y="205.0" text-anchor="middle" class="tick">10k</text>
+    <line x1="356.0" y1="26" x2="356.0" y2="190.0" stroke="#161b22" stroke-width="2"/>
+    <text x="356.0" y="205.0" text-anchor="middle" class="tick">100k</text>
+    <line x1="64" y1="26" x2="64" y2="190.0" stroke="#e5e7eb" stroke-width="2" stroke-linecap="round"/>
+    <text x="54" y="39.5" text-anchor="end" class="lbl-up">uplift</text>
+    <rect x="64" y="29.0" width="117.6" height="13.5" rx="4.5" ry="4.5" fill="#f3f4f6" stroke="#f3f4f6" stroke-width="2"/>
+    <text x="189.6" y="39.5" class="val-up">1.62 ms</text>
+    <text x="54" y="60.0" text-anchor="end" class="lbl">nginx</text>
+    <rect x="64" y="49.5" width="48.8" height="13.5" rx="4.5" ry="4.5" fill="#161b22" stroke="#d1d5db" stroke-width="2"/>
+    <text x="120.8" y="60.0" class="val">317.5 us</text>
+    <text x="54" y="80.5" text-anchor="end" class="lbl">actix</text>
+    <rect x="64" y="70.0" width="61.7" height="13.5" rx="4.5" ry="4.5" fill="#1c2128" stroke="#d1d5db" stroke-width="2"/>
+    <text x="133.7" y="80.5" class="val">430.6 us</text>
+    <text x="54" y="101.0" text-anchor="end" class="lbl">fiber</text>
+    <rect x="64" y="90.5" width="79.7" height="13.5" rx="4.5" ry="4.5" fill="#161b22" stroke="#d1d5db" stroke-width="2"/>
+    <text x="151.7" y="101.0" class="val">658.8 us</text>
+    <text x="54" y="121.5" text-anchor="end" class="lbl">minimal</text>
+    <rect x="64" y="111.0" width="135.2" height="13.5" rx="4.5" ry="4.5" fill="#1c2128" stroke="#d1d5db" stroke-width="2"/>
+    <text x="207.2" y="121.5" class="val">2.45 ms</text>
+    <text x="54" y="142.0" text-anchor="end" class="lbl">express</text>
+    <rect x="64" y="131.5" width="169.6" height="13.5" rx="4.5" ry="4.5" fill="#161b22" stroke="#d1d5db" stroke-width="2"/>
+    <text x="241.6" y="142.0" class="val">5.52 ms</text>
+    <text x="54" y="162.5" text-anchor="end" class="lbl">fastapi</text>
+    <rect x="64" y="152.0" width="197.4" height="13.5" rx="4.5" ry="4.5" fill="#1c2128" stroke="#d1d5db" stroke-width="2"/>
+    <text x="269.4" y="162.5" class="val">10.66 ms</text>
+    <text x="54" y="183.0" text-anchor="end" class="lbl">rails</text>
+    <rect x="64" y="172.5" width="224.6" height="13.5" rx="4.5" ry="4.5" fill="#161b22" stroke="#d1d5db" stroke-width="2"/>
+    <text x="296.6" y="183.0" class="val">20.30 ms</text>
+  </g>
+  <g transform="translate(496,298)">
+    <text x="0" y="14" class="panel">socket</text>
+    <line x1="64.0" y1="26" x2="64.0" y2="190.0" stroke="#161b22" stroke-width="2"/>
+    <text x="64.0" y="205.0" text-anchor="middle" class="tick">100</text>
+    <line x1="161.3" y1="26" x2="161.3" y2="190.0" stroke="#161b22" stroke-width="2"/>
+    <text x="161.3" y="205.0" text-anchor="middle" class="tick">1k</text>
+    <line x1="258.7" y1="26" x2="258.7" y2="190.0" stroke="#161b22" stroke-width="2"/>
+    <text x="258.7" y="205.0" text-anchor="middle" class="tick">10k</text>
+    <line x1="356.0" y1="26" x2="356.0" y2="190.0" stroke="#161b22" stroke-width="2"/>
+    <text x="356.0" y="205.0" text-anchor="middle" class="tick">100k</text>
+    <line x1="64" y1="26" x2="64" y2="190.0" stroke="#e5e7eb" stroke-width="2" stroke-linecap="round"/>
+    <text x="54" y="39.5" text-anchor="end" class="lbl-up">uplift</text>
+    <rect x="64" y="29.0" width="29.3" height="13.5" rx="4.5" ry="4.5" fill="#f3f4f6" stroke="#f3f4f6" stroke-width="2"/>
+    <text x="101.3" y="39.5" class="val-up">200.1 us</text>
+    <text x="54" y="60.0" text-anchor="end" class="lbl">nginx</text>
+    <rect x="64" y="49.5" width="40.4" height="13.5" rx="4.5" ry="4.5" fill="#161b22" stroke="#d1d5db" stroke-width="2"/>
+    <text x="112.4" y="60.0" class="val">259.9 us</text>
+    <text x="54" y="80.5" text-anchor="end" class="lbl">actix</text>
+    <rect x="64" y="70.0" width="25.2" height="13.5" rx="4.5" ry="4.5" fill="#1c2128" stroke="#d1d5db" stroke-width="2"/>
+    <text x="97.2" y="80.5" class="val">181.7 us</text>
+    <text x="54" y="101.0" text-anchor="end" class="lbl">fiber</text>
+    <rect x="64" y="90.5" width="55.1" height="13.5" rx="4.5" ry="4.5" fill="#161b22" stroke="#d1d5db" stroke-width="2"/>
+    <text x="127.1" y="101.0" class="val">368.3 us</text>
+    <text x="54" y="121.5" text-anchor="end" class="lbl">minimal</text>
+    <rect x="64" y="111.0" width="66.1" height="13.5" rx="4.5" ry="4.5" fill="#1c2128" stroke="#d1d5db" stroke-width="2"/>
+    <text x="138.1" y="121.5" class="val">477.3 us</text>
+    <text x="54" y="142.0" text-anchor="end" class="lbl">express</text>
+    <rect x="64" y="131.5" width="89.7" height="13.5" rx="4.5" ry="4.5" fill="#161b22" stroke="#d1d5db" stroke-width="2"/>
+    <text x="161.7" y="142.0" class="val">835.3 us</text>
+    <text x="54" y="162.5" text-anchor="end" class="lbl">fastapi</text>
+    <rect x="64" y="152.0" width="91.9" height="13.5" rx="4.5" ry="4.5" fill="#1c2128" stroke="#d1d5db" stroke-width="2"/>
+    <text x="163.9" y="162.5" class="val">879.4 us</text>
+    <text x="54" y="183.0" text-anchor="end" class="lbl">rails</text>
+    <rect x="64" y="172.5" width="264.2" height="13.5" rx="4.5" ry="4.5" fill="#161b22" stroke="#d1d5db" stroke-width="2"/>
+    <text x="336.2" y="183.0" class="val">51.78 ms</text>
+  </g>
+</svg>

@@ -1,119 +1,163 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 576" width="960" height="576" role="img" aria-label="uplift Benchmark — Throughput (req/s or msg/s)">
-  <style>
-    @import url('https://fonts.googleapis.com/css2?family=Roboto+Mono:wght@400;500;700&amp;display=swap');
-    .t { font-family: 'Roboto Mono', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 16px; font-weight: 700; fill: #ffffff; }
-    .st { font-family: 'Roboto Mono', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 11px; font-weight: 500; fill: #a1a1aa; }
-    .pt { font-family: 'Roboto Mono', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 12px; font-weight: 700; fill: #ffffff; }
-    .lb { font-family: 'Roboto Mono', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 11px; font-weight: 500; fill: #a1a1aa; }
-    .lbhi { font-family: 'Roboto Mono', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 11px; font-weight: 700; fill: #ffffff; }
-    .val { font-family: 'Roboto Mono', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 10.5px; font-weight: 500; fill: #ffffff; font-variant-numeric: tabular-nums; }
-  </style>
-  <rect width="960" height="576" fill="#000000"/>
-  <text x="24" y="28" class="t">uplift Benchmark — Throughput (req/s or msg/s)</text>
-  <text x="24" y="44" class="st">4 workers per server | localhost Linux 5.15 | higher is better (req/s)</text>
-  <line x1="24" y1="52" x2="936" y2="52" stroke="#262626" stroke-width="1"/>
-  <rect x="24" y="68" width="444" height="234" fill="#111111" stroke="#262626" stroke-width="1"/>
-  <text x="38" y="90" class="pt">REST API (10K reqs, C=64)</text>
-  <text x="38" y="119" class="lb">nginx 1.26</text>
-  <rect x="160" y="109" width="216.0" height="12" fill="#52525b"/>
-  <text x="382.0" y="119" class="val">69,029</text>
-  <text x="38" y="142" class="lb">actix-web (Rust)</text>
-  <rect x="160" y="132" width="214.1" height="12" fill="#52525b"/>
-  <text x="380.1" y="142" class="val">68,422</text>
-  <text x="38" y="165" class="lbhi">uplift (up)</text>
-  <rect x="160" y="155" width="196.6" height="12" fill="#ffffff"/>
-  <text x="362.6" y="165" class="val">62,829</text>
-  <text x="38" y="188" class="lb">fiber (Go)</text>
-  <rect x="160" y="178" width="161.6" height="12" fill="#52525b"/>
-  <text x="327.6" y="188" class="val">51,639</text>
-  <text x="38" y="211" class="lb">Minimal API (.NET)</text>
-  <rect x="160" y="201" width="98.2" height="12" fill="#52525b"/>
-  <text x="264.2" y="211" class="val">31,373</text>
-  <text x="38" y="234" class="lb">express (Node 24)</text>
-  <rect x="160" y="224" width="82.9" height="12" fill="#52525b"/>
-  <text x="248.9" y="234" class="val">26,506</text>
-  <text x="38" y="257" class="lb">Rails 8 (Puma)</text>
-  <rect x="160" y="247" width="6.3" height="12" fill="#52525b"/>
-  <text x="172.3" y="257" class="val">2,013</text>
-  <text x="38" y="280" class="lb">FastAPI (Python)</text>
-  <rect x="160" y="270" width="3.8" height="12" fill="#52525b"/>
-  <text x="169.8" y="280" class="val">1,222</text>
-  <rect x="492" y="68" width="444" height="234" fill="#111111" stroke="#262626" stroke-width="1"/>
-  <text x="506" y="90" class="pt">File Serving (4K x 64 KiB, C=32)</text>
-  <text x="506" y="119" class="lbhi">uplift (up)</text>
-  <rect x="628" y="109" width="216.0" height="12" fill="#ffffff"/>
-  <text x="850.0" y="119" class="val">18,994</text>
-  <text x="506" y="142" class="lb">nginx 1.26</text>
-  <rect x="628" y="132" width="212.5" height="12" fill="#52525b"/>
-  <text x="846.5" y="142" class="val">18,686</text>
-  <text x="506" y="165" class="lb">actix-web (Rust)</text>
-  <rect x="628" y="155" width="164.4" height="12" fill="#52525b"/>
-  <text x="798.4" y="165" class="val">14,458</text>
-  <text x="506" y="188" class="lb">Minimal API (.NET)</text>
-  <rect x="628" y="178" width="155.5" height="12" fill="#52525b"/>
-  <text x="789.5" y="188" class="val">13,678</text>
-  <text x="506" y="211" class="lb">express (Node 24)</text>
-  <rect x="628" y="201" width="96.4" height="12" fill="#52525b"/>
-  <text x="730.4" y="211" class="val">8,475</text>
-  <text x="506" y="234" class="lb">Rails 8 (Puma)</text>
-  <rect x="628" y="224" width="26.4" height="12" fill="#52525b"/>
-  <text x="660.4" y="234" class="val">2,324</text>
-  <text x="506" y="257" class="lb">FastAPI (Python)</text>
-  <rect x="628" y="247" width="19.9" height="12" fill="#52525b"/>
-  <text x="653.9" y="257" class="val">1,753</text>
-  <text x="506" y="280" class="lb">fiber (Go)</text>
-  <rect x="628" y="270" width="6.9" height="12" fill="#52525b"/>
-  <text x="640.9" y="280" class="val">610</text>
-  <rect x="24" y="316" width="444" height="234" fill="#111111" stroke="#262626" stroke-width="1"/>
-  <text x="38" y="338" class="pt">SSE (1K streams x 10 ev, C=32)</text>
-  <text x="38" y="367" class="lb">fiber (Go)</text>
-  <rect x="160" y="357" width="216.0" height="12" fill="#52525b"/>
-  <text x="382.0" y="367" class="val">10,996</text>
-  <text x="38" y="390" class="lb">nginx 1.26</text>
-  <rect x="160" y="380" width="194.4" height="12" fill="#52525b"/>
-  <text x="360.4" y="390" class="val">9,897</text>
-  <text x="38" y="413" class="lb">actix-web (Rust)</text>
-  <rect x="160" y="403" width="182.8" height="12" fill="#52525b"/>
-  <text x="348.8" y="413" class="val">9,304</text>
-  <text x="38" y="436" class="lbhi">uplift (up)</text>
-  <rect x="160" y="426" width="173.5" height="12" fill="#ffffff"/>
-  <text x="339.5" y="436" class="val">8,830</text>
-  <text x="38" y="459" class="lb">express (Node 24)</text>
-  <rect x="160" y="449" width="142.4" height="12" fill="#52525b"/>
-  <text x="308.4" y="459" class="val">7,247</text>
-  <text x="38" y="482" class="lb">Minimal API (.NET)</text>
-  <rect x="160" y="472" width="125.5" height="12" fill="#52525b"/>
-  <text x="291.5" y="482" class="val">6,391</text>
-  <text x="38" y="505" class="lb">FastAPI (Python)</text>
-  <rect x="160" y="495" width="81.4" height="12" fill="#52525b"/>
-  <text x="247.4" y="505" class="val">4,146</text>
-  <text x="38" y="528" class="lb">Rails 8 (Puma)</text>
-  <rect x="160" y="518" width="30.1" height="12" fill="#52525b"/>
-  <text x="196.1" y="528" class="val">1,533</text>
-  <rect x="492" y="316" width="444" height="234" fill="#111111" stroke="#262626" stroke-width="1"/>
-  <text x="506" y="338" class="pt">Socket (10K x 64B echo, C=32)</text>
-  <text x="506" y="367" class="lbhi">uplift (up)</text>
-  <rect x="628" y="357" width="216.0" height="12" fill="#ffffff"/>
-  <text x="850.0" y="367" class="val">91,502</text>
-  <text x="506" y="390" class="lb">actix-web (Rust)</text>
-  <rect x="628" y="380" width="183.0" height="12" fill="#52525b"/>
-  <text x="817.0" y="390" class="val">77,540</text>
-  <text x="506" y="413" class="lb">fiber (Go)</text>
-  <rect x="628" y="403" width="111.0" height="12" fill="#52525b"/>
-  <text x="745.0" y="413" class="val">47,022</text>
-  <text x="506" y="436" class="lb">express (Node 24)</text>
-  <rect x="628" y="426" width="110.1" height="12" fill="#52525b"/>
-  <text x="744.1" y="436" class="val">46,635</text>
-  <text x="506" y="459" class="lb">nginx 1.26</text>
-  <rect x="628" y="449" width="106.5" height="12" fill="#52525b"/>
-  <text x="740.5" y="459" class="val">45,108</text>
-  <text x="506" y="482" class="lb">Minimal API (.NET)</text>
-  <rect x="628" y="472" width="87.5" height="12" fill="#52525b"/>
-  <text x="721.5" y="482" class="val">37,051</text>
-  <text x="506" y="505" class="lb">FastAPI (Python)</text>
-  <rect x="628" y="495" width="46.6" height="12" fill="#52525b"/>
-  <text x="680.6" y="505" class="val">19,738</text>
-  <text x="506" y="528" class="lb">Rails 8 (Puma)</text>
-  <rect x="628" y="518" width="2.0" height="12" fill="#52525b"/>
-  <text x="636.0" y="528" class="val">612</text>
+<svg xmlns="http://www.w3.org/2000/svg" width="960" height="520" viewBox="0 0 960 520" role="img" aria-label="Throughput">
+  <defs>
+    <style>
+      @import url('https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;600;700&amp;display=swap');
+      text { font-family: 'Plus Jakarta Sans', 'Gilroy', -apple-system, BlinkMacSystemFont, sans-serif; fill: #f3f4f6; }
+      .title { font-size: 20px; font-weight: 700; letter-spacing: -0.3px; }
+      .unit { font-size: 12px; font-weight: 700; fill: #8b949e; }
+      .panel { font-size: 13px; font-weight: 700; }
+      .lbl { font-size: 11px; font-weight: 400; fill: #8b949e; }
+      .lbl-up { font-size: 11px; font-weight: 700; fill: #f3f4f6; }
+      .val { font-size: 10.5px; font-weight: 400; fill: #8b949e; }
+      .val-up { font-size: 10.5px; font-weight: 700; fill: #f3f4f6; }
+      .tick { font-size: 10px; font-weight: 400; fill: #8b949e; }
+    </style>
+  </defs>
+  <rect x="1" y="1" width="958" height="518" rx="20" ry="20" fill="#0d1117" stroke="#30363d" stroke-width="2"/>
+  <text x="36" y="46" class="title">Throughput</text>
+  <text x="924" y="44" text-anchor="end" class="unit">req/s</text>
+  <g transform="translate(36,74)">
+    <text x="0" y="14" class="panel">rest</text>
+    <line x1="64.0" y1="26" x2="64.0" y2="190.0" stroke="#161b22" stroke-width="2"/>
+    <text x="64.0" y="205.0" text-anchor="middle" class="tick">1k</text>
+    <line x1="161.3" y1="26" x2="161.3" y2="190.0" stroke="#161b22" stroke-width="2"/>
+    <text x="161.3" y="205.0" text-anchor="middle" class="tick">10k</text>
+    <line x1="258.7" y1="26" x2="258.7" y2="190.0" stroke="#161b22" stroke-width="2"/>
+    <text x="258.7" y="205.0" text-anchor="middle" class="tick">100k</text>
+    <line x1="356.0" y1="26" x2="356.0" y2="190.0" stroke="#161b22" stroke-width="2"/>
+    <text x="356.0" y="205.0" text-anchor="middle" class="tick">1M</text>
+    <line x1="64" y1="26" x2="64" y2="190.0" stroke="#e5e7eb" stroke-width="2" stroke-linecap="round"/>
+    <text x="54" y="39.5" text-anchor="end" class="lbl-up">uplift</text>
+    <rect x="64" y="29.0" width="199.7" height="13.5" rx="4.5" ry="4.5" fill="#f3f4f6" stroke="#f3f4f6" stroke-width="2"/>
+    <text x="271.7" y="39.5" class="val-up">112.5k</text>
+    <text x="54" y="60.0" text-anchor="end" class="lbl">nginx</text>
+    <rect x="64" y="49.5" width="196.6" height="13.5" rx="4.5" ry="4.5" fill="#161b22" stroke="#d1d5db" stroke-width="2"/>
+    <text x="268.6" y="60.0" class="val">104.7k</text>
+    <text x="54" y="80.5" text-anchor="end" class="lbl">actix</text>
+    <rect x="64" y="70.0" width="205.0" height="13.5" rx="4.5" ry="4.5" fill="#1c2128" stroke="#d1d5db" stroke-width="2"/>
+    <text x="277.0" y="80.5" class="val">127.6k</text>
+    <text x="54" y="101.0" text-anchor="end" class="lbl">fiber</text>
+    <rect x="64" y="90.5" width="206.9" height="13.5" rx="4.5" ry="4.5" fill="#161b22" stroke="#d1d5db" stroke-width="2"/>
+    <text x="278.9" y="101.0" class="val">133.5k</text>
+    <text x="54" y="121.5" text-anchor="end" class="lbl">minimal</text>
+    <rect x="64" y="111.0" width="157.5" height="13.5" rx="4.5" ry="4.5" fill="#1c2128" stroke="#d1d5db" stroke-width="2"/>
+    <text x="229.5" y="121.5" class="val">41.5k</text>
+    <text x="54" y="142.0" text-anchor="end" class="lbl">express</text>
+    <rect x="64" y="131.5" width="134.3" height="13.5" rx="4.5" ry="4.5" fill="#161b22" stroke="#d1d5db" stroke-width="2"/>
+    <text x="206.3" y="142.0" class="val">24.0k</text>
+    <text x="54" y="162.5" text-anchor="end" class="lbl">fastapi</text>
+    <rect x="64" y="152.0" width="8.8" height="13.5" rx="4.5" ry="4.5" fill="#1c2128" stroke="#d1d5db" stroke-width="2"/>
+    <text x="80.8" y="162.5" class="val">1.2k</text>
+    <text x="54" y="183.0" text-anchor="end" class="lbl">rails</text>
+    <rect x="64" y="172.5" width="22.8" height="13.5" rx="4.5" ry="4.5" fill="#161b22" stroke="#d1d5db" stroke-width="2"/>
+    <text x="94.8" y="183.0" class="val">1.7k</text>
+  </g>
+  <g transform="translate(496,74)">
+    <text x="0" y="14" class="panel">file</text>
+    <line x1="64.0" y1="26" x2="64.0" y2="190.0" stroke="#161b22" stroke-width="2"/>
+    <text x="64.0" y="205.0" text-anchor="middle" class="tick">100</text>
+    <line x1="161.3" y1="26" x2="161.3" y2="190.0" stroke="#161b22" stroke-width="2"/>
+    <text x="161.3" y="205.0" text-anchor="middle" class="tick">1k</text>
+    <line x1="258.7" y1="26" x2="258.7" y2="190.0" stroke="#161b22" stroke-width="2"/>
+    <text x="258.7" y="205.0" text-anchor="middle" class="tick">10k</text>
+    <line x1="356.0" y1="26" x2="356.0" y2="190.0" stroke="#161b22" stroke-width="2"/>
+    <text x="356.0" y="205.0" text-anchor="middle" class="tick">100k</text>
+    <line x1="64" y1="26" x2="64" y2="190.0" stroke="#e5e7eb" stroke-width="2" stroke-linecap="round"/>
+    <text x="54" y="39.5" text-anchor="end" class="lbl-up">uplift</text>
+    <rect x="64" y="29.0" width="201.5" height="13.5" rx="4.5" ry="4.5" fill="#f3f4f6" stroke="#f3f4f6" stroke-width="2"/>
+    <text x="273.5" y="39.5" class="val-up">11.7k</text>
+    <text x="54" y="60.0" text-anchor="end" class="lbl">nginx</text>
+    <rect x="64" y="49.5" width="198.0" height="13.5" rx="4.5" ry="4.5" fill="#161b22" stroke="#d1d5db" stroke-width="2"/>
+    <text x="270.0" y="60.0" class="val">10.8k</text>
+    <text x="54" y="80.5" text-anchor="end" class="lbl">actix</text>
+    <rect x="64" y="70.0" width="233.7" height="13.5" rx="4.5" ry="4.5" fill="#1c2128" stroke="#d1d5db" stroke-width="2"/>
+    <text x="305.7" y="80.5" class="val">25.2k</text>
+    <text x="54" y="101.0" text-anchor="end" class="lbl">fiber</text>
+    <rect x="64" y="90.5" width="76.0" height="13.5" rx="4.5" ry="4.5" fill="#161b22" stroke="#d1d5db" stroke-width="2"/>
+    <text x="148.0" y="101.0" class="val">604</text>
+    <text x="54" y="121.5" text-anchor="end" class="lbl">minimal</text>
+    <rect x="64" y="111.0" width="191.0" height="13.5" rx="4.5" ry="4.5" fill="#1c2128" stroke="#d1d5db" stroke-width="2"/>
+    <text x="263.0" y="121.5" class="val">9.2k</text>
+    <text x="54" y="142.0" text-anchor="end" class="lbl">express</text>
+    <rect x="64" y="131.5" width="165.3" height="13.5" rx="4.5" ry="4.5" fill="#161b22" stroke="#d1d5db" stroke-width="2"/>
+    <text x="237.3" y="142.0" class="val">5.0k</text>
+    <text x="54" y="162.5" text-anchor="end" class="lbl">fastapi</text>
+    <rect x="64" y="152.0" width="117.8" height="13.5" rx="4.5" ry="4.5" fill="#1c2128" stroke="#d1d5db" stroke-width="2"/>
+    <text x="189.8" y="162.5" class="val">1.6k</text>
+    <text x="54" y="183.0" text-anchor="end" class="lbl">rails</text>
+    <rect x="64" y="172.5" width="135.1" height="13.5" rx="4.5" ry="4.5" fill="#161b22" stroke="#d1d5db" stroke-width="2"/>
+    <text x="207.1" y="183.0" class="val">2.4k</text>
+  </g>
+  <g transform="translate(36,298)">
+    <text x="0" y="14" class="panel">sse</text>
+    <line x1="64.0" y1="26" x2="64.0" y2="190.0" stroke="#161b22" stroke-width="2"/>
+    <text x="64.0" y="205.0" text-anchor="middle" class="tick">1k</text>
+    <line x1="210.0" y1="26" x2="210.0" y2="190.0" stroke="#161b22" stroke-width="2"/>
+    <text x="210.0" y="205.0" text-anchor="middle" class="tick">10k</text>
+    <line x1="356.0" y1="26" x2="356.0" y2="190.0" stroke="#161b22" stroke-width="2"/>
+    <text x="356.0" y="205.0" text-anchor="middle" class="tick">100k</text>
+    <line x1="64" y1="26" x2="64" y2="190.0" stroke="#e5e7eb" stroke-width="2" stroke-linecap="round"/>
+    <text x="54" y="39.5" text-anchor="end" class="lbl-up">uplift</text>
+    <rect x="64" y="29.0" width="184.9" height="13.5" rx="4.5" ry="4.5" fill="#f3f4f6" stroke="#f3f4f6" stroke-width="2"/>
+    <text x="256.9" y="39.5" class="val-up">18.5k</text>
+    <text x="54" y="60.0" text-anchor="end" class="lbl">nginx</text>
+    <rect x="64" y="49.5" width="280.3" height="13.5" rx="4.5" ry="4.5" fill="#161b22" stroke="#d1d5db" stroke-width="2"/>
+    <text x="352.3" y="60.0" class="val">86.5k</text>
+    <text x="54" y="80.5" text-anchor="end" class="lbl">actix</text>
+    <rect x="64" y="70.0" width="263.2" height="13.5" rx="4.5" ry="4.5" fill="#1c2128" stroke="#d1d5db" stroke-width="2"/>
+    <text x="335.2" y="80.5" class="val">63.5k</text>
+    <text x="54" y="101.0" text-anchor="end" class="lbl">fiber</text>
+    <rect x="64" y="90.5" width="240.1" height="13.5" rx="4.5" ry="4.5" fill="#161b22" stroke="#d1d5db" stroke-width="2"/>
+    <text x="312.1" y="101.0" class="val">44.1k</text>
+    <text x="54" y="121.5" text-anchor="end" class="lbl">minimal</text>
+    <rect x="64" y="111.0" width="161.0" height="13.5" rx="4.5" ry="4.5" fill="#1c2128" stroke="#d1d5db" stroke-width="2"/>
+    <text x="233.0" y="121.5" class="val">12.7k</text>
+    <text x="54" y="142.0" text-anchor="end" class="lbl">express</text>
+    <rect x="64" y="131.5" width="109.8" height="13.5" rx="4.5" ry="4.5" fill="#161b22" stroke="#d1d5db" stroke-width="2"/>
+    <text x="181.8" y="142.0" class="val">5.6k</text>
+    <text x="54" y="162.5" text-anchor="end" class="lbl">fastapi</text>
+    <rect x="64" y="152.0" width="68.7" height="13.5" rx="4.5" ry="4.5" fill="#1c2128" stroke="#d1d5db" stroke-width="2"/>
+    <text x="140.7" y="162.5" class="val">3.0k</text>
+    <text x="54" y="183.0" text-anchor="end" class="lbl">rails</text>
+    <rect x="64" y="172.5" width="28.0" height="13.5" rx="4.5" ry="4.5" fill="#161b22" stroke="#d1d5db" stroke-width="2"/>
+    <text x="100.0" y="183.0" class="val">1.6k</text>
+  </g>
+  <g transform="translate(496,298)">
+    <text x="0" y="14" class="panel">socket</text>
+    <line x1="64.0" y1="26" x2="64.0" y2="190.0" stroke="#161b22" stroke-width="2"/>
+    <text x="64.0" y="205.0" text-anchor="middle" class="tick">100</text>
+    <line x1="137.0" y1="26" x2="137.0" y2="190.0" stroke="#161b22" stroke-width="2"/>
+    <text x="137.0" y="205.0" text-anchor="middle" class="tick">1k</text>
+    <line x1="210.0" y1="26" x2="210.0" y2="190.0" stroke="#161b22" stroke-width="2"/>
+    <text x="210.0" y="205.0" text-anchor="middle" class="tick">10k</text>
+    <line x1="283.0" y1="26" x2="283.0" y2="190.0" stroke="#161b22" stroke-width="2"/>
+    <text x="283.0" y="205.0" text-anchor="middle" class="tick">100k</text>
+    <line x1="356.0" y1="26" x2="356.0" y2="190.0" stroke="#161b22" stroke-width="2"/>
+    <text x="356.0" y="205.0" text-anchor="middle" class="tick">1M</text>
+    <line x1="64" y1="26" x2="64" y2="190.0" stroke="#e5e7eb" stroke-width="2" stroke-linecap="round"/>
+    <text x="54" y="39.5" text-anchor="end" class="lbl-up">uplift</text>
+    <rect x="64" y="29.0" width="225.7" height="13.5" rx="4.5" ry="4.5" fill="#f3f4f6" stroke="#f3f4f6" stroke-width="2"/>
+    <text x="297.7" y="39.5" class="val-up">123.4k</text>
+    <text x="54" y="60.0" text-anchor="end" class="lbl">nginx</text>
+    <rect x="64" y="49.5" width="220.5" height="13.5" rx="4.5" ry="4.5" fill="#161b22" stroke="#d1d5db" stroke-width="2"/>
+    <text x="292.5" y="60.0" class="val">104.9k</text>
+    <text x="54" y="80.5" text-anchor="end" class="lbl">actix</text>
+    <rect x="64" y="70.0" width="234.4" height="13.5" rx="4.5" ry="4.5" fill="#1c2128" stroke="#d1d5db" stroke-width="2"/>
+    <text x="306.4" y="80.5" class="val">162.7k</text>
+    <text x="54" y="101.0" text-anchor="end" class="lbl">fiber</text>
+    <rect x="64" y="90.5" width="209.5" height="13.5" rx="4.5" ry="4.5" fill="#161b22" stroke="#d1d5db" stroke-width="2"/>
+    <text x="281.5" y="101.0" class="val">74.2k</text>
+    <text x="54" y="121.5" text-anchor="end" class="lbl">minimal</text>
+    <rect x="64" y="111.0" width="197.1" height="13.5" rx="4.5" ry="4.5" fill="#1c2128" stroke="#d1d5db" stroke-width="2"/>
+    <text x="269.1" y="121.5" class="val">50.0k</text>
+    <text x="54" y="142.0" text-anchor="end" class="lbl">express</text>
+    <rect x="64" y="131.5" width="179.7" height="13.5" rx="4.5" ry="4.5" fill="#161b22" stroke="#d1d5db" stroke-width="2"/>
+    <text x="251.7" y="142.0" class="val">28.9k</text>
+    <text x="54" y="162.5" text-anchor="end" class="lbl">fastapi</text>
+    <rect x="64" y="152.0" width="176.3" height="13.5" rx="4.5" ry="4.5" fill="#1c2128" stroke="#d1d5db" stroke-width="2"/>
+    <text x="248.3" y="162.5" class="val">26.0k</text>
+    <text x="54" y="183.0" text-anchor="end" class="lbl">rails</text>
+    <rect x="64" y="172.5" width="57.4" height="13.5" rx="4.5" ry="4.5" fill="#161b22" stroke="#d1d5db" stroke-width="2"/>
+    <text x="129.4" y="183.0" class="val">611</text>
+  </g>
 </svg>

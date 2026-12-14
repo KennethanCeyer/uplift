@@ -1,0 +1,296 @@
+##! Pure-up benchmark orchestrator launching uplift and seven competing servers (nginx, actix, fiber, Minimal API, express, FastAPI, Rails) across REST, File Serving, SSE, and Socket workloads.
+
+import os
+import io
+import net
+import file
+import time
+import process
+import json
+
+## Generates the 64 KiB static payload and nginx static JSON/SSE fixtures under `/tmp/uplift_bench_fixtures`.
+## @param fixDir Target fixture directory on native Linux tmpfs.
+func prepareBenchFixtures(fixDir: str) -> nil {
+    file.mkdirAll(fixDir)
+    payload64k = "UPLIFT_BENCH_64K".repeat(4096)
+    file.writeAll(fixDir + "/payload_64k.bin", payload64k)
+    file.writeAll(fixDir + "/health.json", "{\"status\":\"ok\",\"server\":\"nginx\"}")
+    file.writeAll(fixDir + "/api.json", "{\"message\":\"Hello from nginx\",\"framework\":\"nginx\",\"zeroCopy\":true}")
+    file.writeAll(fixDir + "/user42.json", "{\"id\":\"42\",\"name\":\"user-42\",\"format\":\"compact\",\"ok\":true}")
+    sb = StrBuf()
+    for i in range(1, 11) {
+        sb.append("id: " + str(i) + "\nevent: tick\ndata: {\"seq\":" + str(i) + ",\"topic\":\"tick\"}\n\n")
+    }
+    file.writeAll(fixDir + "/events10.sse", sb.str())
+}
+
+## Polls `127.0.0.1:port` until a TCP connection succeeds or `timeoutMs` elapses.
+## @param port Target TCP port.
+## @param timeoutMs Maximum wait duration in milliseconds.
+## @returns True if port accepted a connection before timeout.
+func waitPortReady(port: int, timeoutMs: int) -> bool {
+    t0 = time.nowMs()
+    while time.nowMs() - t0 < timeoutMs {
+        fd = net.connect("127.0.0.1", port)
+        if fd >= 0 {
+            net.closeFd(fd)
+            return true
+        }
+        time.sleepMs(40)
+    }
+    return false
+}
+
+## Polls `GET /health` on `127.0.0.1:port` until HTTP `200` is returned or `timeoutMs` elapses.
+## @param port Target HTTP server port.
+## @param timeoutMs Maximum wait duration in milliseconds.
+## @returns True when server passes health check.
+func waitHttpHealth(port: int, timeoutMs: int) -> bool {
+    t0 = time.nowMs()
+    req = "GET /health HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n"
+    while time.nowMs() - t0 < timeoutMs {
+        fd = net.connect("127.0.0.1", port)
+        if fd >= 0 {
+            net.writeAllFd(fd, req)
+            resp = net.readFd(fd, 1024)
+            net.closeFd(fd)
+            if resp.contains("200") { return true }
+        }
+        time.sleepMs(60)
+    }
+    return false
+}
+
+## Launches a single benchmark server in its own process group and returns its PID.
+## @param name Server identifier (`uplift`, `uplift_tcp`, `nginx`, `actix`, `fiber`, `minimal_api`, `express`, `fastapi`, `rails`).
+## @param port Primary HTTP/WS/TCP port.
+## @param extraPort Secondary TCP port used by nginx stream module.
+## @param workers Worker count per server.
+## @param fixDir Path to static fixture directory.
+## @param benchDir Absolute path to `benchmarks/` directory.
+## @returns Child process group leader PID, or `-1` on error.
+func spawnBenchServer(name: str, port: int, extraPort: int, workers: int, fixDir: str, benchDir: str) -> int {
+    home = os.env("HOME")
+    srvDir = benchDir + "/servers"
+    envPfx = "BENCH_PORT=" + str(port) + " BENCH_WORKERS=" + str(workers) + " BENCH_STATIC_DIR=" + fixDir + " "
+
+    if name == "uplift" {
+        cmd = srvDir + "/uplift/uplift_srv serve --host 127.0.0.1 --port " + str(port) + " --workers " + str(workers) + " --static " + fixDir
+        return process.spawnBg(cmd, benchDir)
+    }
+    if name == "uplift_tcp" {
+        cmd = srvDir + "/uplift/uplift_srv serve --host 127.0.0.1 --port " + str(port) + " --workers " + str(workers) + " --mode tcp"
+        return process.spawnBg(cmd, benchDir)
+    }
+    if name == "nginx" {
+        tmpD = "/tmp/uplift_nginx_" + str(port)
+        file.mkdirAll(tmpD + "/client_body")
+        file.mkdirAll(tmpD + "/proxy")
+        file.mkdirAll(tmpD + "/fastcgi")
+        file.mkdirAll(tmpD + "/uwsgi")
+        file.mkdirAll(tmpD + "/scgi")
+        tmpl = file.readAll(srvDir + "/nginx/nginx.conf.tmpl")
+        conf = tmpl.replace("__WORKERS__", str(workers)).replace("__TMP_DIR__", tmpD).replace("__HTTP_PORT__", str(port)).replace("__TCP_PORT__", str(extraPort)).replace("__STATIC_DIR__", fixDir)
+        confPath = tmpD + "/nginx.conf"
+        file.writeAll(confPath, conf)
+        cmd = home + "/.local/opt/nginx/sbin/nginx -c " + confPath + " -g 'daemon off;'"
+        return process.spawnBg(cmd, tmpD)
+    }
+    if name == "actix" {
+        return process.spawnBg(envPfx + srvDir + "/actix/target/release/actix_bench", srvDir + "/actix")
+    }
+    if name == "fiber" {
+        return process.spawnBg(envPfx + srvDir + "/fiber/fiber_srv", srvDir + "/fiber")
+    }
+    if name == "minimal_api" {
+        return process.spawnBg(envPfx + "dotnet " + srvDir + "/minimal_api/bin/release/MinimalApi.dll", srvDir + "/minimal_api")
+    }
+    if name == "express" {
+        return process.spawnBg(envPfx + "node " + srvDir + "/express/server.js", srvDir + "/express")
+    }
+    if name == "fastapi" {
+        cmd = envPfx + home + "/.local/bin/uvicorn app:app --host 127.0.0.1 --port " + str(port) + " --workers " + str(workers) + " --log-level critical --no-access-log"
+        return process.spawnBg(cmd, srvDir + "/fastapi")
+    }
+    if name == "rails" {
+        rbBin = home + "/miniconda3/envs/ruby-bench/bin"
+        gemDir = home + "/miniconda3/envs/ruby-bench/share/rubygems"
+        gemPath = gemDir + ":" + home + "/miniconda3/envs/ruby-bench/lib/ruby/gems/3.3.0"
+        cmd = envPfx + "RAILS_ENV=production GEM_HOME=" + gemDir + " GEM_PATH=" + gemPath + " PATH=" + rbBin + ":$PATH " + gemDir + "/bin/puma -b tcp://127.0.0.1:" + str(port) + " -w " + str(workers) + " -t 8:16 --silent " + srvDir + "/rails/config.ru"
+        return process.spawnBg(cmd, srvDir + "/rails")
+    }
+    return -1
+}
+
+## Invokes the native pure-up `bench_driver` binary and returns its raw JSON output line.
+## @param driverPath Path to compiled `bench_driver` binary.
+## @param mode Benchmark mode (`rest`, `file`, `sse`, `ws`, `tcp`, `tcp-return`).
+## @param port Target port.
+## @param reqPath Target URL path.
+## @param n Request/message budget.
+## @param c Concurrency level.
+## @param minBytes Minimum expected payload bytes.
+## @param pid Root server PID for RSS tracking.
+## @returns Single-line JSON result string from `bench_driver`.
+func invokeUpDriver(driverPath: str, mode: str, port: int, reqPath: str, n: int, c: int, minBytes: int, pid: int) -> str {
+    cmd = driverPath + " --mode " + mode + " --host 127.0.0.1 --port " + str(port) + " --path '" + reqPath + "' -n " + str(n) + " -c " + str(c) + " --min-bytes " + str(minBytes) + " --pid " + str(pid) + " --cooldown-ms 1200"
+    raw = process.capture(cmd).trim()
+    lines = raw.split("\n")
+    if len(lines) == 0 { return "{}" }
+    return lines[len(lines) - 1].trim()
+}
+
+## Formats one benchmark result JSON line into a compact console status line.
+## @param label Scenario label.
+## @param jsonLine Single-line JSON produced by `bench_driver`.
+## @returns Human-readable status summary.
+func formatResultSummary(label: str, jsonLine: str) -> str {
+    j = json.parse(jsonLine)
+    if !j.isValid() { return "  [" + label + "] ERROR: invalid json" }
+    reqs = j.get("requests").asInt()
+    errs = j.get("errors").asInt()
+    wall = j.get("wall_ms").asFloat()
+    rps = j.get("rps").asFloat()
+    avg = j.get("avg_lat_us").asFloat()
+    p99 = j.get("p99_lat_us").asFloat()
+    bRss = j.get("base_rss_mb").asFloat()
+    pRss = j.get("peak_rss_mb").asFloat()
+    postRss = j.get("post_rss_mb").asFloat()
+    return "  [" + label + "] reqs=" + str(reqs) + " errs=" + str(errs) + " wall=" + wall.toFloat(1) + "ms rps=" + rps.toFloat(1) + " avg=" + avg.toFloat(1) + "us p99=" + p99.toFloat(1) + "us rss=" + bRss.toFloat(1) + "->" + pRss.toFloat(1) + "->" + postRss.toFloat(1) + "MB"
+}
+
+func main() {
+    args = os.args()
+    onlySrv = ""
+    ai = 1
+    while ai < len(args) {
+        if args[ai] == "--server" && ai + 1 < len(args) {
+            ai += 1
+            onlySrv = args[ai]
+        }
+        ai += 1
+    }
+
+    cwd = os.cwd()
+    benchDir = cwd
+    if file.exists(cwd + "/benchmarks/bench_driver.up") {
+        benchDir = cwd + "/benchmarks"
+    }
+    driverPath = benchDir + "/bench_driver"
+    fixDir = "/tmp/uplift_bench_fixtures"
+    workers = 4
+
+    prepareBenchFixtures(fixDir)
+
+    names = ["uplift", "nginx", "actix", "fiber", "minimal_api", "express", "fastapi", "rails"]
+    ports = [18110, 18120, 18130, 18140, 18150, 18160, 18170, 18180]
+
+    restJson = Map<str, str>()
+    fileJson = Map<str, str>()
+    sseJson = Map<str, str>()
+    sockJson = Map<str, str>()
+
+    outPath = benchDir + "/results.json"
+    if onlySrv != "" && file.exists(outPath) {
+        prevRoot = json.parse(file.readAll(outPath))
+        if prevRoot.isValid() {
+            prevKeys = ["uplift", "uplift_tcp", "nginx", "actix", "fiber", "minimal_api", "express", "fastapi", "rails"]
+            for pi in range(len(prevKeys)) {
+                pk = prevKeys[pi]
+                if prevRoot.has("rest") && prevRoot.get("rest").has(pk) {
+                    restJson[pk] = prevRoot.get("rest").get(pk).stringify()
+                }
+                if prevRoot.has("file") && prevRoot.get("file").has(pk) {
+                    fileJson[pk] = prevRoot.get("file").get(pk).stringify()
+                }
+                if prevRoot.has("sse") && prevRoot.get("sse").has(pk) {
+                    sseJson[pk] = prevRoot.get("sse").get(pk).stringify()
+                }
+                if prevRoot.has("socket") && prevRoot.get("socket").has(pk) {
+                    sockJson[pk] = prevRoot.get("socket").get(pk).stringify()
+                }
+            }
+        }
+    }
+
+    for si in range(len(names)) {
+        nm = names[si]
+        if onlySrv != "" && nm != onlySrv { continue }
+        pt = ports[si]
+        print("\n=== Benchmarking " + nm + " (basePort=" + str(pt) + ", workers=" + str(workers) + ") ===")
+        io.flush()
+
+        scKeys = ["rest", "file", "sse", "socket"]
+        for ki in range(len(scKeys)) {
+            sk = scKeys[ki]
+            scPort = pt + ki * 2
+            scExtra = scPort + 1
+            pid = spawnBenchServer(nm, scPort, scExtra, workers, fixDir, benchDir)
+            if pid <= 0 || !waitHttpHealth(scPort, 25000) {
+                print("  [" + sk + "] ERROR: server failed health check")
+                if pid > 0 { process.killGroup(pid) }
+                continue
+            }
+            time.sleepMs(350)
+
+            resLine = "{}"
+            if sk == "rest" {
+                resLine = invokeUpDriver(driverPath, "rest", scPort, "/api/users/42?format=compact", 10000, 64, 30, pid)
+                restJson[nm] = resLine
+            } else if sk == "file" {
+                resLine = invokeUpDriver(driverPath, "file", scPort, "/static/payload_64k.bin", 4000, 32, 65536, pid)
+                fileJson[nm] = resLine
+            } else if sk == "sse" {
+                resLine = invokeUpDriver(driverPath, "sse", scPort, "/events?count=10", 1000, 32, 300, pid)
+                sseJson[nm] = resLine
+            } else if sk == "socket" {
+                if nm == "nginx" {
+                    resLine = invokeUpDriver(driverPath, "tcp-return", scExtra, "/", 4000, 32, 64, pid)
+                } else {
+                    resLine = invokeUpDriver(driverPath, "ws", scPort, "/ws", 10000, 32, 64, pid)
+                }
+                sockJson[nm] = resLine
+            }
+            print(formatResultSummary(sk, resLine))
+            io.flush()
+            process.killGroup(pid)
+            time.sleepMs(250)
+        }
+    }
+
+    # Native uplift raw TCP echo mode
+    if onlySrv == "" || onlySrv == "uplift" {
+        print("\n=== Benchmarking uplift (raw TCP echo mode) ===")
+        io.flush()
+        tcpPid = spawnBenchServer("uplift_tcp", 18195, 0, workers, fixDir, benchDir)
+        if tcpPid > 0 && waitPortReady(18195, 10000) {
+            time.sleepMs(300)
+            tcpLine = invokeUpDriver(driverPath, "tcp", 18195, "/", 10000, 32, 64, tcpPid)
+            sockJson["uplift_tcp"] = tcpLine
+            print(formatResultSummary("tcp", tcpLine))
+            io.flush()
+        }
+        if tcpPid > 0 { process.killGroup(tcpPid) }
+    }
+
+    # Assemble clean results.json
+    sb = StrBuf()
+    sb.append("{\n  \"meta\": {\"workers\": " + str(workers) + ", \"driver\": \"pure-up\"},\n")
+    maps = [restJson, fileJson, sseJson, sockJson]
+    mNames = ["rest", "file", "sse", "socket"]
+    for mi in range(len(mNames)) {
+        if mi > 0 { sb.append(",\n") }
+        sb.append("  \"" + mNames[mi] + "\": {\n")
+        mp = maps[mi]
+        ks = mp.keys()
+        for kj in range(len(ks)) {
+            if kj > 0 { sb.append(",\n") }
+            k = ks[kj]
+            sb.append("    \"" + k + "\": " + mp[k])
+        }
+        sb.append("\n  }")
+    }
+    sb.append("\n}\n")
+    file.writeAll(outPath, sb.str())
+    print("\nSaved pure-up benchmark results to " + outPath)
+}

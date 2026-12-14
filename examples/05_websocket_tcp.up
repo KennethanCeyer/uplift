@@ -1,0 +1,34 @@
+##! Example 05: Multi-worker raw TCP echo and RFC 6455 WebSocket server using non-blocking asyncio epoll workers.
+
+import os
+import newHttpServer, newTcpEchoServer from runtime.server
+
+func main() {
+    mode = "tcp"
+    if len(os.args()) > 1 && os.args()[1] == "--ws" { mode = "ws" }
+
+    if mode == "ws" {
+        srv = newHttpServer("127.0.0.1", 8083, 4)
+        port = srv.bind()
+        if port < 0 {
+            print("Failed to bind 127.0.0.1:8083")
+            os.exit(1)
+        }
+        print("uplift WebSocket echo server listening on ws://127.0.0.1:" + str(port) + "/ws")
+        srv.serveBlocking(true)
+        srv.release()
+        return
+    }
+
+    srv = newTcpEchoServer("127.0.0.1", 9000, 4)
+    port = srv.bind()
+    if port < 0 {
+        print("Failed to bind 127.0.0.1:9000")
+        os.exit(1)
+    }
+    print("uplift raw TCP echo server listening on 127.0.0.1:" + str(port))
+    print("Try: echo 'hello uplift' | nc -q 1 127.0.0.1 " + str(port))
+    print("Or pass --ws to run RFC 6455 WebSocket mode on :8083.")
+    srv.serveBlocking(true)
+    srv.release()
+}

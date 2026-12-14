@@ -1,0 +1,1118 @@
+##! Pure-up multi-protocol asyncio + upflow load generator and process-tree RSS profiler for uplift benchmarks (HTTP/1.1 Keep-Alive REST, File Serving, SSE, RFC 6455 WebSocket, and Raw TCP).
+
+import os
+import io
+import net
+import file
+import time
+import atomic
+import asyncio
+
+## Checks whether a string consists solely of ASCII decimal digits.
+## @param s Candidate string.
+## @returns True if non-empty and all bytes are ASCII `0`..`9`.
+func isAllDigits(s: str) -> bool {
+    n = len(s)
+    if n == 0 { return false }
+    sp = s.readN(0, n)
+    for i in range(n) {
+        b = sp.byteAt(i)
+        if b < 48 || b > 57 { return false }
+    }
+    return true
+}
+
+## Computes total resident set size in bytes across `rootPid` and all descendant processes via `/proc`.
+## @param rootPid Root server process ID.
+## @returns Combined VmRSS in bytes across the entire process tree.
+func procTreeRssBytes(rootPid: int) -> int {
+    if rootPid <= 0 { return 0 }
+    entries = file.listDir("/proc")
+    ppidOf = Map<int, int>()
+    rssOf = Map<int, int>()
+    pids = list<int>()
+
+    for i in range(len(entries)) {
+        nm = entries[i]
+        if !isAllDigits(nm) { continue }
+        pid = nm.toInt()
+        stPath = "/proc/" + nm + "/status"
+        if !file.exists(stPath) { continue }
+        raw = file.readAll(stPath)
+        if raw == "" { continue }
+        lines = raw.split("\n")
+        ppid = 0
+        rssKb = 0
+        for li in range(len(lines)) {
+            ln = lines[li]
+            if ln.startsWith("PPid:") {
+                ppid = ln.readN(5, len(ln) - 5).toStr().trim().toInt()
+            } else if ln.startsWith("VmRSS:") {
+                rest = ln.readN(6, len(ln) - 6).toStr().trim()
+                spIdx = rest.indexOf(" ")
+                if spIdx > 0 {
+                    rssKb = rest.readN(0, spIdx).toStr().trim().toInt()
+                } else {
+                    rssKb = rest.toInt()
+                }
+            }
+        }
+        pids.push(pid)
+        ppidOf[pid] = ppid
+        rssOf[pid] = rssKb * 1024
+    }
+
+    inTree = Map<int, int>()
+    inTree[rootPid] = 1
+    changed = true
+    while changed {
+        changed = false
+        for i in range(len(pids)) {
+            p = pids[i]
+            if !inTree.has(p) && ppidOf.has(p) && inTree.has(ppidOf[p]) {
+                inTree[p] = 1
+                changed = true
+            }
+        }
+    }
+
+    total = 0
+    for i in range(len(pids)) {
+        p = pids[i]
+        if inTree.has(p) && rssOf.has(p) {
+            total += rssOf[p]
+        }
+    }
+    return total
+}
+
+## Locates the `\r\n\r\n` header terminator offset inside a raw response buffer using StrSpan scanning.
+## @param raw Raw accumulated TCP bytes.
+## @returns Byte index of `\r\n\r\n`, or `-1` if incomplete.
+func findHdrSep(raw: str) -> int {
+    n = len(raw)
+    sp = raw.readN(0, n)
+    pos = 0
+    while pos + 3 < n {
+        cr = sp.indexOfByte(13, pos)
+        if cr < 0 || cr + 3 >= n { return -1 }
+        if sp.byteAt(cr + 1) == 10 && sp.byteAt(cr + 2) == 13 && sp.byteAt(cr + 3) == 10 {
+            return cr
+        }
+        pos = cr + 1
+    }
+    return -1
+}
+
+## Extracts `Content-Length` from an HTTP response header block case-insensitively, or `-1` if absent.
+## @param raw Raw response buffer.
+## @param hdrEnd Byte offset of `\r\n\r\n`.
+## @returns Parsed Content-Length value, or `-1` when not present.
+func parseContentLength(raw: str, hdrEnd: int) -> int {
+    sp = raw.readN(0, hdrEnd)
+    pos = 0
+    while pos < hdrEnd {
+        nl = sp.indexOfByte(13, pos)
+        if nl < 0 || nl > hdrEnd { nl = hdrEnd }
+        colon = sp.indexOfByte(58, pos)
+        if colon > pos && colon < nl {
+            k = sp.readN(pos, colon - pos).toStr().trim().toLower()
+            if k == "content-length" {
+                return sp.readN(colon + 1, nl - colon - 1).toStr().trim().toInt()
+            }
+        }
+        pos = nl + 2
+    }
+    return -1
+}
+
+## Checks whether an HTTP response header block advertises `Transfer-Encoding: chunked`.
+## @param raw Raw response buffer.
+## @param hdrEnd Byte offset of `\r\n\r\n`.
+## @returns True if chunked transfer encoding is active.
+func hasChunkedHeader(raw: str, hdrEnd: int) -> bool {
+    hdrLow = raw.readN(0, hdrEnd).toStr().toLower()
+    return hdrLow.contains("transfer-encoding:") && hdrLow.contains("chunked")
+}
+
+## Checks whether the HTTP response status line starts with `HTTP/1.x 200`.
+## @param raw Raw response buffer.
+## @returns True when status code is 200.
+func isStatus200(raw: str) -> bool {
+    if len(raw) < 12 { return false }
+    return raw.readN(9, 3).eqStr("200")
+}
+
+## Blocking single-response HTTP reader used solely during pre-measurement connection warmup.
+## @param fd Connected blocking client TCP socket.
+## @returns Payload byte length (`>= 0`) on HTTP 200, or `-1` on error.
+func readHttpResponseBlocking(fd: int) -> int {
+    buf = ""
+    hdrEnd = -1
+    cl = -1
+    chunked = false
+    while true {
+        ch = net.readFd(fd, 65536)
+        if len(ch) == 0 {
+            if hdrEnd >= 0 && isStatus200(buf) {
+                return len(buf) - (hdrEnd + 4)
+            }
+            return -1
+        }
+        if len(buf) == 0 { buf = ch }
+        else { buf = buf + ch }
+        if hdrEnd < 0 {
+            hdrEnd = findHdrSep(buf)
+            if hdrEnd >= 0 {
+                if !isStatus200(buf) { return -1 }
+                cl = parseContentLength(buf, hdrEnd)
+                if cl < 0 { chunked = hasChunkedHeader(buf, hdrEnd) }
+            }
+        }
+        if hdrEnd >= 0 {
+            bodyStart = hdrEnd + 4
+            if cl >= 0 {
+                if len(buf) >= bodyStart + cl { return cl }
+            } else if chunked {
+                if buf.endsWith("0\r\n\r\n") { return len(buf) - bodyStart }
+            }
+        }
+    }
+    return -1
+}
+
+## Per-socket client state managed inside an asyncio epoll worker thread.
+class ClientSlot {
+    fd: int
+    buf: str
+    hdrEnd: int
+    cl: int
+    chunked: bool
+    t0: int
+    retries: int
+    done: bool
+    remMsgs: int
+
+    ## Initializes a client slot with default empty state.
+    func init() {
+        this.fd = -1
+        this.buf = ""
+        this.hdrEnd = -1
+        this.cl = -1
+        this.chunked = false
+        this.t0 = 0
+        this.retries = 0
+        this.done = false
+        this.remMsgs = 0
+    }
+
+    ## Resets per-request HTTP parser fields for the next Keep-Alive turn.
+    func resetHttp() -> nil {
+        this.buf = ""
+        this.hdrEnd = -1
+        this.cl = -1
+        this.chunked = false
+        this.retries = 0
+    }
+}
+
+## Signals worker completion and updates the shared atomic wall-clock end timestamp.
+## @param activeAtom Shared atomic active worker counter.
+## @param endNsAtom Shared atomic completion timestamp handle.
+func markWorkerDone(activeAtom: int, endNsAtom: int) -> nil {
+    atomic.store(endNsAtom, time.nowNs())
+    atomic.sub(activeAtom, 1)
+}
+
+## Multiplexed asyncio HTTP/1.1 Keep-Alive worker driving `slotCount` concurrent sockets inside one upflow thread.
+## @param host Target IPv4 host.
+## @param port Target TCP port.
+## @param reqPath URL path and query string.
+## @param minBytes Minimum expected response payload byte count.
+## @param slotCount Number of simultaneous sockets multiplexed by this worker.
+## @param nextAtom Shared atomic request counter handle.
+## @param totalReqs Global request budget.
+## @param activeAtom Shared atomic active-worker counter.
+## @param endNsAtom Shared atomic end-timestamp handle.
+## @returns Encoded summary `"ok|err|bytes|lat1,lat2,..."`.
+func httpKeepAliveAsyncWorker(host: str, port: int, reqPath: str, minBytes: int, slotCount: int, nextAtom: int, totalReqs: int, activeAtom: int, endNsAtom: int) -> str {
+    reqWire = "GET " + reqPath + " HTTP/1.1\r\nHost: " + host + ":" + str(port) + "\r\nConnection: keep-alive\r\n\r\n"
+    loopId = asyncio.loopNew()
+    slots = list<ClientSlot>()
+    okCnt = 0
+    errCnt = 0
+    bytesTot = 0
+    latBuf = StrBuf()
+    activeSlots = 0
+
+    for si in range(slotCount) {
+        st = ClientSlot()
+        slots.push(st)
+        idx = atomic.add(nextAtom, 1)
+        if idx > totalReqs {
+            st.done = true
+            continue
+        }
+        fd = net.connect(host, port)
+        if fd < 0 {
+            errCnt += 1
+            st.done = true
+            continue
+        }
+        net.setNonBlocking(fd, true)
+        st.fd = fd
+        st.t0 = time.nowNs()
+        if net.writeAllFd(fd, reqWire) < 0 {
+            net.closeFd(fd)
+            st.fd = -1
+            st.done = true
+            errCnt += 1
+            continue
+        }
+        asyncio.loopAdd(loopId, fd, 1, si)
+        activeSlots += 1
+    }
+
+    while activeSlots > 0 {
+        nEv = asyncio.loopWait(loopId, 50)
+        for ei in range(nEv) {
+            si = asyncio.loopEventTag(loopId, ei)
+            if si < 0 || si >= slotCount { continue }
+            st = slots[si]
+            if st.done || st.fd < 0 { continue }
+
+            completed = false
+            failed = false
+            blen = -1
+
+            while true {
+                ch = net.readFd(st.fd, 65536)
+                rc = net.lastStatus()
+                if rc == -2 { break }
+                if rc == 0 || rc == -1 {
+                    if st.hdrEnd >= 0 && isStatus200(st.buf) && st.cl < 0 && !st.chunked {
+                        blen = len(st.buf) - (st.hdrEnd + 4)
+                        completed = true
+                    } else {
+                        failed = true
+                    }
+                    break
+                }
+                if len(st.buf) == 0 { st.buf = ch }
+                else { st.buf = st.buf + ch }
+
+                if st.hdrEnd < 0 {
+                    st.hdrEnd = findHdrSep(st.buf)
+                    if st.hdrEnd >= 0 {
+                        if !isStatus200(st.buf) {
+                            failed = true
+                            break
+                        }
+                        st.cl = parseContentLength(st.buf, st.hdrEnd)
+                        if st.cl < 0 { st.chunked = hasChunkedHeader(st.buf, st.hdrEnd) }
+                    }
+                }
+
+                if st.hdrEnd >= 0 {
+                    bodyStart = st.hdrEnd + 4
+                    if st.cl >= 0 {
+                        if len(st.buf) >= bodyStart + st.cl {
+                            blen = st.cl
+                            completed = true
+                            break
+                        }
+                    } else if st.chunked {
+                        if st.buf.endsWith("0\r\n\r\n") {
+                            blen = len(st.buf) - bodyStart
+                            completed = true
+                            break
+                        }
+                    }
+                }
+            }
+
+            if failed || (completed && blen < minBytes) {
+                # Retry once on a fresh connection if server closed an idle Keep-Alive socket
+                asyncio.loopDel(loopId, st.fd)
+                net.closeFd(st.fd)
+                st.fd = -1
+                if st.retries == 0 {
+                    nfd = net.connect(host, port)
+                    if nfd >= 0 {
+                        net.setNonBlocking(nfd, true)
+                        st.resetHttp()
+                        st.retries = 1
+                        st.fd = nfd
+                        st.t0 = time.nowNs()
+                        if net.writeAllFd(nfd, reqWire) > 0 {
+                            asyncio.loopAdd(loopId, nfd, 1, si)
+                            continue
+                        }
+                        net.closeFd(nfd)
+                        st.fd = -1
+                    }
+                }
+                errCnt += 1
+                idx2 = atomic.add(nextAtom, 1)
+                if idx2 > totalReqs {
+                    st.done = true
+                    activeSlots -= 1
+                } else {
+                    nfd2 = net.connect(host, port)
+                    if nfd2 >= 0 {
+                        net.setNonBlocking(nfd2, true)
+                        st.resetHttp()
+                        st.fd = nfd2
+                        st.t0 = time.nowNs()
+                        if net.writeAllFd(nfd2, reqWire) > 0 {
+                            asyncio.loopAdd(loopId, nfd2, 1, si)
+                        } else {
+                            net.closeFd(nfd2)
+                            st.fd = -1
+                            st.done = true
+                            activeSlots -= 1
+                            errCnt += 1
+                        }
+                    } else {
+                        st.done = true
+                        activeSlots -= 1
+                        errCnt += 1
+                    }
+                }
+            } else if completed {
+                dt = time.nowNs() - st.t0
+                okCnt += 1
+                bytesTot += blen
+                if okCnt > 1 { latBuf.append(",") }
+                latBuf.append(str(dt))
+
+                idxNext = atomic.add(nextAtom, 1)
+                if idxNext > totalReqs {
+                    asyncio.loopDel(loopId, st.fd)
+                    net.closeFd(st.fd)
+                    st.fd = -1
+                    st.done = true
+                    activeSlots -= 1
+                } else {
+                    st.resetHttp()
+                    st.t0 = time.nowNs()
+                    if net.writeAllFd(st.fd, reqWire) < 0 {
+                        asyncio.loopDel(loopId, st.fd)
+                        net.closeFd(st.fd)
+                        nfd3 = net.connect(host, port)
+                        if nfd3 >= 0 {
+                            net.setNonBlocking(nfd3, true)
+                            st.fd = nfd3
+                            st.t0 = time.nowNs()
+                            if net.writeAllFd(nfd3, reqWire) > 0 {
+                                asyncio.loopAdd(loopId, nfd3, 1, si)
+                            } else {
+                                net.closeFd(nfd3)
+                                st.fd = -1
+                                st.done = true
+                                activeSlots -= 1
+                                errCnt += 1
+                            }
+                        } else {
+                            st.fd = -1
+                            st.done = true
+                            activeSlots -= 1
+                            errCnt += 1
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    asyncio.loopClose(loopId)
+    markWorkerDone(activeAtom, endNsAtom)
+    return str(okCnt) + "|" + str(errCnt) + "|" + str(bytesTot) + "|" + latBuf.str()
+}
+
+## Multiplexed asyncio SSE streaming worker (one connection per stream) driving `slotCount` concurrent streams per upflow thread.
+## @param host Target IPv4 host.
+## @param port Target TCP port.
+## @param reqPath SSE endpoint path and query.
+## @param minBytes Minimum expected SSE payload bytes.
+## @param slotCount Number of simultaneous SSE streams multiplexed by this worker.
+## @param nextAtom Shared atomic request counter handle.
+## @param totalReqs Global stream budget.
+## @param activeAtom Shared atomic active-worker counter.
+## @param endNsAtom Shared atomic end-timestamp handle.
+## @returns Encoded summary `"ok|err|bytes|lat1,lat2,..."`.
+func httpSseAsyncWorker(host: str, port: int, reqPath: str, minBytes: int, slotCount: int, nextAtom: int, totalReqs: int, activeAtom: int, endNsAtom: int) -> str {
+    reqWire = "GET " + reqPath + " HTTP/1.1\r\nHost: " + host + ":" + str(port) + "\r\nConnection: close\r\n\r\n"
+    loopId = asyncio.loopNew()
+    slots = list<ClientSlot>()
+    okCnt = 0
+    errCnt = 0
+    bytesTot = 0
+    latBuf = StrBuf()
+    activeSlots = 0
+
+    for si in range(slotCount) {
+        st = ClientSlot()
+        slots.push(st)
+        idx = atomic.add(nextAtom, 1)
+        if idx > totalReqs {
+            st.done = true
+            continue
+        }
+        st.t0 = time.nowNs()
+        fd = net.connect(host, port)
+        if fd < 0 {
+            errCnt += 1
+            st.done = true
+            continue
+        }
+        net.setNonBlocking(fd, true)
+        if net.writeAllFd(fd, reqWire) < 0 {
+            net.closeFd(fd)
+            errCnt += 1
+            st.done = true
+            continue
+        }
+        st.fd = fd
+        asyncio.loopAdd(loopId, fd, 1, si)
+        activeSlots += 1
+    }
+
+    while activeSlots > 0 {
+        nEv = asyncio.loopWait(loopId, 50)
+        for ei in range(nEv) {
+            si = asyncio.loopEventTag(loopId, ei)
+            if si < 0 || si >= slotCount { continue }
+            st = slots[si]
+            if st.done || st.fd < 0 { continue }
+
+            eofHit = false
+            while true {
+                ch = net.readFd(st.fd, 65536)
+                rc = net.lastStatus()
+                if rc == -2 { break }
+                if rc == 0 || rc == -1 {
+                    eofHit = true
+                    break
+                }
+                if len(st.buf) == 0 { st.buf = ch }
+                else { st.buf = st.buf + ch }
+                if st.hdrEnd < 0 { st.hdrEnd = findHdrSep(st.buf) }
+            }
+
+            if eofHit {
+                dt = time.nowNs() - st.t0
+                asyncio.loopDel(loopId, st.fd)
+                net.closeFd(st.fd)
+                st.fd = -1
+
+                blen = -1
+                if st.hdrEnd >= 0 && isStatus200(st.buf) {
+                    blen = len(st.buf) - (st.hdrEnd + 4)
+                }
+                if blen < minBytes {
+                    errCnt += 1
+                } else {
+                    okCnt += 1
+                    bytesTot += blen
+                    if okCnt > 1 { latBuf.append(",") }
+                    latBuf.append(str(dt))
+                }
+
+                idxNext = atomic.add(nextAtom, 1)
+                if idxNext > totalReqs {
+                    st.done = true
+                    activeSlots -= 1
+                } else {
+                    st.resetHttp()
+                    st.t0 = time.nowNs()
+                    nfd = net.connect(host, port)
+                    if nfd >= 0 {
+                        net.setNonBlocking(nfd, true)
+                        if net.writeAllFd(nfd, reqWire) > 0 {
+                            st.fd = nfd
+                            asyncio.loopAdd(loopId, nfd, 1, si)
+                        } else {
+                            net.closeFd(nfd)
+                            errCnt += 1
+                            st.done = true
+                            activeSlots -= 1
+                        }
+                    } else {
+                        errCnt += 1
+                        st.done = true
+                        activeSlots -= 1
+                    }
+                }
+            }
+        }
+    }
+
+    asyncio.loopClose(loopId)
+    markWorkerDone(activeAtom, endNsAtom)
+    return str(okCnt) + "|" + str(errCnt) + "|" + str(bytesTot) + "|" + latBuf.str()
+}
+
+## Builds a masked RFC 6455 client WebSocket text frame for a 64-byte payload.
+## @param payload 64-byte ASCII payload string.
+## @returns Wire-formatted masked client WebSocket frame.
+func buildMaskedWsTextFrame(payload: str) -> str {
+    n = len(payload)
+    sp = payload.readN(0, n)
+    sb = StrBuf()
+    sb.appendByte(byte(129))
+    sb.appendByte(byte(128 | n))
+    m0 = 55
+    m1 = 250
+    m2 = 33
+    m3 = 61
+    sb.appendByte(byte(m0))
+    sb.appendByte(byte(m1))
+    sb.appendByte(byte(m2))
+    sb.appendByte(byte(m3))
+    for i in range(n) {
+        mk = m0
+        r4 = i & 3
+        if r4 == 1 { mk = m1 }
+        else if r4 == 2 { mk = m2 }
+        else if r4 == 3 { mk = m3 }
+        sb.appendByte(byte(sp.byteAt(i) ^ mk))
+    }
+    return sb.str()
+}
+
+## Multiplexed asyncio RFC 6455 WebSocket echo worker driving `slotCount` persistent connections per upflow thread.
+## @param host Target IPv4 host.
+## @param port Target TCP port.
+## @param wsPath WebSocket upgrade path.
+## @param slotCount Number of simultaneous persistent WebSocket connections in this worker.
+## @param msgsPerConn Number of echo round-trips per connection.
+## @param activeAtom Shared atomic active-worker counter.
+## @param endNsAtom Shared atomic end-timestamp handle.
+## @returns Encoded summary `"ok|err|bytes|lat1,lat2,..."`.
+func wsEchoAsyncWorker(host: str, port: int, wsPath: str, slotCount: int, msgsPerConn: int, activeAtom: int, endNsAtom: int) -> str {
+    payload = "uplift-socket-benchmark-payload-0123456789abcdef0123456789abcdef"
+    frame = buildMaskedWsTextFrame(payload)
+    expectedFrameLen = 2 + len(payload)
+    hs = "GET " + wsPath + " HTTP/1.1\r\nHost: " + host + ":" + str(port) + "\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n"
+
+    loopId = asyncio.loopNew()
+    slots = list<ClientSlot>()
+    okCnt = 0
+    errCnt = 0
+    bytesTot = 0
+    latBuf = StrBuf()
+    activeSlots = 0
+
+    for si in range(slotCount) {
+        st = ClientSlot()
+        slots.push(st)
+        fd = net.connect(host, port)
+        if fd < 0 {
+            errCnt += msgsPerConn
+            st.done = true
+            continue
+        }
+        if net.writeAllFd(fd, hs) < 0 {
+            net.closeFd(fd)
+            errCnt += msgsPerConn
+            st.done = true
+            continue
+        }
+        hsBuf = ""
+        while findHdrSep(hsBuf) < 0 {
+            c = net.readFd(fd, 4096)
+            if len(c) == 0 { break }
+            hsBuf = hsBuf + c
+        }
+        if !hsBuf.contains("101") {
+            net.closeFd(fd)
+            errCnt += msgsPerConn
+            st.done = true
+            continue
+        }
+        sep = findHdrSep(hsBuf)
+        if sep >= 0 && sep + 4 < len(hsBuf) {
+            st.buf = hsBuf.readN(sep + 4, len(hsBuf) - (sep + 4)).toStr()
+        }
+        net.setNonBlocking(fd, true)
+        st.fd = fd
+        st.remMsgs = msgsPerConn
+        st.t0 = time.nowNs()
+        if net.writeAllFd(fd, frame) < 0 {
+            net.closeFd(fd)
+            st.fd = -1
+            st.done = true
+            errCnt += msgsPerConn
+            continue
+        }
+        asyncio.loopAdd(loopId, fd, 1, si)
+        activeSlots += 1
+    }
+
+    while activeSlots > 0 {
+        nEv = asyncio.loopWait(loopId, 50)
+        for ei in range(nEv) {
+            si = asyncio.loopEventTag(loopId, ei)
+            if si < 0 || si >= slotCount { continue }
+            st = slots[si]
+            if st.done || st.fd < 0 { continue }
+
+            closed = false
+            while true {
+                ch = net.readFd(st.fd, 4096)
+                rc = net.lastStatus()
+                if rc == -2 { break }
+                if rc == 0 || rc == -1 {
+                    closed = true
+                    break
+                }
+                if len(st.buf) == 0 { st.buf = ch }
+                else { st.buf = st.buf + ch }
+                if len(st.buf) >= expectedFrameLen { break }
+            }
+
+            if len(st.buf) >= expectedFrameLen {
+                dt = time.nowNs() - st.t0
+                if len(st.buf) == expectedFrameLen { st.buf = "" }
+                else { st.buf = st.buf.readN(expectedFrameLen, len(st.buf) - expectedFrameLen).toStr() }
+                okCnt += 1
+                bytesTot += len(payload)
+                if okCnt > 1 { latBuf.append(",") }
+                latBuf.append(str(dt))
+                st.remMsgs -= 1
+
+                if st.remMsgs <= 0 {
+                    asyncio.loopDel(loopId, st.fd)
+                    net.closeFd(st.fd)
+                    st.fd = -1
+                    st.done = true
+                    activeSlots -= 1
+                } else {
+                    st.t0 = time.nowNs()
+                    if net.writeAllFd(st.fd, frame) < 0 {
+                        asyncio.loopDel(loopId, st.fd)
+                        net.closeFd(st.fd)
+                        st.fd = -1
+                        st.done = true
+                        activeSlots -= 1
+                        errCnt += st.remMsgs
+                    }
+                }
+            } else if closed {
+                asyncio.loopDel(loopId, st.fd)
+                net.closeFd(st.fd)
+                st.fd = -1
+                st.done = true
+                activeSlots -= 1
+                errCnt += st.remMsgs
+            }
+        }
+    }
+
+    asyncio.loopClose(loopId)
+    markWorkerDone(activeAtom, endNsAtom)
+    return str(okCnt) + "|" + str(errCnt) + "|" + str(bytesTot) + "|" + latBuf.str()
+}
+
+## Multiplexed asyncio raw TCP 64-byte echo worker driving `slotCount` persistent connections per upflow thread.
+## @param host Target IPv4 host.
+## @param port Target TCP port.
+## @param slotCount Number of simultaneous persistent TCP connections in this worker.
+## @param msgsPerConn Number of echo round-trips per connection.
+## @param activeAtom Shared atomic active-worker counter.
+## @param endNsAtom Shared atomic end-timestamp handle.
+## @returns Encoded summary `"ok|err|bytes|lat1,lat2,..."`.
+func tcpEchoAsyncWorker(host: str, port: int, slotCount: int, msgsPerConn: int, activeAtom: int, endNsAtom: int) -> str {
+    payload = "uplift-socket-benchmark-payload-0123456789abcdef0123456789abcdef"
+    need = len(payload)
+    loopId = asyncio.loopNew()
+    slots = list<ClientSlot>()
+    okCnt = 0
+    errCnt = 0
+    bytesTot = 0
+    latBuf = StrBuf()
+    activeSlots = 0
+
+    for si in range(slotCount) {
+        st = ClientSlot()
+        slots.push(st)
+        fd = net.connect(host, port)
+        if fd < 0 {
+            errCnt += msgsPerConn
+            st.done = true
+            continue
+        }
+        net.setNonBlocking(fd, true)
+        st.fd = fd
+        st.remMsgs = msgsPerConn
+        st.t0 = time.nowNs()
+        if net.writeAllFd(fd, payload) < 0 {
+            net.closeFd(fd)
+            st.fd = -1
+            st.done = true
+            errCnt += msgsPerConn
+            continue
+        }
+        asyncio.loopAdd(loopId, fd, 1, si)
+        activeSlots += 1
+    }
+
+    while activeSlots > 0 {
+        nEv = asyncio.loopWait(loopId, 50)
+        for ei in range(nEv) {
+            si = asyncio.loopEventTag(loopId, ei)
+            if si < 0 || si >= slotCount { continue }
+            st = slots[si]
+            if st.done || st.fd < 0 { continue }
+
+            closed = false
+            while true {
+                ch = net.readFd(st.fd, 4096)
+                rc = net.lastStatus()
+                if rc == -2 { break }
+                if rc == 0 || rc == -1 {
+                    closed = true
+                    break
+                }
+                if len(st.buf) == 0 { st.buf = ch }
+                else { st.buf = st.buf + ch }
+                if len(st.buf) >= need { break }
+            }
+
+            if len(st.buf) >= need {
+                dt = time.nowNs() - st.t0
+                if len(st.buf) == need { st.buf = "" }
+                else { st.buf = st.buf.readN(need, len(st.buf) - need).toStr() }
+                okCnt += 1
+                bytesTot += need
+                if okCnt > 1 { latBuf.append(",") }
+                latBuf.append(str(dt))
+                st.remMsgs -= 1
+
+                if st.remMsgs <= 0 {
+                    asyncio.loopDel(loopId, st.fd)
+                    net.closeFd(st.fd)
+                    st.fd = -1
+                    st.done = true
+                    activeSlots -= 1
+                } else {
+                    st.t0 = time.nowNs()
+                    if net.writeAllFd(st.fd, payload) < 0 {
+                        asyncio.loopDel(loopId, st.fd)
+                        net.closeFd(st.fd)
+                        st.fd = -1
+                        st.done = true
+                        activeSlots -= 1
+                        errCnt += st.remMsgs
+                    }
+                }
+            } else if closed {
+                asyncio.loopDel(loopId, st.fd)
+                net.closeFd(st.fd)
+                st.fd = -1
+                st.done = true
+                activeSlots -= 1
+                errCnt += st.remMsgs
+            }
+        }
+    }
+
+    asyncio.loopClose(loopId)
+    markWorkerDone(activeAtom, endNsAtom)
+    return str(okCnt) + "|" + str(errCnt) + "|" + str(bytesTot) + "|" + latBuf.str()
+}
+
+## Multiplexed asyncio one-shot 64-byte TCP stream return worker (for nginx stream module).
+## @param host Target IPv4 host.
+## @param port Target TCP port.
+## @param slotCount Number of simultaneous sockets in this worker.
+## @param msgsPerConn Number of connections per slot.
+## @param activeAtom Shared atomic active-worker counter.
+## @param endNsAtom Shared atomic end-timestamp handle.
+## @returns Encoded summary `"ok|err|bytes|lat1,lat2,..."`.
+func tcpReturnAsyncWorker(host: str, port: int, slotCount: int, msgsPerConn: int, activeAtom: int, endNsAtom: int) -> str {
+    loopId = asyncio.loopNew()
+    slots = list<ClientSlot>()
+    okCnt = 0
+    errCnt = 0
+    bytesTot = 0
+    latBuf = StrBuf()
+    activeSlots = 0
+
+    for si in range(slotCount) {
+        st = ClientSlot()
+        st.remMsgs = msgsPerConn
+        slots.push(st)
+        st.t0 = time.nowNs()
+        fd = net.connect(host, port)
+        if fd < 0 {
+            errCnt += msgsPerConn
+            st.done = true
+            continue
+        }
+        net.setNonBlocking(fd, true)
+        st.fd = fd
+        asyncio.loopAdd(loopId, fd, 1, si)
+        activeSlots += 1
+    }
+
+    while activeSlots > 0 {
+        nEv = asyncio.loopWait(loopId, 50)
+        for ei in range(nEv) {
+            si = asyncio.loopEventTag(loopId, ei)
+            if si < 0 || si >= slotCount { continue }
+            st = slots[si]
+            if st.done || st.fd < 0 { continue }
+
+            eofHit = false
+            while true {
+                ch = net.readFd(st.fd, 256)
+                rc = net.lastStatus()
+                if rc == -2 { break }
+                if rc == 0 || rc == -1 {
+                    eofHit = true
+                    break
+                }
+                if len(st.buf) == 0 { st.buf = ch }
+                else { st.buf = st.buf + ch }
+                if len(st.buf) >= 64 {
+                    eofHit = true
+                    break
+                }
+            }
+
+            if eofHit {
+                dt = time.nowNs() - st.t0
+                asyncio.loopDel(loopId, st.fd)
+                net.closeFd(st.fd)
+                st.fd = -1
+                if len(st.buf) >= 64 {
+                    okCnt += 1
+                    bytesTot += len(st.buf)
+                    if okCnt > 1 { latBuf.append(",") }
+                    latBuf.append(str(dt))
+                } else {
+                    errCnt += 1
+                }
+                st.buf = ""
+                st.remMsgs -= 1
+                if st.remMsgs <= 0 {
+                    st.done = true
+                    activeSlots -= 1
+                } else {
+                    st.t0 = time.nowNs()
+                    nfd = net.connect(host, port)
+                    if nfd >= 0 {
+                        net.setNonBlocking(nfd, true)
+                        st.fd = nfd
+                        asyncio.loopAdd(loopId, nfd, 1, si)
+                    } else {
+                        errCnt += st.remMsgs
+                        st.done = true
+                        activeSlots -= 1
+                    }
+                }
+            }
+        }
+    }
+
+    asyncio.loopClose(loopId)
+    markWorkerDone(activeAtom, endNsAtom)
+    return str(okCnt) + "|" + str(errCnt) + "|" + str(bytesTot) + "|" + latBuf.str()
+}
+
+## Computes a percentile latency in microseconds from a sorted list of nanosecond samples.
+## @param sortedNs Sorted nanosecond latency samples.
+## @param pctNum Percentile numerator out of 100 (e.g. `50`, `95`, `99`).
+## @returns Latency in microseconds.
+func percentileUs(sortedNs: list<int>, pctNum: int) -> float {
+    n = len(sortedNs)
+    if n == 0 { return 0.0 }
+    idx = ((n - 1) * pctNum) / 100
+    if idx < 0 { idx = 0 }
+    if idx >= n { idx = n - 1 }
+    return float(sortedNs[idx]) / 1000.0
+}
+
+func main() {
+    args = os.args()
+    mode = "rest"
+    host = "127.0.0.1"
+    port = 8080
+    reqPath = "/api/json"
+    totalReqs = 10000
+    conc = 32
+    minBytes = 10
+    pid = 0
+    cooldownMs = 1200
+
+    i = 1
+    while i < len(args) {
+        a = args[i]
+        if a == "--mode" && i + 1 < len(args) { i += 1; mode = args[i] }
+        else if a == "--host" && i + 1 < len(args) { i += 1; host = args[i] }
+        else if a == "--port" && i + 1 < len(args) { i += 1; port = args[i].toInt() }
+        else if a == "--path" && i + 1 < len(args) { i += 1; reqPath = args[i] }
+        else if a == "-n" && i + 1 < len(args) { i += 1; totalReqs = args[i].toInt() }
+        else if a == "-c" && i + 1 < len(args) { i += 1; conc = args[i].toInt() }
+        else if a == "--min-bytes" && i + 1 < len(args) { i += 1; minBytes = args[i].toInt() }
+        else if a == "--pid" && i + 1 < len(args) { i += 1; pid = args[i].toInt() }
+        else if a == "--cooldown-ms" && i + 1 < len(args) { i += 1; cooldownMs = args[i].toInt() }
+        i += 1
+    }
+
+    # Warmup for HTTP modes
+    if mode == "rest" || mode == "file" {
+        wfd = net.connect(host, port)
+        if wfd >= 0 {
+            wReq = "GET " + reqPath + " HTTP/1.1\r\nHost: " + host + ":" + str(port) + "\r\nConnection: keep-alive\r\n\r\n"
+            for wi in range(25) {
+                if net.writeAllFd(wfd, wReq) > 0 {
+                    readHttpResponseBlocking(wfd)
+                }
+            }
+            net.closeFd(wfd)
+        }
+    }
+
+    baseRss = procTreeRssBytes(pid)
+    peakRss = baseRss
+
+    numThreads = 8
+    if conc < numThreads { numThreads = conc }
+    if numThreads < 1 { numThreads = 1 }
+
+    baseSlots = conc / numThreads
+    remSlots = conc % numThreads
+    perConn = totalReqs / conc
+    if perConn < 1 { perConn = 1 }
+
+    nextAtom = atomic.new(0)
+    activeAtom = atomic.new(numThreads)
+    tStart = time.nowNs()
+    endNsAtom = atomic.new(tStart)
+    flows = list<upflow<str>>()
+
+    for ti in range(numThreads) {
+        sc = baseSlots
+        if ti < remSlots { sc += 1 }
+        if mode == "rest" || mode == "file" {
+            flows.push(up httpKeepAliveAsyncWorker(host, port, reqPath, minBytes, sc, nextAtom, totalReqs, activeAtom, endNsAtom))
+        } else if mode == "sse" {
+            flows.push(up httpSseAsyncWorker(host, port, reqPath, minBytes, sc, nextAtom, totalReqs, activeAtom, endNsAtom))
+        } else if mode == "ws" {
+            flows.push(up wsEchoAsyncWorker(host, port, reqPath, sc, perConn, activeAtom, endNsAtom))
+        } else if mode == "tcp" {
+            flows.push(up tcpEchoAsyncWorker(host, port, sc, perConn, activeAtom, endNsAtom))
+        } else if mode == "tcp-return" {
+            flows.push(up tcpReturnAsyncWorker(host, port, sc, perConn, activeAtom, endNsAtom))
+        }
+    }
+
+    # Poll process-tree RSS on the main thread while all asyncio upflow workers run concurrently
+    while atomic.load(activeAtom) > 0 {
+        {
+            cur = procTreeRssBytes(pid)
+            if cur > peakRss { peakRss = cur }
+        }
+        time.sleepMs(15)
+    }
+
+    wallNs = atomic.load(endNsAtom) - tStart
+    if wallNs <= 0 { wallNs = time.nowNs() - tStart }
+    wallMs = float(wallNs) / 1000000.0
+
+    totalOk = 0
+    totalErr = 0
+    totalBytes = 0
+    allLats = list<int>()
+    sumNs = 0
+
+    for fi in range(len(flows)) {
+        resS = down flows[fi]
+        p1 = resS.indexOf("|")
+        if p1 < 0 { continue }
+        rem1 = resS.readN(p1 + 1, len(resS) - p1 - 1).toStr()
+        p2 = rem1.indexOf("|")
+        rem2 = rem1.readN(p2 + 1, len(rem1) - p2 - 1).toStr()
+        p3 = rem2.indexOf("|")
+
+        totalOk += resS.readN(0, p1).toStr().toInt()
+        totalErr += rem1.readN(0, p2).toStr().toInt()
+        totalBytes += rem2.readN(0, p3).toStr().toInt()
+        latsStr = rem2.readN(p3 + 1, len(rem2) - p3 - 1).toStr()
+        if len(latsStr) > 0 {
+            sp = latsStr.readN(0, len(latsStr))
+            ln = len(latsStr)
+            pos = 0
+            while pos < ln {
+                cm = sp.indexOfByte(44, pos)
+                end = cm
+                if end < 0 { end = ln }
+                if end > pos {
+                    v = sp.readN(pos, end - pos).toInt()
+                    allLats.push(v)
+                    sumNs += v
+                }
+                pos = end + 1
+            }
+        }
+    }
+
+    time.sleepMs(cooldownMs)
+    postRss = procTreeRssBytes(pid)
+    if peakRss < baseRss { peakRss = baseRss }
+
+    atomic.free(activeAtom)
+    atomic.free(endNsAtom)
+    atomic.free(nextAtom)
+
+    allLats.sort()
+    avgUs = 0.0
+    if len(allLats) > 0 {
+        avgUs = float(sumNs) / float(len(allLats)) / 1000.0
+    }
+    rps = 0.0
+    if wallMs > 0.0 {
+        rps = float(len(allLats)) / (wallMs / 1000.0)
+    }
+
+    mbDiv = 1048576.0
+    baseMB = float(baseRss) / mbDiv
+    peakMB = float(peakRss) / mbDiv
+    postMB = float(postRss) / mbDiv
+    reclMB = peakMB - postMB
+    if reclMB < 0.0 { reclMB = 0.0 }
+    growthMB = peakMB - baseMB
+    reclPct = 0.0
+    if growthMB > 0.05 {
+        reclPct = (reclMB / growthMB) * 100.0
+        if reclPct > 100.0 { reclPct = 100.0 }
+    } else if peakMB > 0.0 {
+        reclPct = 100.0
+    }
+
+    p50 = percentileUs(allLats, 50)
+    p95 = percentileUs(allLats, 95)
+    p99 = percentileUs(allLats, 99)
+
+    out = StrBuf()
+    out.append("{\"scenario\":\"" + mode + "\"")
+    out.append(",\"requests\":" + str(totalOk))
+    out.append(",\"errors\":" + str(totalErr))
+    out.append(",\"bytes_transferred\":" + str(totalBytes))
+    out.append(",\"wall_ms\":" + wallMs.toFloat(2))
+    out.append(",\"rps\":" + rps.toFloat(2))
+    out.append(",\"avg_lat_us\":" + avgUs.toFloat(2))
+    out.append(",\"p50_lat_us\":" + p50.toFloat(2))
+    out.append(",\"p95_lat_us\":" + p95.toFloat(2))
+    out.append(",\"p99_lat_us\":" + p99.toFloat(2))
+    out.append(",\"base_rss_mb\":" + baseMB.toFloat(3))
+    out.append(",\"peak_rss_mb\":" + peakMB.toFloat(3))
+    out.append(",\"post_rss_mb\":" + postMB.toFloat(3))
+    out.append(",\"reclaimed_mb\":" + reclMB.toFloat(3))
+    out.append(",\"reclaim_pct\":" + reclPct.toFloat(1) + "}")
+    print(out.str())
+    io.flush()
+}

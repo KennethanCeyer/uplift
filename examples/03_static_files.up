@@ -1,0 +1,29 @@
+##! Example 03: Zero-copy static file server powered by kernel sendfile(2), ETag 304 caching, and Range 206 partial content.
+
+import os
+import file
+import newHttpServer from runtime.server
+
+func main() {
+    rootDir = "/tmp/uplift_static_demo"
+    file.mkdirAll(rootDir)
+    file.writeAll(rootDir + "/index.html", "<!doctype html><h1>uplift static server</h1>\n")
+    file.writeAll(rootDir + "/sample.txt", "Zero-copy sendfile(2) response from uplift.\n")
+
+    srv = newHttpServer("127.0.0.1", 8081, 4)
+    srv.config.staticRoot = rootDir
+    port = srv.bind()
+    if port < 0 {
+        print("Failed to bind 127.0.0.1:8081")
+        os.exit(1)
+    }
+
+    base = "http://127.0.0.1:" + str(port)
+    print("uplift static server listening on " + base + "/static/ (root=" + rootDir + ")")
+    print("Try:")
+    print("  curl -i " + base + "/static/sample.txt")
+    print("  curl -i -H 'Range: bytes=0-8' " + base + "/static/sample.txt")
+
+    srv.serveBlocking(true)
+    srv.release()
+}

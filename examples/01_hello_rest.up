@@ -1,0 +1,27 @@
+##! Example 01: Multi-worker REST API server with zero-copy HTTP parsing, path/query params, and JSON responses.
+
+import os
+import newHttpServer from runtime.server
+
+func main() {
+    workers = os.cpuCount()
+    if workers > 4 { workers = 4 }
+
+    srv = newHttpServer("127.0.0.1", 8080, workers)
+    port = srv.bind()
+    if port < 0 {
+        print("Failed to bind 127.0.0.1:8080")
+        os.exit(1)
+    }
+
+    base = "http://127.0.0.1:" + str(port)
+    print("uplift REST API listening on " + base + " (" + str(workers) + " workers)")
+    print("Try:")
+    print("  curl -s " + base + "/health")
+    print("  curl -s " + base + "/api/users/42?format=compact")
+    print("  curl -s -X POST " + base + "/api/echo -d '{\"hello\":\"uplift\"}'")
+    print("  curl -s " + base + "/api/routes")
+
+    srv.serveBlocking(true)
+    srv.release()
+}

@@ -1,0 +1,28 @@
+##! Example 06: Hierarchical cooperative cancellation with parent-child propagation and monotonic deadlines.
+
+import time
+import newCancelContext from core.cancel
+
+func main() {
+    # 1. Create a root server context and derive a request-scoped child with a 60ms deadline
+    rootCtx = newCancelContext()
+    reqCtx = rootCtx.deriveTimeout(60)
+    subCtx = reqCtx.deriveChild()
+
+    print("Initial: root=" + str(rootCtx.isCancelled()) + " req=" + str(reqCtx.isCancelled()) + " remainingMs=" + str(reqCtx.remainingMs()))
+
+    # 2. Wait for the request deadline to expire and observe automatic child propagation
+    time.sleepMs(75)
+    print("After 75ms: req=" + str(reqCtx.isCancelled()) + " reason=" + reqCtx.reason())
+    print("Child propagated: sub=" + str(subCtx.isCancelled()) + " reason=" + subCtx.reason())
+
+    # 3. Trigger explicit root shutdown cancellation with a diagnostic reason
+    req2 = rootCtx.deriveChild()
+    rootCtx.triggerWithReason("graceful_shutdown")
+    print("Root shutdown propagated to req2: cancelled=" + str(req2.isCancelled()) + " reason=" + req2.reason())
+
+    req2.release()
+    subCtx.release()
+    reqCtx.release()
+    rootCtx.release()
+}

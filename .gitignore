@@ -8,6 +8,8 @@
 
 # Benchmark temporary build outputs
 benchmarks/bench_driver
+benchmarks/run_benchmarks
+benchmarks/generate_charts
 benchmarks/results/*.tmp
 benchmarks/servers/actix/target/
 benchmarks/servers/fiber/fiber_srv

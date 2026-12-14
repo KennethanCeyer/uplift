@@ -1,0 +1,43 @@
+##! Example 02: Dynamic routing, RouteGroup prefixes, upquery route inspection, and composable MiddlewarePipeline.
+
+import Router, RouteGroup from routing.router
+import parseHttpRequest from protocol.http_parser
+import HttpResponse from protocol.http_codec
+import MiddlewarePipeline, MiddlewareContext from middleware.middleware
+
+func main() {
+    # 1. Build a router with static, parameterized, wildcard, and grouped routes
+    router = Router()
+    router.get("/health", 1)
+    api = RouteGroup(router, "/api/v1", "users")
+    api.get("/users/:id", 2)
+    api.post("/users", 3)
+    router.addRoute("GET", "/assets/*filepath", 4, "static", 1)
+
+    # 2. Match an incoming path and inspect extracted parameters
+    m = router.matchRoute("GET", "/api/v1/users/42")
+    print("Matched handler=" + str(m.handlerId) + " id=" + m.params["id"])
+
+    # 3. Inspect registered GET routes declaratively via upquery
+    getRoutes = router.routesForMethod("GET")
+    print("GET routes (" + str(len(getRoutes)) + "):")
+    for i in range(len(getRoutes)) {
+        r = getRoutes[i]
+        print("  " + r.method + " " + r.pattern + " [" + r.tag + "]")
+    }
+
+    # 4. Run a parsed HTTP/1.1 request through the chainable middleware pipeline
+    raw = "GET /api/v1/users/42?format=compact HTTP/1.1\r\nHost: localhost\r\n\r\n"
+    req = parseHttpRequest(raw, 1048576)
+    res = HttpResponse()
+    ctx = MiddlewareContext(req, res, "127.0.0.1")
+
+    pipe = MiddlewarePipeline().withCors("*").withRateLimit(100, 60000)
+    if pipe.runBefore(ctx) {
+        ctx.res.status(200).json("{\"id\":\"42\",\"name\":\"alice\"}")
+    }
+    rec = pipe.runAfter(ctx, len(ctx.res.body))
+    hdrs = ctx.res.formatHeaderBlock(len(ctx.res.body))
+    print("\nRecorded telemetry: status=" + str(rec.status) + " bytes=" + str(rec.bytesSent))
+    print("Wire response:\n" + hdrs + ctx.res.body)
+}
