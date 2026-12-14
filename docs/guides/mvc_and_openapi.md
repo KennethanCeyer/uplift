@@ -8,7 +8,7 @@
 import UpliftApp from app.app
 import Context from app.context
 
-@MiddlewareDef("auth")
+@middlewareDef("auth")
 func requireToken(c: Context) -> nil {
     tok = c.header("x-api-token")
     if tok == "" {
@@ -18,35 +18,35 @@ func requireToken(c: Context) -> nil {
     c.setLocal("caller", tok)
 }
 
-@ApiInfo(title = "Tasks API", version = "1.0.0", server = "http://127.0.0.1:8080")
-@RouteGroup("/api/v1", tag = "api")
-@Middleware("auth")
-@RateLimit(120)
+@apiInfo(title = "Tasks API", version = "1.0.0", server = "http://127.0.0.1:8080")
+@routeGroup("/api/v1", tag = "api")
+@middleware("auth")
+@rateLimit(120)
 class ApiV1Group {}
 
-@RouteGroup("/tasks", parent = ApiV1Group, tag = "tasks")
+@routeGroup("/tasks", parent = ApiV1Group, tag = "tasks")
 class TasksRoutes {
-    @Get("/")
-    @ApiSummary("List tasks")
+    @get("/")
+    @apiSummary("List tasks")
     func list(c: Context) -> nil {
         c.json("{\"caller\":\"" + c.local("caller", "") + "\",\"items\":[]}")
     }
 
-    @Get("/:id")
-    @ApiSummary("Get task by ID")
+    @get("/:id")
+    @apiSummary("Get task by ID")
     func getOne(c: Context) -> nil {
         c.json("{\"id\":\"" + c.param("id") + "\",\"format\":\"" + c.query("format", "full") + "\"}")
     }
 
-    @Post("/")
-    @ApiSummary("Create task")
+    @post("/")
+    @apiSummary("Create task")
     func create(c: Context) -> nil {
         title = c.jsonBody().get("title").asStr()
         c.status(201).json("{\"title\":\"" + title + "\"}")
     }
 }
 
-@Get("/health")
+@get("/health")
 func health(c: Context) -> nil {
     c.json("{\"status\":\"ok\"}")
 }
@@ -67,25 +67,25 @@ func main() {
 
 | Decorator | Target | Purpose |
 | --- | --- | --- |
-| `@RouteGroup("/prefix", parent = ParentGroup, tag = "...")` | `class` | Declares a route group. When `parent` is set, inherits the parent's path prefix, `@Middleware` stack (outer-to-inner), and `@RateLimit`. |
-| `@Controller("/prefix")` | `class` | Alias for `@RouteGroup` for MVC-style controllers. |
-| `@Get`, `@Post`, `@Put`, `@Delete`, `@Patch`, `@Head`, `@Options` | `method`, `func` | Maps a method inside a `@RouteGroup` or a standalone top-level function (`@Get("/ping", group = ApiV1Group)` optional) to an HTTP route. |
-| `@MiddlewareDef("name")` | `func` | Registers a reusable middleware `func(c: Context) -> nil` referenced by `@Middleware("name")`. |
-| `@Middleware("name")` | `class`, `method`, `func` | Attaches named middleware at route-group or endpoint scope. |
-| `@Before` / `@After` | `func` | Global lifecycle hooks executed before route matching and after response handling. |
-| `@RateLimit(120)` | `class`, `method`, `func` | Enforces per-minute fixed-window rate limits (method overrides group). |
+| `@routeGroup("/prefix", parent = ParentGroup, tag = "...")` | `class` | Declares a route group. When `parent` is set, inherits the parent's path prefix, `@middleware` stack (outer-to-inner), and `@rateLimit`. |
+| `@controller("/prefix")` | `class` | Alias for `@routeGroup` for MVC-style controllers. |
+| `@get`, `@post`, `@put`, `@delete`, `@patch`, `@head`, `@options` | `method`, `func` | Maps a method inside a `@routeGroup` or a standalone top-level function (`@get("/ping", group = ApiV1Group)` optional) to an HTTP route. |
+| `@middlewareDef("name")` | `func` | Registers a reusable middleware `func(c: Context) -> nil` referenced by `@middleware("name")`. |
+| `@middleware("name")` | `class`, `method`, `func` | Attaches named middleware at route-group or endpoint scope. |
+| `@before` / `@after` | `func` | Global lifecycle hooks executed before route matching and after response handling. |
+| `@rateLimit(120)` | `class`, `method`, `func` | Enforces per-minute fixed-window rate limits (method overrides group). |
 
 ### OpenAPI 3.1.0 Metadata
 
 | Decorator | Target | Purpose |
 | --- | --- | --- |
-| `@ApiInfo(title = ..., version = ..., description = ..., server = ...)` | `class` | Sets top-level OpenAPI `info` and `servers` metadata. |
-| `@ApiTag("name", description = ...)` | `class`, `method`, `func` | Groups endpoints under an OpenAPI tag. |
-| `@ApiSummary("...", description = "...")` | `method`, `func` | Sets operation `summary` and optional `description`. |
-| `@ApiParam(name = ..., in = ..., type = ..., required = ..., example = ...)` | `method`, `func` | Documents path, query, or header parameters (`:param` path segments are also auto-inferred). |
-| `@ApiRequestBody(schema = Dto, required = true)` | `method`, `func` | Links a JSON request body to `components.schemas`. |
-| `@ApiResponse(status = 200, schema = Dto, description = ...)` | `method`, `func` | Documents a response status code and schema (use `"Dto[]"` for arrays). |
-| `@ApiSchema(description = ...)` / `@SchemaField(...)` | `class` / `field` | Generates JSON Schema 2020-12 definitions under `components.schemas`. |
+| `@apiInfo(title = ..., version = ..., description = ..., server = ...)` | `class` | Sets top-level OpenAPI `info` and `servers` metadata. |
+| `@apiTag("name", description = ...)` | `class`, `method`, `func` | Groups endpoints under an OpenAPI tag. |
+| `@apiSummary("...", description = "...")` | `method`, `func` | Sets operation `summary` and optional `description`. |
+| `@apiParam(name = ..., in = ..., type = ..., required = ..., example = ...)` | `method`, `func` | Documents path, query, or header parameters (`:param` path segments are also auto-inferred). |
+| `@apiRequestBody(schema = Dto, required = true)` | `method`, `func` | Links a JSON request body to `components.schemas`. |
+| `@apiResponse(status = 200, schema = Dto, description = ...)` | `method`, `func` | Documents a response status code and schema (use `"Dto[]"` for arrays). |
+| `@apiSchema(description = ...)` / `@schemaField(...)` | `class` / `field` | Generates JSON Schema 2020-12 definitions under `components.schemas`. |
 
 ## Fluent Programmatic Route Groups
 

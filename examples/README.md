@@ -10,7 +10,7 @@ Each example is self-contained and runs directly with `up run` from the reposito
 | 04 | [04_sse_stream.up](./04_sse_stream.up) | `side` coroutine SSE streaming | `up run examples/04_sse_stream.up` |
 | 05 | [05_websocket_tcp.up](./05_websocket_tcp.up) | Raw TCP echo and RFC 6455 WebSocket | `up run examples/05_websocket_tcp.up` |
 | 06 | [06_cancellation.up](./06_cancellation.up) | Hierarchical tokens and deadlines | `up run examples/06_cancellation.up` |
-| 07 | [07_mvc_rest_openapi.up](./07_mvc_rest_openapi.up) | Declarative `@Controller` MVC REST & OpenAPI 3.1.0 | `UP_PATH=src up run examples/07_mvc_rest_openapi.up` |
+| 07 | [07_mvc_rest_openapi.up](./07_mvc_rest_openapi.up) | Declarative `@controller` MVC REST & OpenAPI 3.1.0 | `UP_PATH=src up run examples/07_mvc_rest_openapi.up` |
 
 ## Quick Verification
 

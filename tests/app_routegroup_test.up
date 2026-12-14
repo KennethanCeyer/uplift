@@ -1,4 +1,4 @@
-##! Unit and live multi-worker integration tests for `UpliftApp`, `Context`, nested `@RouteGroup`, `@MiddlewareDef`, `@Before`/`@After`, and fluent `AppGroup`.
+##! Unit and live multi-worker integration tests for `UpliftApp`, `Context`, nested `@routeGroup`, `@middlewareDef`, `@before`/`@after`, and fluent `AppGroup`.
 
 import mock
 import json
@@ -9,21 +9,21 @@ import UpliftApp from app.app
 import Context from app.context
 import TestRequest, TestClient from testing.testing
 
-## Global `@Before` lifecycle hook recording every request path.
-@Before
+## Global `@before` lifecycle hook recording every request path.
+@before
 func traceBefore(c: Context) -> nil {
     mock.record("app.before", c.method() + " " + c.path())
     c.setHeader("X-Trace", "ok")
 }
 
-## Global `@After` lifecycle hook recording final status.
-@After
+## Global `@after` lifecycle hook recording final status.
+@after
 func traceAfter(c: Context) -> nil {
     mock.record("app.after", str(c.res.statusCode))
 }
 
-## Reusable auth middleware declared via `@MiddlewareDef`.
-@MiddlewareDef("require-token")
+## Reusable auth middleware declared via `@middlewareDef`.
+@middlewareDef("require-token")
 func mwRequireToken(c: Context) -> nil {
     tok = c.header("x-token")
     if tok != c.config("expectedToken", "secret") {
@@ -34,40 +34,40 @@ func mwRequireToken(c: Context) -> nil {
 }
 
 ## Secondary middleware demonstrating outer-to-inner group execution order.
-@MiddlewareDef("audit-tag")
+@middlewareDef("audit-tag")
 func mwAuditTag(c: Context) -> nil {
     c.setHeader("X-Group-Audit", "applied")
     mock.record("app.mw.order", "audit:" + c.local("user", "none"))
 }
 
 ## Parent route group defining `/api/v1` prefix, auth middleware, and rate limit.
-@ApiInfo(title = "UpliftApp Test API", version = "1.2.0", description = "Decorator route groups", server = "http://127.0.0.1:8080")
-@RouteGroup("/api/v1", tag = "v1")
-@Middleware("require-token")
-@RateLimit(100)
+@apiInfo(title = "UpliftApp Test API", version = "1.2.0", description = "Decorator route groups", server = "http://127.0.0.1:8080")
+@routeGroup("/api/v1", tag = "v1")
+@middleware("require-token")
+@rateLimit(100)
 class AppTestV1Group {}
 
 ## Nested child route group inheriting `/api/v1` prefix, `require-token` middleware, and rate limit.
-@RouteGroup("/users", parent = AppTestV1Group, tag = "users")
-@Middleware("audit-tag")
+@routeGroup("/users", parent = AppTestV1Group, tag = "users")
+@middleware("audit-tag")
 class AppTestUsersRoutes {
     ## Lists users.
-    @Get("/")
-    @ApiSummary("List users")
+    @get("/")
+    @apiSummary("List users")
     func list(c: Context) -> nil {
         c.json("{\"users\":[\"ada\"],\"caller\":\"" + c.local("user", "") + "\"}")
     }
 
     ## Fetches user by path param and query param.
-    @Get("/:id")
-    @ApiSummary("Get user")
+    @get("/:id")
+    @apiSummary("Get user")
     func getOne(c: Context) -> nil {
         c.json("{\"id\":\"" + c.param("id") + "\",\"q\":\"" + c.query("fmt", "full") + "\"}")
     }
 
     ## Creates a user from JSON body.
-    @Post("/")
-    @RateLimit(2)
+    @post("/")
+    @rateLimit(2)
     func create(c: Context) -> nil {
         jb = c.jsonBody()
         c.status(201).json("{\"created\":\"" + jb.get("name").asStr() + "\"}")
@@ -75,26 +75,26 @@ class AppTestUsersRoutes {
 }
 
 ## Standalone top-level route attached to a group via `group = AppTestV1Group`.
-@Get("/ping", group = AppTestV1Group)
-@ApiSummary("Grouped top-level ping")
+@get("/ping", group = AppTestV1Group)
+@apiSummary("Grouped top-level ping")
 func groupedTopPing(c: Context) -> nil {
     c.text("pong:" + c.local("user", ""))
 }
 
 ## Standalone public top-level route outside any auth group.
-@Get("/public/health")
+@get("/public/health")
 func publicHealth(c: Context) -> nil {
     c.json("{\"status\":\"ok\",\"env\":\"" + c.config("env", "dev") + "\"}")
 }
 
 ## Standalone SSE route using `c.sse(...)`.
-@Get("/public/stream")
+@get("/public/stream")
 func publicStream(c: Context) -> nil {
     c.sse("tick", 2)
 }
 
 ## Standalone route testing `Context` response helpers (redirect, html, noContent, writeRaw).
-@Get("/public/helpers")
+@get("/public/helpers")
 func publicHelpers(c: Context) -> nil {
     kind = c.query("kind", "html")
     if kind == "redirect" {
@@ -109,7 +109,7 @@ func publicHelpers(c: Context) -> nil {
 }
 
 ## Annotated handler mounted imperatively via fluent `app.group(...).group(...).get(...)`.
-@Handler
+@handler
 func fluentItemShow(c: Context) -> nil {
     c.json("{\"fluentId\":\"" + c.paramOr("id", "0") + "\",\"rawQ\":\"" + c.rawQuery() + "\"}")
 }
@@ -134,7 +134,7 @@ func driveAppLiveClient(port: int, cancelHandle: int) -> int {
     # CORS OPTIONS preflight
     cli.send(TestRequest("OPTIONS", "/api/v1/users")).assertStatus(204)
 
-    # Nested @RouteGroup inherits parent @Middleware("require-token")
+    # Nested @routeGroup inherits parent @middleware("require-token")
     cli.get("/api/v1/users").assertStatus(401).assertJsonStr("error", "unauthorized")
 
     authCli = TestClient("127.0.0.1", port).withHeader("X-Token", "top-secret")
@@ -150,7 +150,7 @@ func driveAppLiveClient(port: int, cancelHandle: int) -> int {
 
     authCli.get("/api/v1/ping").assertOk().assertBody("pong:top-secret")
 
-    # Method-level @RateLimit(2) overrides parent @RateLimit(100) across 2 workers (pigeonhole: <= 5 hits 429)
+    # Method-level @rateLimit(2) overrides parent @rateLimit(100) across 2 workers (pigeonhole: <= 5 hits 429)
     authCli.postJson("/api/v1/users", "{\"name\":\"a\"}").assertStatus(201).assertJsonStr("created", "a")
     saw429 = false
     for ri in range(5) {
@@ -201,7 +201,7 @@ func driveAppLiveClient(port: int, cancelHandle: int) -> int {
     return 1
 }
 
-test "in-process UpliftApp nested @RouteGroup middleware inheritance and fluent AppGroup" {
+test "in-process UpliftApp nested @routeGroup middleware inheritance and fluent AppGroup" {
     mock.resetAll()
     app = UpliftApp()
         .set("expectedToken", "k-123")
@@ -257,7 +257,7 @@ test "in-process UpliftApp nested @RouteGroup middleware inheritance and fluent 
     mock.resetAll()
 }
 
-test "live multi-worker UpliftApp server with nested @RouteGroup, SPA, SSE, and OpenAPI" {
+test "live multi-worker UpliftApp server with nested @routeGroup, SPA, SSE, and OpenAPI" {
     mock.resetAll()
     stDir = "/tmp/uplift_app_static_test"
     spaDir = "/tmp/uplift_app_spa_test"

@@ -79,13 +79,13 @@ curl -N "http://127.0.0.1:8080/events?count=5"
 
 ### Declarative Route Groups, Middleware, and OpenAPI 3.1.0
 
-`uplift` discovers `@RouteGroup` (including nested `parent = ...` inheritance), `@Get`..`@Delete`, `@MiddlewareDef`, `@Middleware`, `@RateLimit`, and `@SchemaField` annotations at compile time and dispatches handlers through an O(1) LLVM jump table with zero manual router wiring:
+`uplift` discovers `@routeGroup` (including nested `parent = ...` inheritance), `@get`..`@delete`, `@middlewareDef`, `@middleware`, `@rateLimit`, and `@schemaField` annotations at compile time and dispatches handlers through an O(1) LLVM jump table with zero manual router wiring:
 
 ```up
 import UpliftApp from app.app
 import Context from app.context
 
-@MiddlewareDef("auth")
+@middlewareDef("auth")
 func requireToken(c: Context) -> nil {
     if c.header("x-api-token") == "" {
         c.abort(401, "{\"error\":\"unauthorized\"}")
@@ -94,14 +94,14 @@ func requireToken(c: Context) -> nil {
     c.setLocal("caller", c.header("x-api-token"))
 }
 
-@RouteGroup("/api/v1", tag = "api")
-@Middleware("auth")
+@routeGroup("/api/v1", tag = "api")
+@middleware("auth")
 class ApiV1Group {}
 
-@RouteGroup("/tasks", parent = ApiV1Group, tag = "tasks")
+@routeGroup("/tasks", parent = ApiV1Group, tag = "tasks")
 class TasksRoutes {
-    @Get("/:id")
-    @ApiSummary("Get task by ID")
+    @get("/:id")
+    @apiSummary("Get task by ID")
     func getOne(c: Context) -> nil {
         c.json("{\"id\":\"" + c.param("id") + "\",\"caller\":\"" + c.local("caller", "") + "\"}")
     }
@@ -128,7 +128,7 @@ Once the server is running, open `http://127.0.0.1:8080/docs` in a browser to in
   </picture>
 </p>
 
-The `/docs` page adapts automatically to browser light and dark mode, listing every compiled controller route with its HTTP method badge, normalized OpenAPI path template (such as `/api/users/{id}`), summary text, and the complete JSON Schema definitions under `Schemas` generated directly from `@SchemaField` and `@ApiSchema` annotations.
+The `/docs` page adapts automatically to browser light and dark mode, listing every compiled controller route with its HTTP method badge, normalized OpenAPI path template (such as `/api/users/{id}`), summary text, and the complete JSON Schema definitions under `Schemas` generated directly from `@schemaField` and `@apiSchema` annotations.
 
 ## Benchmarks
 

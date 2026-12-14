@@ -7,15 +7,15 @@ import upTypeToOpenApiType, extractPathParamNames, OpenApiGenerator from mvc.ope
 import HealthDto, UserDto, EchoPayloadDto, ErrorDto, BuiltInSystemController, BuiltInRestController, buildBuiltInOpenApiJson, buildBuiltInDocsHtml from mvc.builtin_api
 
 ## Sample DTO used for reflect-driven OpenAPI schema generation tests.
-@ApiSchema(description = "Sample widget DTO")
+@apiSchema(description = "Sample widget DTO")
 class TestWidgetDto {
-    @SchemaField(type = "string", format = "uuid", required = true, example = "w-1", description = "Widget ID")
+    @schemaField(type = "string", format = "uuid", required = true, example = "w-1", description = "Widget ID")
     id: str
-    @SchemaField(minimum = 0, maximum = 999, example = 42, description = "Quantity in stock")
+    @schemaField(minimum = 0, maximum = 999, example = 42, description = "Quantity in stock")
     qty: int
-    @SchemaField(example = true)
+    @schemaField(example = true)
     active: bool
-    @SchemaField(description = "Optional tags")
+    @schemaField(description = "Optional tags")
     tags: list<str>
 
     func init(id: str, qty: int, active: bool) {
@@ -27,57 +27,57 @@ class TestWidgetDto {
 }
 
 ## Sample MVC controller exercising all HTTP verb, middleware, rate-limit, and OpenAPI annotations.
-@Controller("/api/v2/widgets")
-@ApiTag("widgets", description = "Widget inventory routes")
-@Middleware("cors")
+@controller("/api/v2/widgets")
+@apiTag("widgets", description = "Widget inventory routes")
+@middleware("cors")
 class TestWidgetsController {
-    @Get("/")
-    @ApiSummary("List widgets", description = "Returns all widgets")
-    @ApiParam(name = "limit", in = "query", type = "integer", required = false, example = "20", description = "Page limit")
-    @ApiResponse(status = 200, schema = "TestWidgetDto[]", description = "Widget array")
+    @get("/")
+    @apiSummary("List widgets", description = "Returns all widgets")
+    @apiParam(name = "limit", in = "query", type = "integer", required = false, example = "20", description = "Page limit")
+    @apiResponse(status = 200, schema = "TestWidgetDto[]", description = "Widget array")
     func listAll() -> str {
         return "[]"
     }
 
-    @Get("/:id")
-    @ApiDescription("Fetch a single widget with auto path param inference")
-    @ApiResponse(status = 200, schema = TestWidgetDto, description = "Found")
+    @get("/:id")
+    @apiDescription("Fetch a single widget with auto path param inference")
+    @apiResponse(status = 200, schema = TestWidgetDto, description = "Found")
     func getOne(id: str) -> str {
         return id
     }
 
-    @Post("/")
-    @RateLimit(60)
-    @Middleware("auth")
-    @ApiTag("widgets-admin")
-    @ApiRequestBody(schema = TestWidgetDto, required = true, description = "New widget")
-    @ApiResponse(status = 201, schema = TestWidgetDto, description = "Created")
+    @post("/")
+    @rateLimit(60)
+    @middleware("auth")
+    @apiTag("widgets-admin")
+    @apiRequestBody(schema = TestWidgetDto, required = true, description = "New widget")
+    @apiResponse(status = 201, schema = TestWidgetDto, description = "Created")
     func create() -> str {
         return "{}"
     }
 
-    @Put("/:id")
-    @ApiRequestBody(required = false)
+    @put("/:id")
+    @apiRequestBody(required = false)
     func replace() -> str {
         return "{}"
     }
 
-    @Patch("/:id")
+    @patch("/:id")
     func patchOne() -> str {
         return "{}"
     }
 
-    @Delete("/:id")
+    @delete("/:id")
     func removeOne() -> str {
         return ""
     }
 
-    @Head("/:id")
+    @head("/:id")
     func headOne() -> str {
         return ""
     }
 
-    @Options("/")
+    @options("/")
     func opts() -> str {
         return ""
     }
@@ -95,14 +95,14 @@ test "mvc annotation parsing path normalization and verb mapping" {
     assertEq(toOpenApiPath(""), "/")
     assertEq(toOpenApiPath("/api/users/:id/files/*path"), "/api/users/{id}/files/{path}")
 
-    assertEq(mvcHttpVerbForAnnotation("Get"), "GET")
-    assertEq(mvcHttpVerbForAnnotation("Post"), "POST")
-    assertEq(mvcHttpVerbForAnnotation("Put"), "PUT")
-    assertEq(mvcHttpVerbForAnnotation("Delete"), "DELETE")
-    assertEq(mvcHttpVerbForAnnotation("Patch"), "PATCH")
-    assertEq(mvcHttpVerbForAnnotation("Head"), "HEAD")
-    assertEq(mvcHttpVerbForAnnotation("Options"), "OPTIONS")
-    assertEq(mvcHttpVerbForAnnotation("Unknown"), "")
+    assertEq(mvcHttpVerbForAnnotation("get"), "GET")
+    assertEq(mvcHttpVerbForAnnotation("post"), "POST")
+    assertEq(mvcHttpVerbForAnnotation("put"), "PUT")
+    assertEq(mvcHttpVerbForAnnotation("delete"), "DELETE")
+    assertEq(mvcHttpVerbForAnnotation("patch"), "PATCH")
+    assertEq(mvcHttpVerbForAnnotation("head"), "HEAD")
+    assertEq(mvcHttpVerbForAnnotation("options"), "OPTIONS")
+    assertEq(mvcHttpVerbForAnnotation("unknown"), "")
 
     assertEq(upTypeToOpenApiType("str?"), "string")
     assertEq(upTypeToOpenApiType("StrSpan"), "string")

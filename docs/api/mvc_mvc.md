@@ -40,7 +40,7 @@ Initializes an annotation metadata record.
 
 | Parameter | Description |
 | --- | --- |
-| `name` | Annotation identifier (for example `Controller`, `Get`, `ApiParam`). |
+| `name` | Decorator identifier (for example `routeGroup`, `controller`, `get`, `apiParam`). |
 | `kind` | Declaration kind (`class`, `method`, `field`, `func`, `enum`). |
 | `owner` | Enclosing class name for methods and fields, or empty string for top-level declarations. |
 | `target` | Declaration identifier name. |
@@ -114,7 +114,7 @@ Returns a named argument parsed as a boolean, or `fallback` when absent.
 class MvcRouteSpec
 ```
 
-Compiled MVC route entry discovered from `@RouteGroup`, `@Controller`, and HTTP verb annotations.
+Compiled MVC route entry discovered from `@routeGroup`, `@controller`, and HTTP verb decorators.
 
 #### Fields
 
@@ -158,7 +158,7 @@ Initializes a discovered MVC route entry.
 class MvcRegistry
 ```
 
-Registry that scans `@RouteGroup`, `@Controller`, `@MiddlewareDef`, `@Before`, `@After`, and HTTP verb annotations to mount routes into an uplift `Router`.
+Registry that scans `@routeGroup`, `@controller`, `@middlewareDef`, `@before`, `@after`, and HTTP verb decorators to mount routes into an uplift `Router`.
 
 #### Fields
 
@@ -189,7 +189,7 @@ Creates an empty MVC registry.
 func resolveGroupPrefix(clsName: str) -> str
 ```
 
-Resolves the full joined path prefix for a `@RouteGroup` or `@Controller` class across any `parent = ...` hierarchy.
+Resolves the full joined path prefix for a `@routeGroup` or `@controller` class across any `parent = ...` hierarchy.
 
 | Parameter | Description |
 | --- | --- |
@@ -231,7 +231,7 @@ Resolves the effective rate limit (RPM) for `clsName`, falling back to parent gr
 func registerFromRecords(records: list<AnnotationRecord>, baseHandlerId: int) -> int
 ```
 
-Discovers `@RouteGroup`, `@Controller`, `@MiddlewareDef`, `@Before`, `@After`, `@ApiTag`, `@Middleware`, `@RateLimit`, `@ApiSummary`, and HTTP verb annotations from `records`.
+Discovers `@routeGroup`, `@controller`, `@middlewareDef`, `@before`, `@after`, `@apiTag`, `@middleware`, `@rateLimit`, `@apiSummary`, and HTTP verb decorators from `records`.
 
 | Parameter | Description |
 | --- | --- |
@@ -396,11 +396,11 @@ Converts uplift router path syntax (`/users/:id`, `/files/*filepath`) into OpenA
 func mvcHttpVerbForAnnotation(annName: str) -> str
 ```
 
-Maps HTTP method annotation names (`Get`, `Post`, `Put`, `Delete`, `Patch`, `Head`, `Options`) to uppercase HTTP verbs.
+Maps HTTP method decorator names (`get`, `post`, `put`, `delete`, `patch`, `head`, `options`) to uppercase HTTP verbs.
 
 | Parameter | Description |
 | --- | --- |
-| `annName` | Annotation identifier name. |
+| `annName` | Decorator identifier name. |
 
-**Returns:** Uppercase HTTP method verb, or empty string if `annName` is not a route annotation.
+**Returns:** Uppercase HTTP method verb, or empty string if `annName` is not a route decorator.
 

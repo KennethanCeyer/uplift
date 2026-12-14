@@ -2,7 +2,7 @@
 
 Source: `src/app/app.up`
 
-High-level ergonomic `UpliftApp` and fluent nested `AppGroup` powered by compile-time `@RouteGroup`, `@Controller`, `@Get`..`@Options`, `@MiddlewareDef`, and `reflect.invokeId`.
+High-level ergonomic `UpliftApp` and fluent nested `AppGroup` powered by compile-time `@routeGroup`, `@controller`, `@get`..`@options`, `@middlewareDef`, and `reflect.invokeId`.
 
 ## Classes
 
@@ -67,7 +67,7 @@ Applies configured CORS and security headers to `res`.
 func execute(clientFd: int, req: HttpRequest, cancelHandle: int) -> Context
 ```
 
-Executes one HTTP request through global `@Before` hooks, router matching, route `@Middleware` stack, `@RateLimit`, route handler, and `@After` hooks.
+Executes one HTTP request through global `@before` hooks, router matching, route `@middleware` stack, `@rateLimit`, route handler, and `@after` hooks.
 
 | Parameter | Description |
 | --- | --- |
@@ -83,7 +83,7 @@ Executes one HTTP request through global `@Before` hooks, router matching, route
 func runAfterHooks(ctx: Context)
 ```
 
-Runs all global `@After` lifecycle hooks on `ctx`.
+Runs all global `@after` lifecycle hooks on `ctx`.
 
 | Parameter | Description |
 | --- | --- |
@@ -141,11 +141,11 @@ Sets the OpenAPI / telemetry tag for routes registered on this group.
 func useMiddleware(name: str) -> AppGroup
 ```
 
-Attaches a named `@MiddlewareDef` middleware to every route in this group and its nested child groups.
+Attaches a named `@middlewareDef` middleware to every route in this group and its nested child groups.
 
 | Parameter | Description |
 | --- | --- |
-| `name` | Middleware name declared with `@MiddlewareDef("name")`. |
+| `name` | Middleware name declared with `@middlewareDef("name")`. |
 
 **Returns:** This `AppGroup` for fluent chaining.
 
@@ -274,7 +274,7 @@ Registers a `DELETE` route on this group.
 class UpliftApp
 ```
 
-High-level uplift web application combining `@RouteGroup` / `@Get` decorators, fluent `AppGroup`, OpenAPI 3.1.0, SPA static serving, and multi-worker `SO_REUSEPORT` `asyncio`.
+High-level uplift web application combining `@routeGroup` / `@get` decorators, fluent `AppGroup`, OpenAPI 3.1.0, SPA static serving, and multi-worker `SO_REUSEPORT` `asyncio`.
 
 #### Fields
 
@@ -415,7 +415,7 @@ Mounts live OpenAPI 3.1.0 JSON at `specPath` and an interactive monochrome HTML 
 func openApiInfo(title: str, version: str, description: str, serverUrl: str) -> UpliftApp
 ```
 
-Sets fallback OpenAPI info metadata (overridden by `@ApiInfo` when declared).
+Sets fallback OpenAPI info metadata (overridden by `@apiInfo` when declared).
 
 | Parameter | Description |
 | --- | --- |

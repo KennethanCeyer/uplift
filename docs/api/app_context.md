@@ -2,7 +2,7 @@
 
 Source: `src/app/context.up`
 
-Request/response Context abstraction for uplift's ergonomic `@RouteGroup`, `@Get`/`@Post`, and `@MiddlewareDef` handlers.
+Request/response Context abstraction for uplift's ergonomic `@routeGroup`, `@get`/`@post`, and `@middlewareDef` handlers.
 
 ## Classes
 

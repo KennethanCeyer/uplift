@@ -19,7 +19,7 @@ class AnnotationRecord {
     namedTypes: Map<str, str>
 
     ## Initializes an annotation metadata record.
-    ## @param name Annotation identifier (for example `Controller`, `Get`, `ApiParam`).
+    ## @param name Decorator identifier (for example `routeGroup`, `controller`, `get`, `apiParam`).
     ## @param kind Declaration kind (`class`, `method`, `field`, `func`, `enum`).
     ## @param owner Enclosing class name for methods and fields, or empty string for top-level declarations.
     ## @param target Declaration identifier name.
@@ -195,23 +195,23 @@ func toOpenApiPath(routePath: str) -> str {
     return res
 }
 
-## Maps HTTP method annotation names (`Get`, `Post`, `Put`, `Delete`, `Patch`, `Head`, `Options`) to uppercase HTTP verbs.
-## @param annName Annotation identifier name.
-## @returns Uppercase HTTP method verb, or empty string if `annName` is not a route annotation.
+## Maps HTTP method decorator names (`get`, `post`, `put`, `delete`, `patch`, `head`, `options`) to uppercase HTTP verbs.
+## @param annName Decorator identifier name.
+## @returns Uppercase HTTP method verb, or empty string if `annName` is not a route decorator.
 func mvcHttpVerbForAnnotation(annName: str) -> str {
     match annName {
-        "Get" => return "GET"
-        "Post" => return "POST"
-        "Put" => return "PUT"
-        "Delete" => return "DELETE"
-        "Patch" => return "PATCH"
-        "Head" => return "HEAD"
-        "Options" => return "OPTIONS"
+        "get" => return "GET"
+        "post" => return "POST"
+        "put" => return "PUT"
+        "delete" => return "DELETE"
+        "patch" => return "PATCH"
+        "head" => return "HEAD"
+        "options" => return "OPTIONS"
         _ => return ""
     }
 }
 
-## Compiled MVC route entry discovered from `@RouteGroup`, `@Controller`, and HTTP verb annotations.
+## Compiled MVC route entry discovered from `@routeGroup`, `@controller`, and HTTP verb decorators.
 class MvcRouteSpec {
     controller: str
     action: str
@@ -252,7 +252,7 @@ class MvcRouteSpec {
     }
 }
 
-## Registry that scans `@RouteGroup`, `@Controller`, `@MiddlewareDef`, `@Before`, `@After`, and HTTP verb annotations to mount routes into an uplift `Router`.
+## Registry that scans `@routeGroup`, `@controller`, `@middlewareDef`, `@before`, `@after`, and HTTP verb decorators to mount routes into an uplift `Router`.
 class MvcRegistry {
     controllers: Map<str, str>
     controllerParents: Map<str, str>
@@ -279,7 +279,7 @@ class MvcRegistry {
         this.nextHandlerId = 1000
     }
 
-    ## Resolves the full joined path prefix for a `@RouteGroup` or `@Controller` class across any `parent = ...` hierarchy.
+    ## Resolves the full joined path prefix for a `@routeGroup` or `@controller` class across any `parent = ...` hierarchy.
     ## @param clsName Route group or controller class name.
     ## @returns Canonical inherited prefix string.
     func resolveGroupPrefix(clsName: str) -> str {
@@ -346,28 +346,28 @@ class MvcRegistry {
         return 0
     }
 
-    ## Discovers `@RouteGroup`, `@Controller`, `@MiddlewareDef`, `@Before`, `@After`, `@ApiTag`, `@Middleware`, `@RateLimit`, `@ApiSummary`, and HTTP verb annotations from `records`.
+    ## Discovers `@routeGroup`, `@controller`, `@middlewareDef`, `@before`, `@after`, `@apiTag`, `@middleware`, `@rateLimit`, `@apiSummary`, and HTTP verb decorators from `records`.
     ## @param records Parsed `AnnotationRecord` list.
     ## @param baseHandlerId Starting handler ID assigned to discovered routes.
     ## @returns Number of MVC routes discovered and registered.
     func registerFromRecords(records: list<AnnotationRecord>, baseHandlerId: int) -> int {
         if baseHandlerId > 0 { this.nextHandlerId = baseHandlerId }
-        # Pass 1: discover @RouteGroup / @Controller classes, parent chains, @MiddlewareDef, @Before, @After
+        # Pass 1: discover @routeGroup / @controller classes, parent chains, @middlewareDef, @before, @after
         for i in range(len(records)) {
             r = records[i]
             if r.kind == "func" {
-                if r.name == "MiddlewareDef" && r.callableId > 0 {
+                if r.name == "middlewareDef" && r.callableId > 0 {
                     mwName = r.argAt(0, r.namedStr("name", r.target))
                     if mwName != "" { this.namedMiddlewares[mwName] = r.callableId }
-                } else if r.name == "Before" && r.callableId > 0 {
+                } else if r.name == "before" && r.callableId > 0 {
                     this.beforeIds.push(r.callableId)
-                } else if r.name == "After" && r.callableId > 0 {
+                } else if r.name == "after" && r.callableId > 0 {
                     this.afterIds.push(r.callableId)
                 }
                 continue
             }
             if r.kind != "class" { continue }
-            if r.name == "Controller" || r.name == "RouteGroup" {
+            if r.name == "controller" || r.name == "routeGroup" {
                 pfx = r.argAt(0, r.namedStr("prefix", ""))
                 this.controllers[r.target] = pfx
                 par = r.namedStr("parent", "")
@@ -375,10 +375,10 @@ class MvcRegistry {
                 if !this.controllerTags.has(r.target) {
                     this.controllerTags[r.target] = r.namedStr("tag", r.target.toLower())
                 }
-            } else if r.name == "ApiTag" {
+            } else if r.name == "apiTag" {
                 t = r.argAt(0, r.namedStr("name", ""))
                 if t != "" { this.controllerTags[r.target] = t }
-            } else if r.name == "Middleware" {
+            } else if r.name == "middleware" {
                 mw = r.argAt(0, r.namedStr("name", ""))
                 if mw != "" {
                     if !this.controllerMiddlewares.has(r.target) {
@@ -386,14 +386,14 @@ class MvcRegistry {
                     }
                     this.controllerMiddlewares[r.target].push(mw)
                 }
-            } else if r.name == "RateLimit" {
+            } else if r.name == "rateLimit" {
                 rpmC = r.namedInt("rpm", 0)
                 if rpmC <= 0 && len(r.args) > 0 { rpmC = r.args[0].toInt() }
                 if rpmC > 0 { this.controllerRateLimits[r.target] = rpmC }
             }
         }
 
-        # Pass 2: collect method- and function-level metadata (@ApiSummary, @ApiDescription, @ApiTag, @Middleware, @RateLimit)
+        # Pass 2: collect method- and function-level metadata (@apiSummary, @apiDescription, @apiTag, @middleware, @rateLimit)
         mSummary = Map<str, str>()
         mDesc = Map<str, str>()
         mTag = Map<str, str>()
@@ -404,20 +404,20 @@ class MvcRegistry {
             if r.kind != "method" && r.kind != "func" { continue }
             mk = r.target
             if r.kind == "method" { mk = r.owner + "." + r.target }
-            if r.name == "ApiSummary" {
+            if r.name == "apiSummary" {
                 mSummary[mk] = r.argAt(0, r.namedStr("summary", ""))
                 d = r.namedStr("description", "")
                 if d != "" { mDesc[mk] = d }
-            } else if r.name == "ApiDescription" {
+            } else if r.name == "apiDescription" {
                 mDesc[mk] = r.argAt(0, r.namedStr("description", ""))
-            } else if r.name == "ApiTag" {
+            } else if r.name == "apiTag" {
                 t = r.argAt(0, r.namedStr("name", ""))
                 if t != "" { mTag[mk] = t }
-            } else if r.name == "RateLimit" {
+            } else if r.name == "rateLimit" {
                 rpm = r.namedInt("rpm", 0)
                 if rpm <= 0 && len(r.args) > 0 { rpm = r.args[0].toInt() }
                 if rpm > 0 { mRate[mk] = rpm }
-            } else if r.name == "Middleware" {
+            } else if r.name == "middleware" {
                 mw = r.argAt(0, r.namedStr("name", ""))
                 if mw != "" {
                     if !mMws.has(mk) { mMws[mk] = list<str>() }
@@ -426,7 +426,7 @@ class MvcRegistry {
             }
         }
 
-        # Pass 3: register HTTP verb annotations on methods of @RouteGroup/@Controller classes AND top-level functions
+        # Pass 3: register HTTP verb decorators on methods of @routeGroup/@controller classes AND top-level functions
         added = 0
         for i in range(len(records)) {
             r = records[i]

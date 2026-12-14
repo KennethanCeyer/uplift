@@ -12,7 +12,7 @@ OpenAPI 3.1.0 specification generator and interactive monochrome HTML documentat
 class OpenApiGenerator
 ```
 
-Builds an OpenAPI 3.1.0 JSON document from compiled `@ApiInfo`, `@Controller`, `@ApiTag`, `@ApiParam`, `@ApiRequestBody`, `@ApiResponse`, and `@SchemaField` annotations.
+Builds an OpenAPI 3.1.0 JSON document from compiled `@apiInfo`, `@routeGroup`, `@controller`, `@apiTag`, `@apiParam`, `@apiRequestBody`, `@apiResponse`, and `@schemaField` decorators.
 
 #### Fields
 
@@ -29,7 +29,7 @@ Builds an OpenAPI 3.1.0 JSON document from compiled `@ApiInfo`, `@Controller`, `
 func init(title: str, version: str, description: str, serverUrl: str)
 ```
 
-Initializes an OpenAPI 3.1.0 generator with fallback metadata overridden by `@ApiInfo` when present.
+Initializes an OpenAPI 3.1.0 generator with fallback metadata overridden by `@apiInfo` when present.
 
 | Parameter | Description |
 | --- | --- |
@@ -44,7 +44,7 @@ Initializes an OpenAPI 3.1.0 generator with fallback metadata overridden by `@Ap
 func buildSchemas(records: list<AnnotationRecord>) -> Json
 ```
 
-Builds the `components.schemas` JSON object from `@SchemaField` and `@ApiSchema` annotations.
+Builds the `components.schemas` JSON object from `@schemaField` and `@apiSchema` decorators.
 
 | Parameter | Description |
 | --- | --- |

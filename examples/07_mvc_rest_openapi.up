@@ -1,4 +1,4 @@
-##! Example 07: Ergonomic decorator-driven REST API with nested `@RouteGroup`, `@MiddlewareDef`, `UpliftApp`, and live OpenAPI 3.1.0.
+##! Example 07: Ergonomic decorator-driven REST API with nested `@routeGroup`, `@middlewareDef`, `UpliftApp`, and live OpenAPI 3.1.0.
 
 import json
 import UpliftApp from app.app
@@ -6,13 +6,13 @@ import Context from app.context
 import TestRequest from testing.testing
 
 ## Task resource DTO annotated for automatic OpenAPI 3.1.0 schema generation.
-@ApiSchema(description = "A tracked task item managed by the REST API")
+@apiSchema(description = "A tracked task item managed by the REST API")
 class TaskDto {
-    @SchemaField(type = "string", required = true, example = "t-1", description = "Unique task identifier")
+    @schemaField(type = "string", required = true, example = "t-1", description = "Unique task identifier")
     id: str
-    @SchemaField(type = "string", required = true, example = "Ship nested @RouteGroup", description = "Task title")
+    @schemaField(type = "string", required = true, example = "Ship nested @routeGroup", description = "Task title")
     title: str
-    @SchemaField(type = "boolean", required = true, example = false, description = "Completion flag")
+    @schemaField(type = "boolean", required = true, example = false, description = "Completion flag")
     done: bool
 
     ## Initializes a task DTO.
@@ -27,7 +27,7 @@ class TaskDto {
 }
 
 ## Reusable named middleware verifying an API token and attaching request locals.
-@MiddlewareDef("auth")
+@middlewareDef("auth")
 func requireToken(c: Context) -> nil {
     tok = c.header("x-api-token")
     if tok == "" {
@@ -38,29 +38,29 @@ func requireToken(c: Context) -> nil {
 }
 
 ## Parent route group sharing `/api/v1` prefix, `auth` middleware, and rate limit with child groups.
-@ApiInfo(title = "Tasks REST API", version = "1.0.0", description = "Nested @RouteGroup API with automatic OpenAPI 3.1.0", server = "http://127.0.0.1:8080")
-@RouteGroup("/api/v1", tag = "api")
-@Middleware("auth")
-@RateLimit(120)
+@apiInfo(title = "Tasks REST API", version = "1.0.0", description = "Nested @routeGroup API with automatic OpenAPI 3.1.0", server = "http://127.0.0.1:8080")
+@routeGroup("/api/v1", tag = "api")
+@middleware("auth")
+@rateLimit(120)
 class ApiV1Group {}
 
 ## Nested child route group automatically inheriting `/api/v1` prefix, `auth` middleware, and rate limit.
-@RouteGroup("/tasks", parent = ApiV1Group, tag = "tasks")
+@routeGroup("/tasks", parent = ApiV1Group, tag = "tasks")
 class TasksRoutes {
     ## Lists tasks for the authenticated caller.
-    @Get("/")
-    @ApiSummary("List tasks")
-    @ApiResponse(status = 200, schema = "TaskDto[]", description = "Task list")
+    @get("/")
+    @apiSummary("List tasks")
+    @apiResponse(status = 200, schema = "TaskDto[]", description = "Task list")
     func list(c: Context) -> nil {
         caller = c.local("caller", "anon")
-        c.json("{\"caller\":\"" + caller + "\",\"items\":[{\"id\":\"t-1\",\"title\":\"Ship @RouteGroup\",\"done\":true}]}")
+        c.json("{\"caller\":\"" + caller + "\",\"items\":[{\"id\":\"t-1\",\"title\":\"Ship @routeGroup\",\"done\":true}]}")
     }
 
     ## Fetches a single task by path parameter `:id`.
-    @Get("/:id")
-    @ApiSummary("Get task by ID")
-    @ApiParam(name = "id", in = "path", type = "string", required = true, example = "t-1")
-    @ApiResponse(status = 200, schema = TaskDto, description = "Task found")
+    @get("/:id")
+    @apiSummary("Get task by ID")
+    @apiParam(name = "id", in = "path", type = "string", required = true, example = "t-1")
+    @apiResponse(status = 200, schema = TaskDto, description = "Task found")
     func getOne(c: Context) -> nil {
         id = c.param("id")
         fmt = c.query("format", "full")
@@ -68,9 +68,9 @@ class TasksRoutes {
     }
 
     ## Creates a new task from the JSON body.
-    @Post("/")
-    @ApiSummary("Create a task")
-    @ApiResponse(status = 201, schema = TaskDto, description = "Task created")
+    @post("/")
+    @apiSummary("Create a task")
+    @apiResponse(status = 201, schema = TaskDto, description = "Task created")
     func create(c: Context) -> nil {
         body = c.jsonBody()
         title = body.get("title").asStr()
@@ -79,14 +79,14 @@ class TasksRoutes {
 }
 
 ## Standalone top-level route outside `/api/v1` (no auth middleware required).
-@Get("/health")
-@ApiSummary("Health check")
+@get("/health")
+@apiSummary("Health check")
 func health(c: Context) -> nil {
     c.json("{\"status\":\"ok\",\"engine\":\"uplift\"}")
 }
 
 func main() {
-    # Zero manual Router or MvcRegistry wiring: UpliftApp discovers every @RouteGroup, @Get, @Post, and @MiddlewareDef automatically.
+    # Zero manual Router or MvcRegistry wiring: UpliftApp discovers every @routeGroup, @get, @post, and @middlewareDef automatically.
     app = UpliftApp()
         .useCors("*")
         .useOpenApi("/openapi.json", "/docs")

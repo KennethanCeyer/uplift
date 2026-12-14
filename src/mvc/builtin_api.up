@@ -4,11 +4,11 @@ import MvcRegistry from mvc.mvc
 import OpenApiGenerator from mvc.openapi
 
 ## Health check response DTO.
-@ApiSchema(description = "Server health status payload")
+@apiSchema(description = "Server health status payload")
 class HealthDto {
-    @SchemaField(type = "string", required = true, example = "ok", description = "Service availability state")
+    @schemaField(type = "string", required = true, example = "ok", description = "Service availability state")
     status: str
-    @SchemaField(type = "string", required = true, example = "uplift", description = "Server engine identifier")
+    @schemaField(type = "string", required = true, example = "uplift", description = "Server engine identifier")
     server: str
 
     ## Initializes a HealthDto instance.
@@ -21,15 +21,15 @@ class HealthDto {
 }
 
 ## User projection DTO returned by `/api/users/:id`.
-@ApiSchema(description = "User record projection")
+@apiSchema(description = "User record projection")
 class UserDto {
-    @SchemaField(type = "string", required = true, example = "42", description = "Unique user identifier")
+    @schemaField(type = "string", required = true, example = "42", description = "Unique user identifier")
     id: str
-    @SchemaField(type = "string", required = true, example = "user-42", description = "Display name")
+    @schemaField(type = "string", required = true, example = "user-42", description = "Display name")
     name: str
-    @SchemaField(type = "string", required = true, example = "full", description = "Requested response format")
+    @schemaField(type = "string", required = true, example = "full", description = "Requested response format")
     format: str
-    @SchemaField(type = "boolean", required = true, example = true, description = "Operation success flag")
+    @schemaField(type = "boolean", required = true, example = true, description = "Operation success flag")
     ok: bool
 
     ## Initializes a UserDto instance.
@@ -46,9 +46,9 @@ class UserDto {
 }
 
 ## Echo request body DTO for `POST /api/echo`.
-@ApiSchema(description = "Raw echo payload")
+@apiSchema(description = "Raw echo payload")
 class EchoPayloadDto {
-    @SchemaField(type = "string", required = true, example = "hello", description = "Payload message")
+    @schemaField(type = "string", required = true, example = "hello", description = "Payload message")
     message: str
 
     ## Initializes an EchoPayloadDto instance.
@@ -59,11 +59,11 @@ class EchoPayloadDto {
 }
 
 ## Standard JSON error DTO.
-@ApiSchema(description = "Error detail payload")
+@apiSchema(description = "Error detail payload")
 class ErrorDto {
-    @SchemaField(type = "string", required = true, example = "not found", description = "Machine-readable error message")
+    @schemaField(type = "string", required = true, example = "not found", description = "Machine-readable error message")
     error: str
-    @SchemaField(type = "string", required = false, example = "/unknown", description = "Request path")
+    @schemaField(type = "string", required = false, example = "/unknown", description = "Request path")
     path: str
 
     ## Initializes an ErrorDto instance.
@@ -76,62 +76,62 @@ class ErrorDto {
 }
 
 ## Built-in system and REST MVC controller describing uplift's default HTTP routes for live OpenAPI 3.1 generation.
-@ApiInfo(title = "uplift HTTP Framework API", version = "0.1.0", description = "Zero-copy async multi-worker REST, SSE, WebSocket, and static file API built in up", server = "http://127.0.0.1:8080")
-@Controller("/")
-@ApiTag("system", description = "Health, route introspection, and OpenAPI endpoints")
+@apiInfo(title = "uplift HTTP Framework API", version = "0.1.0", description = "Zero-copy async multi-worker REST, SSE, WebSocket, and static file API built in up", server = "http://127.0.0.1:8080")
+@controller("/")
+@apiTag("system", description = "Health, route introspection, and OpenAPI endpoints")
 class BuiltInSystemController {
     ## Returns service health metadata.
-    @Get("/health")
-    @ApiSummary("Health check", description = "Returns HTTP 200 when the uplift worker pool is ready")
-    @ApiResponse(status = 200, schema = HealthDto, description = "Server healthy")
+    @get("/health")
+    @apiSummary("Health check", description = "Returns HTTP 200 when the uplift worker pool is ready")
+    @apiResponse(status = 200, schema = HealthDto, description = "Server healthy")
     func health() -> str {
         return "{\"status\":\"ok\",\"server\":\"uplift\"}"
     }
 
     ## Lists registered routes with optional HTTP method filtering.
-    @Get("/api/routes")
-    @ApiSummary("List registered routes")
-    @ApiParam(name = "method", in = "query", type = "string", required = false, description = "Filter routes by HTTP verb")
-    @ApiResponse(status = 200, description = "Registered route list")
+    @get("/api/routes")
+    @apiSummary("List registered routes")
+    @apiParam(name = "method", in = "query", type = "string", required = false, description = "Filter routes by HTTP verb")
+    @apiResponse(status = 200, description = "Registered route list")
     func listRoutes() -> str {
         return "{\"routes\":[]}"
     }
 }
 
 ## Built-in REST API controller exposing user lookup and payload echo endpoints.
-@Controller("/api")
-@ApiTag("api", description = "REST API endpoints")
+@controller("/api")
+@apiTag("api", description = "REST API endpoints")
 class BuiltInRestController {
     ## Returns a zero-copy benchmark JSON greeting.
-    @Get("/json")
-    @ApiSummary("JSON greeting")
-    @ApiResponse(status = 200, description = "JSON greeting payload")
+    @get("/json")
+    @apiSummary("JSON greeting")
+    @apiResponse(status = 200, description = "JSON greeting payload")
     func apiJson() -> str {
         return "{\"message\":\"Hello from uplift\",\"framework\":\"uplift\",\"zeroCopy\":true}"
     }
 
     ## Looks up a user projection by path identifier.
-    @Get("/users/:id")
-    @ApiSummary("Get user by ID")
-    @ApiParam(name = "id", in = "path", type = "string", required = true, example = "42", description = "User identifier")
-    @ApiParam(name = "format", in = "query", type = "string", required = false, example = "compact", description = "Projection format")
-    @ApiResponse(status = 200, schema = UserDto, description = "User projection found")
-    @ApiResponse(status = 404, schema = ErrorDto, description = "User not found")
+    @get("/users/:id")
+    @apiSummary("Get user by ID")
+    @apiParam(name = "id", in = "path", type = "string", required = true, example = "42", description = "User identifier")
+    @apiParam(name = "format", in = "query", type = "string", required = false, example = "compact", description = "Projection format")
+    @apiResponse(status = 200, schema = UserDto, description = "User projection found")
+    @apiResponse(status = 404, schema = ErrorDto, description = "User not found")
     func getUser(id: str) -> str {
         return "{\"id\":\"" + id + "\"}"
     }
 
     ## Echoes the raw request body back with its byte length.
-    @Post("/echo")
-    @ApiSummary("Echo request payload")
-    @ApiRequestBody(schema = EchoPayloadDto, required = true, description = "Arbitrary JSON or text body")
-    @ApiResponse(status = 200, description = "Echoed body and byte count")
+    @post("/echo")
+    @apiSummary("Echo request payload")
+    @apiRequestBody(schema = EchoPayloadDto, required = true, description = "Arbitrary JSON or text body")
+    @apiResponse(status = 200, description = "Echoed body and byte count")
     func echoBody(body: str) -> str {
         return body
     }
 }
 
-## Builds the live OpenAPI 3.1.0 JSON specification from all compiled `@Controller` and `@SchemaField` annotations.
+## Builds the live OpenAPI 3.1.0 JSON specification from all compiled `@controller` and `@schemaField` annotations.
 ## @returns Serialized OpenAPI 3.1.0 JSON string.
 func buildBuiltInOpenApiJson() -> str {
     reg = MvcRegistry()

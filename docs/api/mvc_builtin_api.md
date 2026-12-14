@@ -184,7 +184,7 @@ Echoes the raw request body back with its byte length.
 func buildBuiltInOpenApiJson() -> str
 ```
 
-Builds the live OpenAPI 3.1.0 JSON specification from all compiled `@Controller` and `@SchemaField` annotations.
+Builds the live OpenAPI 3.1.0 JSON specification from all compiled `@controller` and `@schemaField` annotations.
 
 **Returns:** Serialized OpenAPI 3.1.0 JSON string.
 

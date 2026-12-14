@@ -1,4 +1,4 @@
-##! High-level ergonomic `UpliftApp` and fluent nested `AppGroup` powered by compile-time `@RouteGroup`, `@Controller`, `@Get`..`@Options`, `@MiddlewareDef`, and `reflect.invokeId`.
+##! High-level ergonomic `UpliftApp` and fluent nested `AppGroup` powered by compile-time `@routeGroup`, `@controller`, `@get`..`@options`, `@middlewareDef`, and `reflect.invokeId`.
 
 import net
 import asyncio
@@ -286,7 +286,7 @@ class AppEngine {
         }
     }
 
-    ## Executes one HTTP request through global `@Before` hooks, router matching, route `@Middleware` stack, `@RateLimit`, route handler, and `@After` hooks.
+    ## Executes one HTTP request through global `@before` hooks, router matching, route `@middleware` stack, `@rateLimit`, route handler, and `@after` hooks.
     ## @param clientFd Connected client socket fd, or `-1` for zero-socket in-process execution.
     ## @param req Parsed HTTP/1.1 request.
     ## @param cancelHandle Cancellation token handle, or `0`.
@@ -301,7 +301,7 @@ class AppEngine {
             return ctx
         }
 
-        # Run global @Before lifecycle hooks
+        # Run global @before lifecycle hooks
         for bi in range(len(this.registry.beforeIds)) {
             reflect.invokeId(this.registry.beforeIds[bi], ctx)
             if ctx.aborted || ctx.written { return ctx }
@@ -334,7 +334,7 @@ class AppEngine {
             req.params = rm.params
             if this.specByHandlerId.has(rm.handlerId) {
                 spec = this.specByHandlerId[rm.handlerId]
-                # Route/group @Middleware stack (outer parent -> child -> method)
+                # Route/group @middleware stack (outer parent -> child -> method)
                 for mi in range(len(spec.middlewareIds)) {
                     reflect.invokeId(spec.middlewareIds[mi], ctx)
                     if ctx.aborted || ctx.written {
@@ -342,7 +342,7 @@ class AppEngine {
                         return ctx
                     }
                 }
-                # Route/group @RateLimit enforcement
+                # Route/group @rateLimit enforcement
                 if this.routeLimiters.has(rm.handlerId) {
                     rKey = ctx.local("client.key", ctx.headerOr("x-client-cert-fingerprint", "default"))
                     if !this.routeLimiters[rm.handlerId].allow(rKey) {
@@ -399,7 +399,7 @@ class AppEngine {
         return ctx
     }
 
-    ## Runs all global `@After` lifecycle hooks on `ctx`.
+    ## Runs all global `@after` lifecycle hooks on `ctx`.
     ## @param ctx Active request context.
     func runAfterHooks(ctx: Context) -> nil {
         for ai in range(len(this.registry.afterIds)) {
@@ -552,8 +552,8 @@ class AppGroup {
         return this
     }
 
-    ## Attaches a named `@MiddlewareDef` middleware to every route in this group and its nested child groups.
-    ## @param name Middleware name declared with `@MiddlewareDef("name")`.
+    ## Attaches a named `@middlewareDef` middleware to every route in this group and its nested child groups.
+    ## @param name Middleware name declared with `@middlewareDef("name")`.
     ## @returns This `AppGroup` for fluent chaining.
     func useMiddleware(name: str) -> AppGroup {
         this.middlewares.push(name)
@@ -629,7 +629,7 @@ class AppGroup {
     func delete(subPath: str, handlerKey: str) -> AppGroup { return this.route("DELETE", subPath, handlerKey) }
 }
 
-## High-level uplift web application combining `@RouteGroup` / `@Get` decorators, fluent `AppGroup`, OpenAPI 3.1.0, SPA static serving, and multi-worker `SO_REUSEPORT` `asyncio`.
+## High-level uplift web application combining `@routeGroup` / `@get` decorators, fluent `AppGroup`, OpenAPI 3.1.0, SPA static serving, and multi-worker `SO_REUSEPORT` `asyncio`.
 class UpliftApp {
     workerCount: int
     corsOrigin: str
@@ -742,7 +742,7 @@ class UpliftApp {
         return this
     }
 
-    ## Sets fallback OpenAPI info metadata (overridden by `@ApiInfo` when declared).
+    ## Sets fallback OpenAPI info metadata (overridden by `@apiInfo` when declared).
     ## @param title API title.
     ## @param version Semantic version.
     ## @param description High-level summary.

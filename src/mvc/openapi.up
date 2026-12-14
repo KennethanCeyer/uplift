@@ -34,14 +34,14 @@ func extractPathParamNames(routePath: str) -> list<str> {
     return out
 }
 
-## Builds an OpenAPI 3.1.0 JSON document from compiled `@ApiInfo`, `@Controller`, `@ApiTag`, `@ApiParam`, `@ApiRequestBody`, `@ApiResponse`, and `@SchemaField` annotations.
+## Builds an OpenAPI 3.1.0 JSON document from compiled `@apiInfo`, `@routeGroup`, `@controller`, `@apiTag`, `@apiParam`, `@apiRequestBody`, `@apiResponse`, and `@schemaField` decorators.
 class OpenApiGenerator {
     title: str
     version: str
     description: str
     serverUrl: str
 
-    ## Initializes an OpenAPI 3.1.0 generator with fallback metadata overridden by `@ApiInfo` when present.
+    ## Initializes an OpenAPI 3.1.0 generator with fallback metadata overridden by `@apiInfo` when present.
     ## @param title API title.
     ## @param version Semantic API version string.
     ## @param description High-level API description.
@@ -53,7 +53,7 @@ class OpenApiGenerator {
         this.serverUrl = serverUrl
     }
 
-    ## Builds the `components.schemas` JSON object from `@SchemaField` and `@ApiSchema` annotations.
+    ## Builds the `components.schemas` JSON object from `@schemaField` and `@apiSchema` decorators.
     ## @param records Parsed `AnnotationRecord` list.
     ## @returns JSON object mapping schema names to JSON Schema 2020-12 definitions.
     func buildSchemas(records: list<AnnotationRecord>) -> Json {
@@ -64,14 +64,14 @@ class OpenApiGenerator {
 
         for i in range(len(records)) {
             r = records[i]
-            if r.kind == "class" && r.name == "ApiSchema" {
+            if r.kind == "class" && r.name == "apiSchema" {
                 d = r.namedStr("description", r.argAt(0, ""))
                 if d != "" { schemaDescs[r.target] = d }
                 if !fieldRecsByCls.has(r.target) {
                     fieldRecsByCls[r.target] = list<AnnotationRecord>()
                     clsOrder.push(r.target)
                 }
-            } else if r.kind == "field" && r.name == "SchemaField" {
+            } else if r.kind == "field" && r.name == "schemaField" {
                 if !fieldRecsByCls.has(r.owner) {
                     fieldRecsByCls[r.owner] = list<AnnotationRecord>()
                     clsOrder.push(r.owner)
@@ -150,7 +150,7 @@ class OpenApiGenerator {
 
         for i in range(len(records)) {
             r = records[i]
-            if r.name == "ApiInfo" {
+            if r.name == "apiInfo" {
                 t = r.namedStr("title", r.argAt(0, ""))
                 if t != "" { apiTitle = t }
                 v = r.namedStr("version", r.argAt(1, ""))
@@ -159,7 +159,7 @@ class OpenApiGenerator {
                 if d != "" { apiDesc = d }
                 s = r.namedStr("server", "")
                 if s != "" { apiSrv = s }
-            } else if r.name == "ApiTag" {
+            } else if r.name == "apiTag" {
                 tName = r.argAt(0, r.namedStr("name", ""))
                 if tName != "" && !tagDescs.has(tName) {
                     tagDescs[tName] = r.namedStr("description", "")
@@ -168,12 +168,12 @@ class OpenApiGenerator {
             } else if r.kind == "method" || r.kind == "func" {
                 mk = r.target
                 if r.kind == "method" { mk = r.owner + "." + r.target }
-                if r.name == "ApiParam" {
+                if r.name == "apiParam" {
                     if !paramsByMethod.has(mk) { paramsByMethod[mk] = list<AnnotationRecord>() }
                     paramsByMethod[mk].push(r)
-                } else if r.name == "ApiRequestBody" {
+                } else if r.name == "apiRequestBody" {
                     reqBodyByMethod[mk] = r
-                } else if r.name == "ApiResponse" {
+                } else if r.name == "apiResponse" {
                     if !respsByMethod.has(mk) { respsByMethod[mk] = list<AnnotationRecord>() }
                     respsByMethod[mk].push(r)
                 }
