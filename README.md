@@ -31,6 +31,7 @@
 | [Zero-Copy Files](./docs/guides/zero_copy_files.md) | Kernel `sendfile(2)`, ETag caching, Range requests, and traversal guards |
 | [SSE & Sockets](./docs/guides/sse_and_sockets.md) | Stackful `side` SSE streaming, WebSockets, and raw TCP/UDP sockets |
 | [Cancellation](./docs/guides/cancellation.md) | Hierarchical deadlines, peer disconnect detection, and graceful drain |
+| [Testing & Mocking](./docs/guides/testing.md) | Fluent `TestClient`, in-process `TestRouterHarness`, and built-in `mock` spies/stubs |
 | [Architecture](./docs/ARCHITECTURE.md) | Internal protocol, event loop, and zero-copy buffer design |
 | [Examples](./examples/README.md) | Runnable REST, static, SSE, WebSocket, and MVC examples |
 | [API Reference](./docs/REFERENCE.md) | Generated module and symbol reference |

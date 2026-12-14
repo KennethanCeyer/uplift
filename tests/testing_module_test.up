@@ -1,0 +1,148 @@
+##! Unit and live end-to-end tests for uplift's `testing` module and its integration with up's built-in `mock` spy/stub runtime.
+
+import mock
+import time
+import cancel
+import newHttpServer from runtime.server
+import Router from routing.router
+import MiddlewarePipeline from middleware.middleware
+import HttpResponse from protocol.http_codec
+import TestRequest, TestResponse, TestClient, TestRouterHarness, parseTestResponse, encodeMaskedClientWsFrame from testing.testing
+
+## Background client flow driving live HTTP, SSE, and WebSocket requests through `TestClient`.
+## @param port Ephemeral bound uplift server port.
+## @param cancelHandle Server cancellation token handle.
+## @returns `1` when all assertions pass.
+func driveTestingClientFlow(port: int, cancelHandle: int) -> int {
+    time.sleepMs(25)
+    cli = TestClient("127.0.0.1", port)
+        .withHeader("X-Test-Suite", "uplift-testing")
+        .withSpy("e2e.client")
+
+    cli.get("/health")
+        .assertOk()
+        .assertHeaderContains("content-type", "application/json")
+        .assertJsonStr("status", "ok")
+        .assertJsonStr("server", "uplift")
+
+    cli.get("/api/users/42?format=compact")
+        .assertOk()
+        .assertJsonStr("id", "42")
+        .assertJsonStr("format", "compact")
+        .assertJsonBool("ok", true)
+
+    cli.postJson("/api/echo", "{\"hi\":1}")
+        .assertOk()
+        .assertJsonInt("bytes", 8)
+        .assertBodyContains("hi")
+
+    cli.get("/openapi.json")
+        .assertOk()
+        .assertJsonStr("openapi", "3.1.0")
+
+    cli.putJson("/api/missing", "{}").assertStatus(404)
+    cli.patchJson("/api/missing", "{}").assertStatus(404)
+    cli.delete("/health").assertStatus(405)
+
+    frames = cli.readSseFrames("/events?count=3", 3)
+    assertEq(len(frames), 3)
+    assertTrue(frames[0].contains("id: 1"))
+
+    echoed = cli.wsEcho("/ws", "masked-ws-test")
+    assertEq(echoed, "masked-ws-test")
+
+    # Verify spy recorded every outbound call
+    mock.verifyCalled("e2e.client")
+    mock.verifyCalledWith("e2e.client", "GET /health")
+    mock.verifyCalledWith("e2e.client", "SSE /events?count=3")
+    mock.verifyCalledWith("e2e.client", "WS /ws")
+    mock.verifyTimes("e2e.client", 9)
+
+    cancel.triggerReason(cancelHandle, "testing_done")
+    return 1
+}
+
+test "test request builder response parser mock stubs and router harness" {
+    mock.resetAll()
+
+    req = TestRequest("POST", "/api/items")
+        .header("X-Custom", "v1")
+        .jsonBody("{\"name\":\"alpha\"}")
+        .keepAlive(true)
+    wire = req.toWire("localhost:8080")
+    assertTrue(wire.contains("POST /api/items HTTP/1.1"))
+    assertTrue(wire.contains("Connection: keep-alive"))
+    parsed = req.toHttpRequest()
+    assertTrue(parsed.valid && parsed.complete)
+    assertEq(parsed.method, "POST")
+    assertEq(parsed.headerOr("x-custom", ""), "v1")
+
+    # Direct body() helper
+    req2 = TestRequest("PUT", "/raw").body("abc")
+    assertTrue(req2.toWire("localhost").contains("Content-Length: 3"))
+
+    # parseTestResponse edge cases
+    badResp = parseTestResponse("not-http", 10)
+    assertEq(badResp.statusCode, 0)
+    assertEq(badResp.headerOr("missing", "def"), "def")
+
+    okResp = parseTestResponse("HTTP/1.1 201 Created\r\nX-Mode: fast\r\n\r\n{\"ok\":true,\"n\":7,\"name\":\"box\"}", 42)
+    okResp.assertStatus(201)
+        .assertHeader("X-Mode", "fast")
+        .assertHeaderContains("x-mode", "fa")
+        .assertBody("{\"ok\":true,\"n\":7,\"name\":\"box\"}")
+        .assertBodyContains("box")
+        .assertJsonBool("ok", true)
+        .assertJsonInt("n", 7)
+        .assertJsonStr("name", "box")
+
+    # Masked WS frame helper for >=126 byte payloads
+    medFrame = encodeMaskedClientWsFrame("A".repeat(140))
+    assertTrue(len(medFrame) > 144)
+
+    # Stubbed TestClient mode using up's built-in mock module (no network socket opened)
+    mock.stub("stub.client", "plain-ok")
+    mock.stubWhen("stub.client", "GET /api/status", "200|{\"status\":\"stubbed\"}")
+    mock.stubOnce("stub.client", "503|{\"error\":\"retry\"}")
+
+    sCli = TestClient("127.0.0.1", 1).withSpy("stub.client")
+    sCli.get("/api/status").assertOk().assertJsonStr("status", "stubbed")
+    sCli.get("/api/queue").assertStatus(503).assertJsonStr("error", "retry")
+    sCli.get("/api/plain").assertOk().assertBody("plain-ok")
+    mock.verifyTimes("stub.client", 3)
+
+    # Unreachable port returns statusCode 0 cleanly
+    deadCli = TestClient("127.0.0.1", 1)
+    assertEq(deadCli.get("/down").statusCode, 0)
+    assertEq(len(deadCli.readSseFrames("/events", 1)), 0)
+    assertEq(deadCli.wsEcho("/ws", "hi"), "")
+
+    # In-process TestRouterHarness
+    rtr = Router()
+    rtr.addRoute("GET", "/v1/jobs/:id", 50, "jobs", 80)
+    harness = TestRouterHarness(rtr).withSpy("router.spy")
+    rm = harness.assertMatches("GET", "/v1/jobs/j-9", 50)
+    assertEq(rm.params["id"], "j-9")
+    harness.assertMethodNotAllowed("DELETE", "/v1/jobs/j-9")
+    harness.assertNotFound("GET", "/v1/unknown")
+    mock.verifyTimes("router.spy", 3)
+
+    pipe = MiddlewarePipeline()
+    res = HttpResponse()
+    assertTrue(harness.runMiddleware(pipe, TestRequest("GET", "/v1/jobs/j-9"), res, "c1"))
+    mock.resetAll()
+}
+
+test "live uplift server end-to-end verification with TestClient and mock spy" {
+    mock.resetAll()
+    srv = newHttpServer("127.0.0.1", 0, 1)
+    port = srv.bind()
+    assertTrue(port > 0)
+
+    cliFlow = up driveTestingClientFlow(port, srv.cancelHandle)
+    srv.serveBlocking(false)
+    res = down cliFlow
+    assertEq(res, 1)
+    srv.release()
+    mock.resetAll()
+}

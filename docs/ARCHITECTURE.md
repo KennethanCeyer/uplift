@@ -28,6 +28,7 @@ flowchart TD
 | MVC & OpenAPI | `src/mvc/` | `mvc.up`, `openapi.up`, `builtin_api.up` | Compile-time `@` annotation `reflect` discovery (`@Controller`, `@Get`..`@Patch`, `@SchemaField`), automatic router mounting, live OpenAPI 3.1.0 JSON & `/docs` explorer |
 | Middleware | `src/middleware/` | `middleware.up` | CORS, security headers, request IDs, body limits, fixed-window `RateLimiter`, `upquery` request telemetry |
 | Runtime | `src/runtime/` | `static_files.up`, `event_loop.up`, `server.up` | Worker-local `StaticFileCache` (`writev2` + kernel `sendfile(2)`), `asyncio` (`epoll`/`WSAPoll`) worker loop, `SO_REUSEPORT` `upflow` server orchestrator |
+| Testing | `src/testing/` | `testing.up` | Fluent `TestRequest`/`TestResponse`/`TestClient` (HTTP/SSE/WebSocket), in-process `TestRouterHarness`, and `up` `mock` spy/stub integration |
 
 ## Idiomatic `up` Features Used
 
