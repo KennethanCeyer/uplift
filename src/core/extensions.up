@@ -7,23 +7,23 @@ import RouteMeta, RequestRecord from core.types
 ## @example
 ## p = "/api/v1/users/".normalizePath()
 func str.normalizePath() -> str {
-    n = len(this)
+    n = len(it)
     if n == 0 { return "/" }
     end = n
-    while end > 1 && this.byteAt(end - 1) == 47 {
+    while end > 1 && it.byteAt(end - 1) == 47 {
         end -= 1
     }
-    if end == n { return this }
-    return this.readN(0, end).toStr()
+    if end == n { return it }
+    return it.readN(0, end).toStr()
 }
 
 ## Performs zero-copy ASCII lowercase comparison between two header names without heap allocation.
 ## @param other Target string to compare case-insensitively.
 ## @returns True when both strings match ignoring ASCII letter case.
 func str.eqIgnoreAsciiCase(other: str) -> bool {
-    n = len(this)
+    n = len(it)
     if n != len(other) { return false }
-    spA = this.readN(0, n)
+    spA = it.readN(0, n)
     spB = other.readN(0, n)
     for i in range(n) {
         a = spA.byteAt(i)
@@ -38,8 +38,8 @@ func str.eqIgnoreAsciiCase(other: str) -> bool {
 ## Escapes a string for safe embedding inside a JSON string literal.
 ## @returns JSON-escaped string content without surrounding quotes.
 func str.jsonEscape() -> str {
-    n = len(this)
-    sp = this.readN(0, n)
+    n = len(it)
+    sp = it.readN(0, n)
     sb = StrBuf()
     for i in range(n) {
         b = sp.byteAt(i)
@@ -56,27 +56,27 @@ func str.jsonEscape() -> str {
 ## Trims leading and trailing ASCII spaces and tabs from a StrSpan and materializes a trimmed string.
 ## @returns Trimmed string value.
 func StrSpan.trimAscii() -> str {
-    n = len(this)
+    n = len(it)
     s = 0
-    while s < n && (this.byteAt(s) == 32 || this.byteAt(s) == 9) {
+    while s < n && (it.byteAt(s) == 32 || it.byteAt(s) == 9) {
         s += 1
     }
     e = n
-    while e > s && (this.byteAt(e - 1) == 32 || this.byteAt(e - 1) == 9) {
+    while e > s && (it.byteAt(e - 1) == 32 || it.byteAt(e - 1) == 9) {
         e -= 1
     }
-    return this.readN(s, e - s).toStr()
+    return it.readN(s, e - s).toStr()
 }
 
 ## Compares a zero-copy StrSpan against a string ignoring ASCII case with zero heap allocations.
 ## @param target Expected string value.
 ## @returns True if the span equals `target` case-insensitively.
 func StrSpan.eqIgnoreCase(target: str) -> bool {
-    n = len(this)
+    n = len(it)
     if n != len(target) { return false }
     tSp = target.readN(0, n)
     for i in range(n) {
-        a = this.byteAt(i)
+        a = it.byteAt(i)
         b = tSp.byteAt(i)
         if a >= 65 && a <= 90 { a += 32 }
         if b >= 65 && b <= 90 { b += 32 }
@@ -89,14 +89,14 @@ func StrSpan.eqIgnoreCase(target: str) -> bool {
 ## @param method Uppercase HTTP method verb such as `GET`.
 ## @returns Filtered and priority-sorted list of RouteMeta entries.
 func list<RouteMeta>.byMethod(method: str) -> list<RouteMeta> {
-    return from r in this where r.method == method orderby r.priority desc select r
+    return from r in it where r.method == method orderby r.priority desc select r
 }
 
 ## Queries all route patterns belonging to a documentation tag using upquery.
 ## @param tag Route group tag name.
 ## @returns Sorted list of matching route pattern strings.
 func list<RouteMeta>.patternsByTag(tag: str) -> list<str> {
-    return from r in this where r.tag == tag orderby r.pattern asc select r.pattern
+    return from r in it where r.tag == tag orderby r.pattern asc select r.pattern
 }
 
 ## Queries the slowest requests exceeding a latency threshold using upquery.
@@ -104,13 +104,13 @@ func list<RouteMeta>.patternsByTag(tag: str) -> list<str> {
 ## @param limit Maximum number of slowest records to return.
 ## @returns Top slowest RequestRecord entries ordered by descending latency.
 func list<RequestRecord>.slowest(minLatencyUs: int, limit: int) -> list<RequestRecord> {
-    return from rec in this where rec.latencyUs >= minLatencyUs orderby rec.latencyUs desc take limit select rec
+    return from rec in it where rec.latencyUs >= minLatencyUs orderby rec.latencyUs desc take limit select rec
 }
 
 ## Queries error request paths (HTTP status >= 400) using upquery.
 ## @returns List of request paths that resulted in 4xx or 5xx responses.
 func list<RequestRecord>.errorPaths() -> list<str> {
-    return from rec in this where rec.status >= 400 select rec.path
+    return from rec in it where rec.status >= 400 select rec.path
 }
 
 ## Counts requests that exceeded a latency threshold or were cancelled using upquery.
