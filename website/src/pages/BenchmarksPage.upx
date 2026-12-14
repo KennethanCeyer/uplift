@@ -34,7 +34,7 @@ export func BenchmarksPage() {
                                 <th>Throughput ({suite.unitThroughput})</th>
                                 <th>Avg Lat (us)</th>
                                 <th>{suite.tailLabel}</th>
-                                <th>Base -&gt; Peak -&gt; Post RSS (MB)</th>
+                                <th>{"Base -> Peak -> Post RSS (MB)"}</th>
                                 <th>Errors</th>
                             </tr>
                         </thead>
@@ -46,7 +46,7 @@ export func BenchmarksPage() {
                                 <td>{r.highlight ? <strong>{formatInt(r.throughput)}</strong> : formatInt(r.throughput)}</td>
                                 <td>{r.avgLat.toFixed(1)}</td>
                                 <td>{r.tailLat.toFixed(1)}</td>
-                                <td>{r.rssBase.toFixed(2)} -&gt; {r.rssPeak.toFixed(2)} -&gt; {r.rssPost.toFixed(2)}</td>
+                                <td>{r.rssBase.toFixed(2) + " -> " + r.rssPeak.toFixed(2) + " -> " + r.rssPost.toFixed(2)}</td>
                                 <td>0</td>
                             </tr>)}
                         </tbody>
