@@ -1,0 +1,40 @@
+const ESC = String.fromCharCode(27)
+const CR = "\r\n"
+const B = ESC + "[1m"
+const D = ESC + "[2m"
+const G = ESC + "[32m"
+const C = ESC + "[36m"
+const R = ESC + "[0m"
+
+func buildCast(title, width, height, events) {
+    const header = JSON.stringify({
+        version: 2,
+        width: width,
+        height: height,
+        idle_time_limit: 1.5,
+        title: title
+    })
+    const lines = [header]
+    for (let i = 0; i < events.length; i = i + 1) {
+        lines.push(JSON.stringify(events[i]))
+    }
+    return lines.join("\n")
+}
+
+export const UPLIFT_SESSION_CAST = buildCast("uplift serve and test", 80, 16, [
+    [0.15, "o", B + "$" + R + " "],
+    [0.45, "o", "up pkg add uplift github.com/KennethanCeyer/uplift@v0.1.0" + CR],
+    [1.00, "o", G + "[pkg] " + R + " resolved uplift v0.1.0 (LLVM 18 native target, 0 extra deps)" + CR + CR],
+    [1.90, "o", B + "$" + R + " uplift serve --workers 4 --port 8080" + CR],
+    [2.45, "o", G + "[boot]" + R + " 4 epoll workers listening on http://127.0.0.1:8080 (RSS 5.1 MB)" + CR],
+    [2.80, "o", C + "[docs]" + R + " OpenAPI 3.1.0 ready at /openapi.json and /docs" + CR + CR],
+    [3.80, "o", B + "$" + R + " curl -s -H \"x-api-token: dev-42\" http://127.0.0.1:8080/api/v1/tasks/42" + CR],
+    [4.35, "o", "{\"ok\":true,\"data\":{\"id\":\"42\",\"caller\":\"dev-42\"}}" + CR],
+    [4.70, "o", D + "[http]" + R + " GET /api/v1/tasks/42 -> 200 OK  0.14 ms  (auth -> envelope)" + CR + CR],
+    [5.80, "o", B + "$" + R + " up test tests/" + CR],
+    [6.35, "o", G + "  PASS " + R + " tests/routes_test.up   in-process routes and JWT auth   (1.2 ms)" + CR],
+    [6.75, "o", G + "  PASS " + R + " tests/ws_hub_test.up   WsHub rooms and out{} teardown   (0.9 ms)" + CR],
+    [7.15, "o", G + "  PASS " + R + " tests/sse_test.up      SseBroker Last-Event-ID replay   (0.8 ms)" + CR],
+    [7.60, "o", B + "3 passed, 0 failed" + R + "  (zero-socket TestApp, 0 TCP ports bound, RSS 4.8 MB)" + CR],
+    [9.80, "o", ""]
+])

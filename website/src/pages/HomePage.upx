@@ -2,6 +2,8 @@ import { useState } from 'react'
 import { AsciiHeroCanvas } from '../components/AsciiHeroCanvas.upx'
 import { CodeBlock } from '../components/CodeBlock.upx'
 import { BenchmarkChart } from '../components/BenchmarkChart.upx'
+import { TermrecCastPlayer } from '../components/TermrecCastPlayer.upx'
+import { UPLIFT_SESSION_CAST } from '../data/casts.upx'
 
 const HERO_SNIPPET = `import UpliftApp from uplift.app.app
 import Context from uplift.app.context
@@ -214,7 +216,7 @@ export func HomePage({ navigate, openSimulatorWith, theme }) {
                         <p className="section-eyebrow">Web Framework for up</p>
                         <h1 className="hero-title">Native web speed.<br />Flat memory.</h1>
                         <p className="hero-desc">
-                            REST routing, middleware, interceptors, WebSockets, SSE, OpenAPI 3.1.0, HS256 JWT and OAuth 2.0, a built-in MCP server, and zero-socket testing in one native binary.
+                            Routing, middleware, WebSockets, SSE, OpenAPI 3.1.0, JWT, OAuth 2.0, MCP, and zero-socket tests in one native binary.
                         </p>
                         <div className="btn-row">
                             <a href="/install" className="btn-primary" onClick={(e) => go(e, "/install")}>
@@ -298,10 +300,7 @@ export func HomePage({ navigate, openSimulatorWith, theme }) {
         <section className="section">
             <div className="container">
                 <p className="section-eyebrow">Capabilities</p>
-                <h2 className="section-title">Everything a backend needs, compiled to native code</h2>
-                <p className="section-lead">
-                    Built on up and LLVM 18 with dual epoll I/O lanes per worker, deterministic scope cleanup, and batteries-included security and protocol primitives.
-                </p>
+                <h2 className="section-title section-title-sp">Everything a backend needs, compiled native.</h2>
                 <div className="feature-grid">
                     {FEATURES.map((f) => <div key={f.title} className="feature-item">
                         <i className={f.icon + " feature-icon"} aria-hidden="true" />
@@ -314,11 +313,27 @@ export func HomePage({ navigate, openSimulatorWith, theme }) {
 
         <section className="section section-muted">
             <div className="container">
+                <p className="section-eyebrow">Live Server & Test Session</p>
+                <h2 className="section-title section-title-sp">Serve on four workers, test in memory.</h2>
+                <div className="termrec-shell">
+                    <TermrecCastPlayer
+                        cast={UPLIFT_SESSION_CAST}
+                        title="uplift serve and test"
+                        autoplay={true}
+                        loop={true}
+                        fontSize={13}
+                    />
+                    <p className="termrec-caption">
+                        Powered by <a href="https://github.com/KennethanCeyer/termrec" target="_blank" rel="noopener noreferrer">termrec</a> (.cast)
+                    </p>
+                </div>
+            </div>
+        </section>
+
+        <section className="section">
+            <div className="container">
                 <p className="section-eyebrow">Code Tour</p>
-                <h2 className="section-title">Expressive APIs with deterministic teardown</h2>
-                <p className="section-lead">
-                    Inspect how uplift handles route groups, onion interceptors, WebSocket rooms, SSE topics, and zero-socket tests in readable up code.
-                </p>
+                <h2 className="section-title section-title-sp">Clear syntax, deterministic teardown.</h2>
                 <div className="showcase-grid">
                     <div className="showcase-tabs" role="tablist" aria-label="Code examples">
                         {SHOWCASE_TABS.map((tab) => <button
@@ -346,13 +361,10 @@ export func HomePage({ navigate, openSimulatorWith, theme }) {
             </div>
         </section>
 
-        <section className="section">
+        <section className="section section-muted">
             <div className="container">
                 <p className="section-eyebrow">Benchmarks</p>
-                <h2 className="section-title">Measured against 7 production servers</h2>
-                <p className="section-lead">
-                    Compare uplift against fiber, .NET Minimal API, nginx, actix, express, Rails, and FastAPI across REST API, File Serving, SSE, and WebSockets with 4 workers each and 0 errors.
-                </p>
+                <h2 className="section-title section-title-sp">Fast under load, flat memory.</h2>
                 <BenchmarkChart compact={false} />
                 <div className="btn-row" style={{ marginTop: "24px" }}>
                     <a href="/benchmarks" className="btn-secondary" onClick={(e) => go(e, "/benchmarks")}>
@@ -367,10 +379,10 @@ export func HomePage({ navigate, openSimulatorWith, theme }) {
             </div>
         </section>
 
-        <section className="section section-muted">
+        <section className="section">
             <div className="container">
                 <p className="section-eyebrow">Reference & Tools</p>
-                <h2 className="section-title">Start shipping with uplift</h2>
+                <h2 className="section-title section-title-sp">Start shipping with uplift.</h2>
                 <div className="feature-grid">
                     <a href="/docs/routing" className="feature-item" onClick={(e) => go(e, "/docs/routing")}>
                         <i className="ri-book-2-line feature-icon" aria-hidden="true" />

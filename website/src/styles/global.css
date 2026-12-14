@@ -1549,3 +1549,50 @@ pre {
   font-weight: 600;
   border-bottom-color: var(--fg) !important;
 }
+
+/* Termrec .cast player mount */
+.section-title-sp {
+  margin-bottom: var(--space-8);
+}
+
+.termrec-shell {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  min-width: 0;
+}
+
+.termrec-player-mount {
+  width: 100%;
+  min-width: 0;
+}
+
+.termrec-player-mount .trp-root {
+  border-radius: var(--radius-md);
+}
+
+.termrec-player-mount .trp-viewport {
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+}
+
+.termrec-player-mount .trp-viewport::-webkit-scrollbar {
+  display: none;
+}
+
+.termrec-caption {
+  font-family: var(--font-mono);
+  font-size: 12px;
+  color: var(--text-tertiary);
+  margin: 0;
+}
+
+.termrec-caption a {
+  color: var(--text-secondary);
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
+.termrec-caption a:hover {
+  color: var(--text-primary);
+}
