@@ -1,3 +1,5 @@
+import { SiteFooter } from 'wrapup'
+
 const ECOSYSTEM_SITES = [
     { label: "up", href: "https://uplang.dev" },
     { label: "upx", href: "https://upx.uplang.dev" },
@@ -9,47 +11,26 @@ const ECOSYSTEM_SITES = [
     { label: "upped", href: "https://upped.uplang.dev" },
     { label: "upcom", href: "https://upcom.uplang.dev" },
     { label: "termrec", href: "https://termrec.uplang.dev" },
-    { label: "coffee-bun", href: "https://coffee-bun.uplang.dev" }
+    { label: "coffee-bun", href: "https://coffee-bun.uplang.dev" },
+    { label: "wrapup", href: "https://wrapup.uplang.dev" }
 ]
 
 export func Footer({ navigate }) {
-    const go = (e, path) => {
-        e.preventDefault()
-        navigate(path)
-    }
-
-    return <footer className="site-footer">
-        <div className="footer-inner">
-            <div className="footer-top">
-                <div>
-                    <strong>uplift</strong> | Native Web Framework for up. Apache-2.0.
-                </div>
-                <div className="footer-links">
-                    <a href="/docs/quickstart" onClick={(e) => go(e, "/docs/quickstart")}>Quickstart</a>
-                    <a href="/install" onClick={(e) => go(e, "/install")}>Install</a>
-                    <a href="/docs" onClick={(e) => go(e, "/docs")}>Docs</a>
-                    <a href="/reference" onClick={(e) => go(e, "/reference")}>Reference</a>
-                    <a href="/benchmarks" onClick={(e) => go(e, "/benchmarks")}>Benchmarks</a>
-                    <a href="/playground" onClick={(e) => go(e, "/playground")}>Playground</a>
-                    <a href="/install#code-signing-policy" onClick={(e) => go(e, "/install#code-signing-policy")}>Code signing policy</a>
-                    <a href="https://github.com/KennethanCeyer/uplift" target="_blank" rel="noopener noreferrer">GitHub</a>
-                </div>
-            </div>
-
-            <div className="footer-eco">
-                <span className="footer-eco-label">up Ecosystem</span>
-                <div className="footer-eco-links">
-                    {ECOSYSTEM_SITES.map((site) => <a
-                        key={site.href}
-                        href={site.href}
-                        className={site.current ? "is-current" : ""}
-                        target={site.current ? undefined : "_blank"}
-                        rel={site.current ? undefined : "noopener noreferrer"}
-                    >
-                        {site.label}
-                    </a>)}
-                </div>
-            </div>
-        </div>
-    </footer>
+    return <SiteFooter
+        brandName="uplift"
+        metaText="Native Web Framework for up. Apache-2.0."
+        links={[
+            { label: "Quickstart", href: "/docs/quickstart" },
+            { label: "Install", href: "/install" },
+            { label: "Docs", href: "/docs" },
+            { label: "Reference", href: "/reference" },
+            { label: "Benchmarks", href: "/benchmarks" },
+            { label: "Playground", href: "/playground" },
+            { label: "Code signing policy", href: "/install#code-signing-policy" },
+            { label: "GitHub", href: "https://github.com/KennethanCeyer/uplift", external: true }
+        ]}
+        ecosystemSites={ECOSYSTEM_SITES}
+        ecosystemLabel="Ecosystem"
+        navigate={navigate}
+    />
 }

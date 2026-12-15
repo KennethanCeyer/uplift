@@ -388,7 +388,7 @@ pre {
   display: grid;
   grid-template-columns: minmax(0, 1.02fr) minmax(0, 0.98fr);
   gap: var(--space-8);
-  align-items: center;
+  align-items: start;
 }
 
 .hero-title {
