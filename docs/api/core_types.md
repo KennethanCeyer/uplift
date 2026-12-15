@@ -99,6 +99,9 @@ Immutable runtime configuration for an uplift server instance.
 | `shutdownGraceMs` | `shutdownGraceMs: int` |
 | `enableKeepAlive` | `enableKeepAlive: bool` |
 | `enableReusePort` | `enableReusePort: bool` |
+| `enableHttp2` | `enableHttp2: bool` |
+| `enableHttp3` | `enableHttp3: bool` |
+| `http3Port` | `http3Port: int` |
 | `staticRoot` | `staticRoot: str` |
 
 #### `init`

@@ -1,0 +1,203 @@
+##! Unit and live TCP E2E tests for RFC 9113 HTTP/2 (h2c + HPACK + Huffman + multiplexing) and RFC 9114 HTTP/3 (QPACK + QUIC v1 + Alt-Svc).
+
+import net
+import time
+import asyncio
+import cancel
+import atomic
+import ServerConfig, TransportMode from core.types
+import HttpResponse from protocol.http_codec
+import H2HeaderField, h2ClientPreface, h2IsPreface, h2IsPartialPreface, h2EncodeFrame, h2DecodeFrame, h2EncodeSettings, h2EncodeSettingsAck, h2EncodePingAck, h2EncodeWindowUpdate, h2EncodeGoaway, hpackEncodeRequestHeaders, hpackEncodeResponseHeaders, hpackDecodeBlock, hpackDecodeHuffman, h2EncodeResponseFrames, H2Session from protocol.http2
+import quicEncodeVarint, quicDecodeVarint, quicEncodeLongHeader, quicParseHeader, quicBuildVersionNegotiation, h3EncodeFrame, h3DecodeFrame, h3EncodeSettings, h3EncodeGoaway, qpackEncodeRequestHeaders, qpackEncodeResponseHeaders, qpackDecodeFieldSection, h3DecodeRequestStream, h3EncodeResponseStream, h3AltSvcHeader, h3InspectQuicDatagram from protocol.http3
+import buildDefaultRouter, resolveMultiplexedHttpResponse, runAsyncWorkerLoop from runtime.event_loop
+
+test "http2 rfc9113 frames, hpack static/dynamic/huffman, and response encoding" {
+    assert(h2IsPreface(h2ClientPreface() + "extra"))
+    assert(!h2IsPreface("GET / HTTP/1.1\r\n\r\n"))
+    assert(h2IsPartialPreface("PRI * HTTP/2.0"))
+    assert(!h2IsPartialPreface("GET /"))
+
+    # Frame encode/decode roundtrip
+    fBytes = h2EncodeFrame(0, 1, 5, "hello-h2")
+    fr = h2DecodeFrame(fBytes, 16384)
+    assert(fr.valid)
+    assert(fr.complete)
+    assert_eq(fr.frameType, 0)
+    assert_eq(fr.flags, 1)
+    assert_eq(fr.streamId, 5)
+    assert_eq(fr.payload, "hello-h2")
+    assert_eq(fr.consumedBytes, 17)
+
+    # RFC 7541 Appendix C.4.1 Huffman example: "www.example.com" -> f1 e3 c2 e5 f2 3a 6b a0 ab 90 f4 ff
+    huffSb = StrBuf()
+    for b in [241, 227, 194, 229, 242, 58, 107, 160, 171, 144, 244, 255] {
+        huffSb.appendByte(byte(b))
+    }
+    assert_eq(hpackDecodeHuffman(huffSb.str()), "www.example.com")
+
+    # HPACK request & response encode/decode roundtrip
+    ek = List<str>()
+    ev = List<str>()
+    ek.push("x-trace-id")
+    ev.push("tr-42")
+    reqBlock = hpackEncodeRequestHeaders("POST", "/api/echo?mode=fast", "127.0.0.1:8080", "http", ek, ev)
+    dynN = List<str>()
+    dynV = List<str>()
+    fields = hpackDecodeBlock(reqBlock, dynN, dynV)
+    assert(len(fields) >= 5)
+    assert_eq(fields[0].name, ":method")
+    assert_eq(fields[0].value, "POST")
+    assert_eq(fields[1].name, ":path")
+    assert_eq(fields[1].value, "/api/echo?mode=fast")
+
+    res = HttpResponse().status(200).altSvcH3(443, 86400).json("{\"ok\":true}")
+    wire = h2EncodeResponseFrames(1, res)
+    hFr = h2DecodeFrame(wire, 16384)
+    assert(hFr.valid && hFr.complete && hFr.frameType == 1 && hFr.streamId == 1)
+    dFr = h2DecodeFrame(wire.readN(hFr.consumedBytes, len(wire) - hFr.consumedBytes).toStr(), 16384)
+    assert(dFr.valid && dFr.complete && dFr.frameType == 0 && dFr.flags == 1 && dFr.payload == "{\"ok\":true}")
+    resFields = hpackDecodeBlock(hFr.payload, List<str>(), List<str>())
+    foundAltSvc = false
+    for i in range(len(resFields)) {
+        if resFields[i].name == "alt-svc" && resFields[i].value == "h3=\":443\"; ma=86400" {
+            foundAltSvc = true
+        }
+    }
+    assert(foundAltSvc)
+}
+
+test "http3 rfc9114 frames, rfc9204 qpack, rfc9000 quic v1 varints and version negotiation" {
+    assert_eq(h3AltSvcHeader(443, 86400), "h3=\":443\"; ma=86400")
+
+    # RFC 9000 Section 16 varint test vectors (1, 2, 4, 8 bytes)
+    for v in [0, 37, 63, 64, 15293, 16383, 16384, 494878333, 1073741824] {
+        enc = quicEncodeVarint(v)
+        dec = quicDecodeVarint(enc, 0)
+        assert(dec.ok)
+        assert_eq(dec.value, v)
+        assert_eq(dec.nextOffset, len(enc))
+    }
+
+    # QUIC v1 Long Header encode/parse + Version Negotiation for unknown version
+    lh = quicEncodeLongHeader(0, "dcid1234", "scid5678")
+    ph = quicParseHeader(lh)
+    assert(ph.valid)
+    assert(ph.isLongHeader)
+    assert_eq(ph.packetType, 0)
+    assert_eq(ph.version, 1)
+    assert_eq(ph.dcid, "dcid1234")
+    assert_eq(ph.scid, "scid5678")
+    assert_eq(h3InspectQuicDatagram(lh), "")
+
+    # Unknown version 0x0a0a0a0a triggers RFC 9000 Version Negotiation packet
+    unkSb = StrBuf()
+    unkSb.appendByte(byte(192))
+    unkSb.appendByte(byte(10))
+    unkSb.appendByte(byte(10))
+    unkSb.appendByte(byte(10))
+    unkSb.appendByte(byte(10))
+    unkSb.appendByte(byte(4))
+    unkSb.append("abcd")
+    unkSb.appendByte(byte(4))
+    unkSb.append("wxyz")
+    vn = h3InspectQuicDatagram(unkSb.str())
+    vnHdr = quicParseHeader(vn)
+    assert(vnHdr.valid && vnHdr.isLongHeader && vnHdr.version == 0)
+    assert_eq(vnHdr.dcid, "wxyz")
+    assert_eq(vnHdr.scid, "abcd")
+
+    # HTTP/3 SETTINGS + GOAWAY + QPACK request/response stream dispatch roundtrip
+    sf = h3DecodeFrame(h3EncodeSettings(65536, 0))
+    assert(sf.valid && sf.complete && sf.frameType == 4)
+    gf = h3DecodeFrame(h3EncodeGoaway(12))
+    assert(gf.valid && gf.complete && gf.frameType == 7)
+    gv = quicDecodeVarint(gf.payload, 0)
+    assert(gv.ok && gv.value == 12)
+
+    qReqHdr = qpackEncodeRequestHeaders("POST", "/api/echo", "api.uplang.dev", "https", List<str>(), List<str>())
+    h3ReqStream = h3EncodeFrame(1, qReqHdr) + h3EncodeFrame(0, "hello-http3")
+    req = h3DecodeRequestStream(h3ReqStream)
+    assert(req.valid && req.complete)
+    assert_eq(req.version, "HTTP/3.0")
+    assert_eq(req.method, "POST")
+    assert_eq(req.path, "/api/echo")
+    assert_eq(req.body, "hello-http3")
+
+    router = buildDefaultRouter(false)
+    res = resolveMultiplexedHttpResponse(req, router)
+    assert_eq(res.statusCode, 200)
+    h3ResStream = h3EncodeResponseStream(res)
+    rf1 = h3DecodeFrame(h3ResStream)
+    assert(rf1.valid && rf1.complete && rf1.frameType == 1)
+    rFields = qpackDecodeFieldSection(rf1.payload)
+    assert_eq(rFields[0].name, ":status")
+    assert_eq(rFields[0].value, "200")
+    rf2 = h3DecodeFrame(h3ResStream.readN(rf1.consumedBytes, len(h3ResStream) - rf1.consumedBytes).toStr())
+    assert(rf2.valid && rf2.complete && rf2.frameType == 0)
+    assert(rf2.payload.contains("hello-http3") && rf2.payload.contains("HTTP/3.0"))
+}
+
+test "live tcp http2 h2c multiplexed server handles concurrent streams and ping" {
+    lfd = net.listenReuse("127.0.0.1", 0, 64)
+    assert(lfd >= 0)
+    port = net.port(lfd)
+    assert(port > 0)
+    wfd = asyncio.wakeNew()
+    ch = cancel.new()
+    rcH = atomic.new(0)
+    acH = atomic.new(0)
+    ccH = atomic.new(0)
+
+    worker = up runAsyncWorkerLoop(0, lfd, wfd, 0, 1048576, 5000, "", ch, rcH, acH, ccH)
+    time.sleepMs(25)
+
+    fd = net.connectTimeout("127.0.0.1", port, 1500)
+    assert(fd >= 0)
+    net.setTimeout(fd, 500, 500)
+
+    # Send HTTP/2 client preface + SETTINGS + PING + Stream 1 (GET /health) + Stream 3 (POST /api/echo) in one pipeline
+    h1 = hpackEncodeRequestHeaders("GET", "/health", "127.0.0.1:" + str(port), "http", List<str>(), List<str>())
+    h3 = hpackEncodeRequestHeaders("POST", "/api/echo", "127.0.0.1:" + str(port), "http", List<str>(), List<str>())
+    pkt = h2ClientPreface()
+        + h2EncodeSettings(100, 65535, 16384)
+        + h2EncodeFrame(6, 0, 0, "12345678")
+        + h2EncodeFrame(1, 5, 1, h1)
+        + h2EncodeFrame(1, 4, 3, h3)
+        + h2EncodeFrame(0, 1, 3, "multiplex-ok")
+    assert_eq(net.writeAllFd(fd, pkt), len(pkt))
+
+    rx = ""
+    gotSettingsAck = false
+    gotPingAck = false
+    gotStream1 = false
+    gotStream3 = false
+    for attempt in range(20) {
+        chunk = net.readFd(fd, 16384)
+        if len(chunk) > 0 { rx = rx + chunk }
+        while len(rx) >= 9 {
+            fr = h2DecodeFrame(rx, 16384)
+            if !fr.complete { break }
+            if fr.consumedBytes >= len(rx) { rx = "" }
+            else { rx = rx.readN(fr.consumedBytes, len(rx) - fr.consumedBytes).toStr() }
+            if fr.frameType == 4 && (fr.flags & 1) != 0 { gotSettingsAck = true }
+            if fr.frameType == 6 && (fr.flags & 1) != 0 && fr.payload == "12345678" { gotPingAck = true }
+            if fr.frameType == 0 && fr.streamId == 1 && fr.payload.contains("HTTP/2.0") { gotStream1 = true }
+            if fr.frameType == 0 && fr.streamId == 3 && fr.payload.contains("multiplex-ok") { gotStream3 = true }
+        }
+        if gotSettingsAck && gotPingAck && gotStream1 && gotStream3 { break }
+        time.sleepMs(10)
+    }
+
+    net.closeFd(fd)
+    cancel.triggerReason(ch, "test_done")
+    asyncio.wakeSignal(wfd)
+    total = down worker
+    net.closeFd(lfd)
+    net.closeFd(wfd)
+
+    assert(gotSettingsAck)
+    assert(gotPingAck)
+    assert(gotStream1)
+    assert(gotStream3)
+    assert(total >= 2)
+}

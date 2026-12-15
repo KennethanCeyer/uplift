@@ -218,7 +218,7 @@ Records structured request completion telemetry and latency in microseconds.
 func slowestRequests(minLatencyUs: int, limit: int) -> List<RequestRecord>
 ```
 
-Queries the slowest recorded requests using upquery via the `list<RequestRecord>` receiver extension.
+Queries the slowest recorded requests using upquery via the `List<RequestRecord>` receiver extension.
 
 | Parameter | Description |
 | --- | --- |

@@ -29,6 +29,7 @@ export const UPLIFT_REF_MODULES = [
                     { sig: "maxBody(bytes: int) -> UpliftApp", desc: "Sets maximum accepted HTTP request payload size in bytes." },
                     { sig: "useCors(origin: str) -> UpliftApp", desc: "Enables CORS headers and automatic OPTIONS preflight responses." },
                     { sig: "useSecurityHeaders() -> UpliftApp", desc: "Enables HSTS, nosniff, X-Frame-Options: DENY, and Referrer-Policy." },
+                    { sig: "useHttp3AltSvc(port: int, maxAgeSec: int) -> UpliftApp", desc: "Attaches RFC 7838 Alt-Svc header advertising HTTP/3 (h3) on the configured UDP port." },
                     { sig: "useRateLimit(maxReqs: int, windowMs: int) -> UpliftApp", desc: "Enables a global fixed-window rate limiter across clients." },
                     { sig: "useOpenApi(specPath: str, docsPath: str) -> UpliftApp", desc: "Mounts OpenAPI 3.1.0 JSON at specPath and interactive HTML explorer at docsPath." },
                     { sig: "openApiInfo(title: str, version: str, desc: str, serverUrl: str) -> UpliftApp", desc: "Sets fallback OpenAPI info metadata (overridden by @apiInfo)." },
@@ -36,6 +37,7 @@ export const UPLIFT_REF_MODULES = [
                     { sig: "useStaticSpa(primaryDir: str, fallbackDir: str) -> UpliftApp", desc: "Mounts SPA static bundle serving with index.html fallback and ETag 304." },
                     { sig: "group(prefix: str) -> AppGroup", desc: "Creates a fluent programmatic route group rooted at prefix." },
                     { sig: "handle(req: HttpRequest) -> HttpResponse", desc: "Executes a single HttpRequest in-process without opening any TCP socket." },
+                    { sig: "handleHttp3Stream(streamBytes: str) -> str", desc: "Decodes an RFC 9114 HTTP/3 request stream, runs it through AppEngine, and encodes the HTTP/3 response stream." },
                     { sig: "bind(host: str, port: int) -> int", desc: "Binds the TCP listen socket (pass 0 for ephemeral OS-assigned port)." },
                     { sig: "listen(host: str, port: int) -> int", desc: "Binds host:port, serves until SIGINT/SIGTERM, and closes cleanly." },
                     { sig: "stop(reason: str)", desc: "Triggers cooperative graceful shutdown across all worker loops." },
@@ -222,7 +224,7 @@ func getUser(c: Context) -> nil {
                 summary: "Compile-time decorator registry (from uplift.mvc.mvc) holding discovered route specs, middleware mappings, interceptor stacks, and OpenAPI schema metadata.",
                 methods: [
                     { sig: "discoverFromReflect()", desc: "Scans compile-time reflect.annotationsJson() and resolves parent group inheritance." },
-                    { sig: "routes() -> list<MvcRouteSpec>", desc: "Returns all normalized route specifications." }
+                    { sig: "routes() -> List<MvcRouteSpec>", desc: "Returns all normalized route specifications." }
                 ]
             }
         ]
@@ -243,8 +245,8 @@ func getUser(c: Context) -> nil {
                     { sig: "get / post / put / delete / patch(pattern: str, handlerId: int)", desc: "Registers an HTTP verb route mapped to a numeric handler ID." },
                     { sig: "addRoute(method: str, pattern: str, handlerId: int, tag: str, rateLimit: int)", desc: "Registers a route with explicit OpenAPI tag and rate-limit metadata." },
                     { sig: "matchRoute(method: str, path: str) -> RouteMatch", desc: "Matches incoming method and path, populating params map or methodNotAllowed + allowedMethods." },
-                    { sig: "routesForMethod(method: str) -> list<RouteMeta>", desc: "Queries registered routes for a specific HTTP verb using upquery." },
-                    { sig: "dynamicPatterns() -> list<str>", desc: "Returns all parameterized and wildcard route patterns." }
+                    { sig: "routesForMethod(method: str) -> List<RouteMeta>", desc: "Queries registered routes for a specific HTTP verb using upquery." },
+                    { sig: "dynamicPatterns() -> List<str>", desc: "Returns all parameterized and wildcard route patterns." }
                 ],
                 example: `import Router, RouteGroup from uplift.routing.router
 
@@ -285,8 +287,8 @@ if m.matched { print(m.params["id"]) }`
                     { sig: "withMaxBodyBytes(bytes: int) -> MiddlewarePipeline", desc: "Rejects oversized request payloads with HTTP 413." },
                     { sig: "runBefore(ctx: MiddlewareContext) -> bool", desc: "Runs pre-handler checks; returns false if the request was short-circuited." },
                     { sig: "runAfter(ctx: MiddlewareContext, bytesSent: int) -> TelemetryRecord", desc: "Records status, latency, and byte count telemetry." },
-                    { sig: "slowestRequests(minUs: int, limit: int) -> list<TelemetryRecord>", desc: "Queries slowest requests above minUs microseconds via upquery." },
-                    { sig: "errorPaths() -> list<str>", desc: "Returns unique paths that returned HTTP 4xx/5xx responses." }
+                    { sig: "slowestRequests(minUs: int, limit: int) -> List<TelemetryRecord>", desc: "Queries slowest requests above minUs microseconds via upquery." },
+                    { sig: "errorPaths() -> List<str>", desc: "Returns unique paths that returned HTTP 4xx/5xx responses." }
                 ]
             },
             {
@@ -471,6 +473,7 @@ with newCancelContext() as root {
                     { sig: "status(code: int) -> HttpResponse", desc: "Sets HTTP status code (200, 201, 404, etc.)." },
                     { sig: "header(name: str, val: str) -> HttpResponse", desc: "Appends an HTTP response header." },
                     { sig: "etag(tag: str) -> HttpResponse", desc: "Sets a weak/strong ETag header." },
+                    { sig: "altSvcH3(port: int, maxAgeSec: int) -> HttpResponse", desc: "Appends RFC 7838 Alt-Svc header advertising HTTP/3 (h3) availability." },
                     { sig: "json(body: str) / text(body: str) / html(body: str) -> HttpResponse", desc: "Sets Content-Type and response payload." },
                     { sig: "formatHeaderBlock(bodyLen: int) -> str", desc: "Serializes the HTTP/1.1 status line and header block." },
                     { sig: "writeToFd(clientFd: int) -> int", desc: "Writes header block and body together via vectored writev2Fd." }
@@ -483,6 +486,71 @@ res = HttpResponse()
     .etag("v1-42")
     .json("{\\"created\\":true}")
 res.writeToFd(clientFd)`
+            }
+        ]
+    },
+    {
+        slug: "protocol-http2",
+        name: "uplift.protocol.http2",
+        group: "Protocols",
+        source: "src/protocol/http2.up",
+        summary: "RFC 9113 HTTP/2 binary framing, RFC 7541 HPACK header compression (static/dynamic tables and Huffman decoding), flow-control session multiplexing, and h2c prior-knowledge / Upgrade: h2c support.",
+        symbols: [
+            {
+                kind: "class",
+                name: "H2Session",
+                sig: "class H2Session",
+                summary: "Per-connection RFC 9113 HTTP/2 session tracking HPACK dynamic tables, concurrent multiplexed request streams, and flow windows.",
+                methods: [
+                    { sig: "onHeaders(streamId: int, flags: int, payload: str) -> HttpRequest", desc: "Decodes a HEADERS frame into stream state and emits a completed HttpRequest when END_STREAM is set." },
+                    { sig: "onData(streamId: int, flags: int, payload: str) -> HttpRequest", desc: "Accumulates DATA frame payload for streamId and emits a completed HttpRequest on END_STREAM." },
+                    { sig: "onReset(streamId: int)", desc: "Clears active per-stream buffers on RST_STREAM." }
+                ]
+            },
+            {
+                kind: "func",
+                name: "h2EncodeFrame / h2DecodeFrame",
+                sig: "func h2EncodeFrame(frameType: int, flags: int, streamId: int, payload: str) -> str",
+                summary: "Encodes and decodes RFC 9113 9-byte binary HTTP/2 frame headers and payloads (DATA, HEADERS, SETTINGS, PING, GOAWAY, WINDOW_UPDATE)."
+            },
+            {
+                kind: "func",
+                name: "hpackDecodeBlock / hpackDecodeHuffman / h2EncodeResponseFrames",
+                sig: "func h2EncodeResponseFrames(streamId: int, res: HttpResponse) -> str",
+                summary: "Decodes HPACK static/dynamic/Huffman request header blocks and serializes HttpResponse into HTTP/2 HEADERS + DATA frames."
+            }
+        ]
+    },
+    {
+        slug: "protocol-http3",
+        name: "uplift.protocol.http3",
+        group: "Protocols",
+        source: "src/protocol/http3.up",
+        summary: "RFC 9114 HTTP/3 binary framing, RFC 9204 QPACK static header codec, RFC 9000 QUIC v1 variable-length integer & packet header codecs, Version Negotiation, and RFC 7838 Alt-Svc discovery.",
+        symbols: [
+            {
+                kind: "func",
+                name: "quicEncodeVarint / quicDecodeVarint / quicParseHeader",
+                sig: "func quicParseHeader(datagram: str) -> QuicPacketHeader",
+                summary: "Encodes and decodes RFC 9000 QUIC v1 1/2/4/8-byte variable-length integers and Long/Short packet headers, plus RFC 9000 Version Negotiation packets."
+            },
+            {
+                kind: "func",
+                name: "h3EncodeFrame / h3DecodeFrame / h3EncodeSettings",
+                sig: "func h3EncodeFrame(frameType: int, payload: str) -> str",
+                summary: "Encodes and decodes RFC 9114 HTTP/3 frames (DATA, HEADERS, SETTINGS, GOAWAY)."
+            },
+            {
+                kind: "func",
+                name: "qpackEncodeResponseHeaders / qpackDecodeFieldSection / h3DecodeRequestStream",
+                sig: "func h3DecodeRequestStream(streamBytes: str) -> HttpRequest",
+                summary: "Decodes RFC 9204 QPACK header sections and full HTTP/3 request streams into standard HttpRequest values, and encodes HttpResponse streams back to wire bytes."
+            },
+            {
+                kind: "func",
+                name: "h3AltSvcHeader",
+                sig: "func h3AltSvcHeader(port: int, maxAgeSec: int) -> str",
+                summary: "Formats an RFC 7838 Alt-Svc header value advertising HTTP/3 (h3) over UDP."
             }
         ]
     },
@@ -503,8 +571,8 @@ res.writeToFd(clientFd)`
                     { sig: "unicast / unicastEvent / unicastJson / unicastBinary", desc: "Sends a frame directly to one client ID." },
                     { sig: "broadcast / broadcastEvent / broadcastJson / broadcastExcept", desc: "Fans out frames to all connected clients (optionally excluding sender)." },
                     { sig: "roomcast / roomcastEvent / roomcastBinary / roomcastExcept", desc: "Fans out frames to every member of a named room." },
-                    { sig: "multicast(ids: list<str>, payload: str)", desc: "Delivers deduplicated messages to an explicit list of client IDs." },
-                    { sig: "multicastRooms(rooms: list<str>, excludeId: str, payload: str)", desc: "Delivers once per unique member across multiple overlapping rooms." },
+                    { sig: "multicast(ids: List<str>, payload: str)", desc: "Delivers deduplicated messages to an explicit list of client IDs." },
+                    { sig: "multicastRooms(rooms: List<str>, excludeId: str, payload: str)", desc: "Delivers once per unique member across multiple overlapping rooms." },
                     { sig: "members(room: str) / roomsOf(id: str) / roomCount() -> int", desc: "Inspects live room membership and counts." },
                     { sig: "disconnect(id: str) / close()", desc: "Removes client from all rooms and closes sockets cleanly." }
                 ],
@@ -530,7 +598,7 @@ if wsOpt != nil {
                 methods: [
                     { sig: "isOpen() -> bool", desc: "Returns true while the connection remains open." },
                     { sig: "recv() -> WsMessage?", desc: "Reads next complete message, answering Ping with Pong automatically." },
-                    { sig: "pollMessages(maxBatch: int) -> list<WsMessage>", desc: "Non-blocking drain of up to maxBatch coalesced frames for epoll reactors." },
+                    { sig: "pollMessages(maxBatch: int) -> List<WsMessage>", desc: "Non-blocking drain of up to maxBatch coalesced frames for epoll reactors." },
                     { sig: "sendText / sendBinary / sendJson / sendMap / sendList / sendEvent", desc: "Encodes and writes structured WebSocket frames." },
                     { sig: "close()", desc: "Sends RFC 6455 Close frame and closes underlying socket descriptor." }
                 ]
@@ -845,7 +913,7 @@ srv.serveStdio()`
                     { sig: "authenticateClientCredentials(id: str, secret: str, scope: str)", desc: "Acquires an HS256 JWT from POST /oauth/token and stores it as default Bearer auth." },
                     { sig: "mcpCall(id: int, method: str, paramsJson: str) -> TestResponse", desc: "Sends a JSON-RPC 2.0 request to POST /mcp." },
                     { sig: "mcpCallTool(name: str, argsJson: str) -> TestResponse", desc: "Invokes an MCP tool via tools/call." },
-                    { sig: "readSseFrames(path: str, count: int) -> list<str>", desc: "Connects to an SSE endpoint and collects count event frames." },
+                    { sig: "readSseFrames(path: str, count: int) -> List<str>", desc: "Connects to an SSE endpoint and collects count event frames." },
                     { sig: "wsEcho(path: str, payload: str) -> str", desc: "Upgrades to RFC 6455 WebSocket, sends payload, and returns echoed reply." }
                 ]
             },

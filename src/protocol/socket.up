@@ -454,7 +454,7 @@ class WsConn {
         return this.sendText(wsEncodeMapJson(fields))
     }
 
-    ## Encodes a `list<str>` as a JSON array and sends it over WebSocket.
+    ## Encodes a `List<str>` as a JSON array and sends it over WebSocket.
     ## @param items List of strings to send.
     ## @returns Bytes written, or `-1` on error.
     func sendList(items: List<str>) -> int {

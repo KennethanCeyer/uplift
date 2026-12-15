@@ -412,6 +412,21 @@ Enables hardened security response headers (`HSTS`, `nosniff`, `X-Frame-Options:
 
 **Returns:** This `UpliftApp` for fluent chaining.
 
+#### `useHttp3AltSvc`
+
+```up
+func useHttp3AltSvc(port: int, maxAgeSec: int) -> UpliftApp
+```
+
+Advertises RFC 7838 HTTP/3 (`h3`) endpoint availability via the `Alt-Svc` header on all HTTP/1.1 and HTTP/2 responses.
+
+| Parameter | Description |
+| --- | --- |
+| `port` | UDP port serving HTTP/3 / QUIC v1 (e.g. `443`). |
+| `maxAgeSec` | Cache duration in seconds (default `86400` when `<= 0`). |
+
+**Returns:** This `UpliftApp` for fluent chaining.
+
 #### `useRateLimit`
 
 ```up
@@ -526,6 +541,20 @@ Executes a single `HttpRequest` in-process without opening any TCP socket (ideal
 | `req` | Parsed HTTP/1.1 request. |
 
 **Returns:** Resulting `HttpResponse`.
+
+#### `handleHttp3Stream`
+
+```up
+func handleHttp3Stream(streamBytes: str) -> str
+```
+
+Decodes an RFC 9114 HTTP/3 request stream (`HEADERS` + `DATA`), runs it through the full `UpliftApp` middleware/router pipeline, and encodes an HTTP/3 response stream.
+
+| Parameter | Description |
+| --- | --- |
+| `streamBytes` | Wire-encoded RFC 9114 HTTP/3 request stream bytes. |
+
+**Returns:** Wire-encoded RFC 9114 HTTP/3 response stream bytes.
 
 #### `bind`
 
@@ -658,13 +687,32 @@ Attempts to serve an SPA file or `index.html` fallback from `rootDir` with ETag 
 
 **Returns:** True if served (`200` or `304`), false if `rootDir` lacks both target and `index.html`.
 
+### `processAppH2Buffer`
+
+```up
+func processAppH2Buffer(tagFd: int, sess: H2Session, rawBuf: str, engine: AppEngine, cancelHandle: int, reqCounter: List<int>) -> str
+```
+
+Processes buffered RFC 9113 HTTP/2 frames on `tagFd` through `AppEngine`, replying to SETTINGS/PING/WINDOW_UPDATE and dispatching completed streams.
+
+| Parameter | Description |
+| --- | --- |
+| `tagFd` | Connected HTTP/2 client socket descriptor. |
+| `sess` | Per-connection H2Session state. |
+| `rawBuf` | Buffered raw bytes to parse. |
+| `engine` | Worker-local AppEngine instance. |
+| `cancelHandle` | Server cooperative cancellation handle. |
+| `reqCounter` | Single-element counter box incremented per completed HTTP/2 stream. |
+
+**Returns:** Remaining unconsumed bytes (or `"__CLOSE__"` to terminate the connection).
+
 ### `runAppWorkerLoop`
 
 ```up
 func runAppWorkerLoop(listenFd: int, cfgJson: str, cancelHandle: int, reqCountHandle: int) -> int
 ```
 
-Worker event loop executing an `AppEngine` on a non-blocking `asyncio` (`epoll`) reactor.
+Worker event loop executing an `AppEngine` on a non-blocking `asyncio` (`epoll`) reactor with HTTP/1.1 Keep-Alive and RFC 9113 HTTP/2 (`h2c`).
 
 | Parameter | Description |
 | --- | --- |
@@ -1681,6 +1729,9 @@ Immutable runtime configuration for an uplift server instance.
 | `shutdownGraceMs` | `shutdownGraceMs: int` |
 | `enableKeepAlive` | `enableKeepAlive: bool` |
 | `enableReusePort` | `enableReusePort: bool` |
+| `enableHttp2` | `enableHttp2: bool` |
+| `enableHttp3` | `enableHttp3: bool` |
+| `http3Port` | `http3Port: int` |
 | `staticRoot` | `staticRoot: str` |
 
 #### `init`
@@ -2530,7 +2581,7 @@ Records structured request completion telemetry and latency in microseconds.
 func slowestRequests(minLatencyUs: int, limit: int) -> List<RequestRecord>
 ```
 
-Queries the slowest recorded requests using upquery via the `list<RequestRecord>` receiver extension.
+Queries the slowest recorded requests using upquery via the `List<RequestRecord>` receiver extension.
 
 | Parameter | Description |
 | --- | --- |
@@ -3504,7 +3555,7 @@ Renders a full-featured interactive monochrome OpenAPI 3.1.0 API explorer with T
 func upTypeToOpenApiType(upType: str) -> str
 ```
 
-Maps an up type name (`str`, `int`, `float`, `bool`, `list<T>`) to its corresponding JSON Schema / OpenAPI 3.1 primitive type.
+Maps an up type name (`str`, `int`, `float`, `bool`, `List<T>`) to its corresponding JSON Schema / OpenAPI 3.1 primitive type.
 
 | Parameter | Description |
 | --- | --- |
@@ -3525,6 +3576,952 @@ Extracts path parameter names (for example `:id` or `*filepath`) from an uplift 
 | `routePath` | Route pattern such as `/api/v1/users/:id`. |
 
 **Returns:** List of parameter names in order of appearance.
+
+---
+
+# Module `protocol.http2`
+
+Source: `src/protocol/http2.up`
+
+RFC 9113 HTTP/2 binary framing, RFC 7541 HPACK header compression (static table + Huffman decoding), flow-control session state, and h2c upgrade support.
+
+## Classes
+
+### `H2Frame`
+
+```up
+class H2Frame
+```
+
+Decoded RFC 9113 HTTP/2 binary frame with 9-byte header metadata and payload slice.
+
+#### Fields
+
+| Field | Declaration |
+| --- | --- |
+| `complete` | `complete: bool` |
+| `valid` | `valid: bool` |
+| `frameType` | `frameType: int` |
+| `flags` | `flags: int` |
+| `streamId` | `streamId: int` |
+| `payload` | `payload: str` |
+| `consumedBytes` | `consumedBytes: int` |
+
+#### `init`
+
+```up
+func init()
+```
+
+Initializes an incomplete H2Frame record.
+
+### `H2HeaderField`
+
+```up
+class H2HeaderField
+```
+
+Decoded HTTP/2 header field name-value pair.
+
+#### Fields
+
+| Field | Declaration |
+| --- | --- |
+| `name` | `name: str` |
+| `value` | `value: str` |
+
+#### `init`
+
+```up
+func init(name: str, value: str)
+```
+
+Initializes a header field pair.
+
+| Parameter | Description |
+| --- | --- |
+| `name` | Lowercase HTTP/2 header or pseudo-header name. |
+| `value` | Header field value string. |
+
+### `H2Session`
+
+```up
+class H2Session
+```
+
+Per-connection RFC 9113 HTTP/2 session tracking HPACK dynamic tables, multiplexed streams, and flow windows.
+
+#### Fields
+
+| Field | Declaration |
+| --- | --- |
+| `dynNames` | `dynNames: List<str>` |
+| `dynVals` | `dynVals: List<str>` |
+| `streamReqMethod` | `streamReqMethod: Map<int,str>` |
+| `streamReqPath` | `streamReqPath: Map<int,str>` |
+| `streamReqAuth` | `streamReqAuth: Map<int,str>` |
+| `streamReqBody` | `streamReqBody: Map<int,str>` |
+| `streamReqHeaders` | `streamReqHeaders: Map<int,List<H2HeaderField>>` |
+| `lastStreamId` | `lastStreamId: int` |
+| `maxFrameSize` | `maxFrameSize: int` |
+| `peerWindow` | `peerWindow: int` |
+| `awaitingPreface` | `awaitingPreface: bool` |
+| `closed` | `closed: bool` |
+
+#### `init`
+
+```up
+func init()
+```
+
+Initializes a clean HTTP/2 connection session.
+
+#### `onHeaders`
+
+```up
+func onHeaders(streamId: int, flags: int, payload: str) -> HttpRequest
+```
+
+Records a decoded HEADERS frame for `streamId` and returns a completed HttpRequest if `END_STREAM` was set.
+
+| Parameter | Description |
+| --- | --- |
+| `streamId` | Client stream ID. |
+| `flags` | HEADERS frame flags. |
+| `payload` | Raw HEADERS frame payload. |
+
+**Returns:** Completed HttpRequest when `END_STREAM` is set, otherwise `complete=false`.
+
+#### `onData`
+
+```up
+func onData(streamId: int, flags: int, payload: str) -> HttpRequest
+```
+
+Appends a DATA frame payload to `streamId` and returns a completed HttpRequest when `END_STREAM` is set.
+
+| Parameter | Description |
+| --- | --- |
+| `streamId` | Client stream ID. |
+| `flags` | DATA frame flags. |
+| `payload` | Raw DATA frame payload. |
+
+**Returns:** Completed HttpRequest when `END_STREAM` is set, otherwise `complete=false`.
+
+#### `onReset`
+
+```up
+func onReset(streamId: int)
+```
+
+Clears per-stream state on `RST_STREAM`.
+
+| Parameter | Description |
+| --- | --- |
+| `streamId` | Stream ID being reset. |
+
+## Functions
+
+### `h2ClientPreface`
+
+```up
+func h2ClientPreface() -> str
+```
+
+Returns the 24-byte RFC 9113 HTTP/2 client connection preface (`PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n`).
+
+**Returns:** Exact 24-byte connection preface string.
+
+### `h2IsPreface`
+
+```up
+func h2IsPreface(buf: str) -> bool
+```
+
+Checks whether `buf` begins with the 24-byte RFC 9113 HTTP/2 client connection preface.
+
+| Parameter | Description |
+| --- | --- |
+| `buf` | Raw incoming TCP byte buffer. |
+
+**Returns:** True if `buf` starts with the complete HTTP/2 preface.
+
+### `h2IsPartialPreface`
+
+```up
+func h2IsPartialPreface(buf: str) -> bool
+```
+
+Checks whether `buf` is a non-empty strict prefix of the 24-byte HTTP/2 preface (still waiting for remaining bytes).
+
+| Parameter | Description |
+| --- | --- |
+| `buf` | Raw incoming TCP byte buffer. |
+
+**Returns:** True if more bytes may complete the HTTP/2 preface.
+
+### `h2EncodeFrame`
+
+```up
+func h2EncodeFrame(frameType: int, flags: int, streamId: int, payload: str) -> str
+```
+
+Encodes a single RFC 9113 HTTP/2 binary frame (9-byte header + payload).
+
+| Parameter | Description |
+| --- | --- |
+| `frameType` | Frame type code (`0`=DATA, `1`=HEADERS, `4`=SETTINGS, `6`=PING, `7`=GOAWAY, `8`=WINDOW_UPDATE). |
+| `flags` | 8-bit frame flags (`1`=END_STREAM/ACK, `4`=END_HEADERS). |
+| `streamId` | 31-bit stream identifier (0 for connection-level frames). |
+| `payload` | Binary frame payload bytes. |
+
+**Returns:** Wire-ready HTTP/2 frame string.
+
+### `h2DecodeFrame`
+
+```up
+func h2DecodeFrame(buf: str, maxFrameSize: int) -> H2Frame
+```
+
+Decodes the next complete RFC 9113 HTTP/2 frame from `buf`.
+
+| Parameter | Description |
+| --- | --- |
+| `buf` | Raw incoming TCP byte buffer. |
+| `maxFrameSize` | Maximum permitted frame payload length (RFC default 16384). |
+
+**Returns:** Decoded H2Frame (`complete=false` when awaiting more bytes, `valid=false` on protocol error).
+
+### `h2PutU16`
+
+```up
+func h2PutU16(sb: StrBuf, val: int)
+```
+
+Appends a 16-bit big-endian unsigned integer into `sb`.
+
+| Parameter | Description |
+| --- | --- |
+| `sb` | Destination StrBuf. |
+| `val` | Unsigned 16-bit integer. |
+
+### `h2PutU32`
+
+```up
+func h2PutU32(sb: StrBuf, val: int)
+```
+
+Appends a 32-bit big-endian unsigned integer into `sb`.
+
+| Parameter | Description |
+| --- | --- |
+| `sb` | Destination StrBuf. |
+| `val` | Unsigned 32-bit integer. |
+
+### `h2EncodeSettings`
+
+```up
+func h2EncodeSettings(maxStreams: int, initWindow: int, maxFrameSize: int) -> str
+```
+
+Encodes a server initial RFC 9113 `SETTINGS` frame advertising stream concurrency, flow window, and max frame size.
+
+| Parameter | Description |
+| --- | --- |
+| `maxStreams` | Maximum concurrent streams (e.g. 128). |
+| `initWindow` | Initial per-stream flow control window in bytes (e.g. 65535). |
+| `maxFrameSize` | Maximum frame payload size in bytes (e.g. 16384). |
+
+**Returns:** Encoded `SETTINGS` frame bytes.
+
+### `h2EncodeSettingsAck`
+
+```up
+func h2EncodeSettingsAck() -> str
+```
+
+Encodes an empty RFC 9113 `SETTINGS` ACK frame (`flags=0x1`, `streamId=0`).
+
+**Returns:** Encoded 9-byte `SETTINGS ACK` frame.
+
+### `h2EncodePingAck`
+
+```up
+func h2EncodePingAck(opaque8: str) -> str
+```
+
+Encodes an RFC 9113 `PING` ACK frame echoing the client's 8-byte opaque payload.
+
+| Parameter | Description |
+| --- | --- |
+| `opaque8` | 8-byte opaque ping payload. |
+
+**Returns:** Encoded `PING ACK` frame.
+
+### `h2EncodeWindowUpdate`
+
+```up
+func h2EncodeWindowUpdate(streamId: int, increment: int) -> str
+```
+
+Encodes an RFC 9113 `WINDOW_UPDATE` frame increasing connection or stream flow-control credit.
+
+| Parameter | Description |
+| --- | --- |
+| `streamId` | Target stream ID (`0` for connection-level window). |
+| `increment` | Positive window size increment (1..2^31-1). |
+
+**Returns:** Encoded `WINDOW_UPDATE` frame.
+
+### `h2EncodeGoaway`
+
+```up
+func h2EncodeGoaway(lastStreamId: int, errorCode: int) -> str
+```
+
+Encodes an RFC 9113 `GOAWAY` frame for graceful connection shutdown.
+
+| Parameter | Description |
+| --- | --- |
+| `lastStreamId` | Highest peer stream ID accepted. |
+| `errorCode` | RFC 9113 error code (`0` = NO_ERROR). |
+
+**Returns:** Encoded `GOAWAY` frame.
+
+### `h2EncodeRstStream`
+
+```up
+func h2EncodeRstStream(streamId: int, errorCode: int) -> str
+```
+
+Encodes an RFC 9113 `RST_STREAM` frame terminating a single stream.
+
+| Parameter | Description |
+| --- | --- |
+| `streamId` | Target stream identifier. |
+| `errorCode` | RFC 9113 error code (`0` = NO_ERROR, `8` = CANCEL). |
+
+**Returns:** Encoded `RST_STREAM` frame.
+
+### `hpackHuffCode`
+
+```up
+func hpackHuffCode(sym: int) -> int
+```
+
+Returns the RFC 7541 Appendix B Huffman code bit-pattern for printable/common ASCII byte `sym` (`-1` if unmapped).
+
+| Parameter | Description |
+| --- | --- |
+| `sym` | ASCII byte value 0..127. |
+
+**Returns:** Right-aligned Huffman code bits or -1.
+
+### `hpackHuffLen`
+
+```up
+func hpackHuffLen(sym: int) -> int
+```
+
+Returns the RFC 7541 Appendix B Huffman code bit-length for ASCII byte `sym` (`0` if unmapped).
+
+| Parameter | Description |
+| --- | --- |
+| `sym` | ASCII byte value 0..127. |
+
+**Returns:** Code bit-length (5..24) or 0.
+
+### `hpackDecodeHuffman`
+
+```up
+func hpackDecodeHuffman(raw: str) -> str
+```
+
+Decodes an RFC 7541 Appendix B Huffman-encoded byte string (used by both HTTP/2 HPACK and HTTP/3 QPACK).
+
+| Parameter | Description |
+| --- | --- |
+| `raw` | Huffman-encoded bytes. |
+
+**Returns:** Decoded ASCII/UTF-8 string.
+
+### `hpackStaticEntry`
+
+```up
+func hpackStaticEntry(idx: int) -> H2HeaderField
+```
+
+Looks up an RFC 7541 Appendix A static table entry (1..61) and returns an H2HeaderField.
+
+| Parameter | Description |
+| --- | --- |
+| `idx` | 1-based HPACK static table index. |
+
+**Returns:** Matching H2HeaderField (empty name if out of range).
+
+### `hpackPutInt`
+
+```up
+func hpackPutInt(sb: StrBuf, prefixMask: int, prefixBits: int, value: int)
+```
+
+Encodes an RFC 7541 N-bit prefix integer into `sb`.
+
+| Parameter | Description |
+| --- | --- |
+| `sb` | Destination StrBuf. |
+| `prefixMask` | High-bit tag pattern for the first byte. |
+| `prefixBits` | Number of prefix bits (4..8). |
+| `value` | Non-negative integer to encode. |
+
+### `hpackPutStr`
+
+```up
+func hpackPutStr(sb: StrBuf, s: str)
+```
+
+Encodes a raw (non-Huffman) RFC 7541 length-prefixed string literal into `sb`.
+
+| Parameter | Description |
+| --- | --- |
+| `sb` | Destination StrBuf. |
+| `s` | String value to encode. |
+
+### `hpackReadInt`
+
+```up
+func hpackReadInt(buf: str, offset: int, prefixBits: int) -> List<int>
+```
+
+Decodes an RFC 7541 N-bit prefix integer starting at `offset`, returning `[value, nextOffset]`.
+
+| Parameter | Description |
+| --- | --- |
+| `buf` | HPACK encoded block. |
+| `offset` | Starting byte index. |
+| `prefixBits` | Number of prefix bits (4..8). |
+
+**Returns:** Two-element list `[decodedValue, nextOffset]`.
+
+### `hpackReadStr`
+
+```up
+func hpackReadStr(buf: str, posBox: List<int>) -> str
+```
+
+Decodes an RFC 7541 string literal (raw or Huffman-coded) starting at `offset`, returning decoded text and advancing `posBox[0]`.
+
+| Parameter | Description |
+| --- | --- |
+| `buf` | HPACK encoded block. |
+| `posBox` | Single-element mutable list holding current byte cursor. |
+
+**Returns:** Decoded string value.
+
+### `hpackLookup`
+
+```up
+func hpackLookup(idx: int, dynNames: List<str>, dynVals: List<str>) -> H2HeaderField
+```
+
+Looks up an HPACK entry by 1-based index across static table (1..61) and connection dynamic table (62+).
+
+| Parameter | Description |
+| --- | --- |
+| `idx` | 1-based HPACK index. |
+| `dynNames` | Dynamic table names (newest at index 0). |
+| `dynVals` | Dynamic table values (newest at index 0). |
+
+**Returns:** Matching H2HeaderField.
+
+### `hpackDynamicInsert`
+
+```up
+func hpackDynamicInsert(dynNames: List<str>, dynVals: List<str>, name: str, value: str)
+```
+
+Prepends a header entry into the connection HPACK dynamic table (bounded to 64 entries).
+
+| Parameter | Description |
+| --- | --- |
+| `dynNames` | Dynamic table names list. |
+| `dynVals` | Dynamic table values list. |
+| `name` | Header field name. |
+| `value` | Header field value. |
+
+### `hpackDecodeBlock`
+
+```up
+func hpackDecodeBlock(block: str, dynNames: List<str>, dynVals: List<str>) -> List<H2HeaderField>
+```
+
+Decodes a complete RFC 7541 HPACK header block into a list of H2HeaderField entries.
+
+| Parameter | Description |
+| --- | --- |
+| `block` | Raw HPACK header block fragment. |
+| `dynNames` | Per-connection HPACK dynamic table names. |
+| `dynVals` | Per-connection HPACK dynamic table values. |
+
+**Returns:** Decoded list of H2HeaderField entries.
+
+### `hpackEncodeRequestHeaders`
+
+```up
+func hpackEncodeRequestHeaders(method: str, reqPath: str, authority: str, scheme: str, extraKeys: List<str>, extraVals: List<str>) -> str
+```
+
+Encodes a list of HTTP/2 request headers using RFC 7541 HPACK static indices and literal fields.
+
+| Parameter | Description |
+| --- | --- |
+| `method` | Uppercase HTTP method (`GET`, `POST`, etc.). |
+| `reqPath` | Target request path including query string. |
+| `authority` | Host/authority header value. |
+| `scheme` | URL scheme (`http` or `https`). |
+| `extraKeys` | Additional lowercase header names. |
+| `extraVals` | Additional header values. |
+
+**Returns:** HPACK-encoded header block bytes.
+
+### `hpackEncodeResponseHeaders`
+
+```up
+func hpackEncodeResponseHeaders(res: HttpResponse, bodyLen: int) -> str
+```
+
+Encodes an HttpResponse header block using RFC 7541 HPACK static indices and literal fields.
+
+| Parameter | Description |
+| --- | --- |
+| `res` | HttpResponse to serialize. |
+| `bodyLen` | Exact response body length in bytes. |
+
+**Returns:** HPACK-encoded response header block bytes.
+
+### `h2EncodeResponseFrames`
+
+```up
+func h2EncodeResponseFrames(streamId: int, res: HttpResponse) -> str
+```
+
+Encodes a complete HTTP/2 response (`HEADERS` + optional `DATA` frames with `END_STREAM`) for `streamId`.
+
+| Parameter | Description |
+| --- | --- |
+| `streamId` | Target client HTTP/2 stream identifier. |
+| `res` | HttpResponse containing status, headers, and body. |
+
+**Returns:** Wire-ready concatenated HTTP/2 response frames.
+
+### `h2ExtractHeaderFragment`
+
+```up
+func h2ExtractHeaderFragment(flags: int, payload: str) -> str
+```
+
+Strips optional `PADDED` (0x8) and `PRIORITY` (0x20) fields from an RFC 9113 `HEADERS` frame payload.
+
+| Parameter | Description |
+| --- | --- |
+| `flags` | HEADERS frame flags byte. |
+| `payload` | Raw HEADERS frame payload. |
+
+**Returns:** Header block fragment ready for HPACK decoding.
+
+### `h2FieldsToRequest`
+
+```up
+func h2FieldsToRequest(fields: List<H2HeaderField>, body: str) -> HttpRequest
+```
+
+Converts decoded RFC 7541 HTTP/2 header fields and body into a standard uplift HttpRequest.
+
+| Parameter | Description |
+| --- | --- |
+| `fields` | Decoded H2HeaderField list. |
+| `body` | Accumulated stream DATA payload. |
+
+**Returns:** Populated HttpRequest with `version="HTTP/2.0"`.
+
+### `h2cUpgradeResponse`
+
+```up
+func h2cUpgradeResponse() -> str
+```
+
+Builds the HTTP/1.1 `101 Switching Protocols` response for RFC 9113 `Upgrade: h2c` cleartext upgrade.
+
+**Returns:** Wire-ready 101 Switching Protocols header block.
+
+---
+
+# Module `protocol.http3`
+
+Source: `src/protocol/http3.up`
+
+RFC 9114 HTTP/3 framing, RFC 9204 QPACK static header codec, RFC 9000 QUIC v1 variable-length integer & packet header codecs, and RFC 7838 Alt-Svc discovery.
+
+## Classes
+
+### `QuicVarint`
+
+```up
+class QuicVarint
+```
+
+Decoded RFC 9000 variable-length integer result.
+
+#### Fields
+
+| Field | Declaration |
+| --- | --- |
+| `ok` | `ok: bool` |
+| `value` | `value: int` |
+| `nextOffset` | `nextOffset: int` |
+
+#### `init`
+
+```up
+func init()
+```
+
+Initializes an empty QuicVarint result.
+
+### `QuicPacketHeader`
+
+```up
+class QuicPacketHeader
+```
+
+Parsed RFC 9000 QUIC packet header (Long Header Initial/0-RTT/Handshake/Retry or Short Header 1-RTT).
+
+#### Fields
+
+| Field | Declaration |
+| --- | --- |
+| `valid` | `valid: bool` |
+| `isLongHeader` | `isLongHeader: bool` |
+| `packetType` | `packetType: int` |
+| `version` | `version: int` |
+| `dcid` | `dcid: str` |
+| `scid` | `scid: str` |
+| `headerBytes` | `headerBytes: int` |
+
+#### `init`
+
+```up
+func init()
+```
+
+Initializes an empty QuicPacketHeader.
+
+### `H3Frame`
+
+```up
+class H3Frame
+```
+
+Decoded RFC 9114 HTTP/3 binary frame (`DATA=0x00`, `HEADERS=0x01`, `SETTINGS=0x04`, `GOAWAY=0x07`, etc.).
+
+#### Fields
+
+| Field | Declaration |
+| --- | --- |
+| `complete` | `complete: bool` |
+| `valid` | `valid: bool` |
+| `frameType` | `frameType: int` |
+| `payload` | `payload: str` |
+| `consumedBytes` | `consumedBytes: int` |
+
+#### `init`
+
+```up
+func init()
+```
+
+Initializes an incomplete H3Frame.
+
+## Functions
+
+### `h3AltSvcHeader`
+
+```up
+func h3AltSvcHeader(port: int, maxAgeSec: int) -> str
+```
+
+Formats an RFC 7838 `Alt-Svc` header advertising HTTP/3 (`h3`) on UDP `port` for `maxAgeSec` seconds.
+
+| Parameter | Description |
+| --- | --- |
+| `port` | UDP port serving HTTP/3 / QUIC v1. |
+| `maxAgeSec` | Cache duration in seconds (default 86400 when <= 0). |
+
+**Returns:** Formatted `Alt-Svc` header value such as `h3=":443"; ma=86400`.
+
+### `quicEncodeVarint`
+
+```up
+func quicEncodeVarint(val: int) -> str
+```
+
+Encodes a non-negative integer using RFC 9000 Section 16 QUIC variable-length integer encoding (1, 2, 4, or 8 bytes).
+
+| Parameter | Description |
+| --- | --- |
+| `val` | Non-negative integer in range `0 .. 4611686018427387903`. |
+
+**Returns:** Encoded varint byte string.
+
+### `quicDecodeVarint`
+
+```up
+func quicDecodeVarint(buf: str, offset: int) -> QuicVarint
+```
+
+Decodes an RFC 9000 variable-length integer starting at `offset` in `buf`.
+
+| Parameter | Description |
+| --- | --- |
+| `buf` | Binary input buffer. |
+| `offset` | Starting byte index. |
+
+**Returns:** Decoded QuicVarint (`ok=false` if buffer truncated).
+
+### `quicParseHeader`
+
+```up
+func quicParseHeader(datagram: str) -> QuicPacketHeader
+```
+
+Parses an RFC 9000 QUIC packet header (Long Header or Short Header) from `datagram`.
+
+| Parameter | Description |
+| --- | --- |
+| `datagram` | Raw UDP datagram bytes. |
+
+**Returns:** Populated QuicPacketHeader.
+
+### `quicEncodeLongHeader`
+
+```up
+func quicEncodeLongHeader(packetType: int, dcid: str, scid: str) -> str
+```
+
+Encodes an RFC 9000 QUIC v1 Long Header prefix (`version=0x00000001`).
+
+| Parameter | Description |
+| --- | --- |
+| `packetType` | Long packet type (`0`=Initial, `1`=0-RTT, `2`=Handshake, `3`=Retry). |
+| `dcid` | Destination Connection ID bytes (0..20 bytes). |
+| `scid` | Source Connection ID bytes (0..20 bytes). |
+
+**Returns:** Encoded QUIC v1 Long Header bytes.
+
+### `quicBuildVersionNegotiation`
+
+```up
+func quicBuildVersionNegotiation(clientScid: str, clientDcid: str) -> str
+```
+
+Builds an RFC 9000 Section 17.2.1 Version Negotiation packet advertising QUIC v1 (`0x00000001`) and QUIC v2 (`0x6b3343cf`).
+
+| Parameter | Description |
+| --- | --- |
+| `clientScid` | Client's Source Connection ID (echoed as server DCID). |
+| `clientDcid` | Client's Destination Connection ID (echoed as server SCID). |
+
+**Returns:** Wire-ready QUIC Version Negotiation UDP datagram.
+
+### `h3EncodeFrame`
+
+```up
+func h3EncodeFrame(frameType: int, payload: str) -> str
+```
+
+Encodes a single RFC 9114 HTTP/3 binary frame (`Type (varint) || Length (varint) || Payload`).
+
+| Parameter | Description |
+| --- | --- |
+| `frameType` | HTTP/3 frame type (`0`=DATA, `1`=HEADERS, `4`=SETTINGS, `7`=GOAWAY). |
+| `payload` | Binary frame payload bytes. |
+
+**Returns:** Wire-ready HTTP/3 frame bytes.
+
+### `h3DecodeFrame`
+
+```up
+func h3DecodeFrame(buf: str) -> H3Frame
+```
+
+Decodes the next complete RFC 9114 HTTP/3 frame from `buf` starting at byte 0.
+
+| Parameter | Description |
+| --- | --- |
+| `buf` | Binary HTTP/3 stream buffer. |
+
+**Returns:** Decoded H3Frame (`complete=false` when awaiting more bytes).
+
+### `h3EncodeSettings`
+
+```up
+func h3EncodeSettings(maxFieldSectionSize: int, qpackMaxTableCapacity: int) -> str
+```
+
+Encodes an RFC 9114 HTTP/3 `SETTINGS` frame advertising QPACK capacity and max field section size.
+
+| Parameter | Description |
+| --- | --- |
+| `maxFieldSectionSize` | Maximum uncompressed header section size in bytes (e.g. 65536). |
+| `qpackMaxTableCapacity` | QPACK dynamic table capacity (0 for static-only zero-HOL-blocking mode). |
+
+**Returns:** Encoded HTTP/3 `SETTINGS` frame bytes.
+
+### `h3EncodeGoaway`
+
+```up
+func h3EncodeGoaway(lastId: int) -> str
+```
+
+Encodes an RFC 9114 HTTP/3 `GOAWAY` frame carrying the final accepted stream/push ID.
+
+| Parameter | Description |
+| --- | --- |
+| `lastId` | Highest stream or push ID processed. |
+
+**Returns:** Encoded HTTP/3 `GOAWAY` frame bytes.
+
+### `qpackStaticEntry`
+
+```up
+func qpackStaticEntry(idx: int) -> H2HeaderField
+```
+
+Looks up an RFC 9204 Appendix A QPACK static table entry (common indices 0..98).
+
+| Parameter | Description |
+| --- | --- |
+| `idx` | 0-based QPACK static table index. |
+
+**Returns:** Matching H2HeaderField (empty name if unmapped).
+
+### `qpackPutLiteral`
+
+```up
+func qpackPutLiteral(sb: StrBuf, name: str, val: str)
+```
+
+Encodes an RFC 9204 QPACK literal field line with literal name (`001 N H NameLen(3+) || Name || H ValLen(7+) || Val`).
+
+| Parameter | Description |
+| --- | --- |
+| `sb` | Destination StrBuf. |
+| `name` | Lowercase header field name. |
+| `val` | Header field value. |
+
+### `qpackPutNameRef`
+
+```up
+func qpackPutNameRef(sb: StrBuf, staticIdx: int, val: str)
+```
+
+Encodes an RFC 9204 QPACK static-name literal field line (`01 N T=1 NameIdx(4+) || H ValLen(7+) || Val`).
+
+| Parameter | Description |
+| --- | --- |
+| `sb` | Destination StrBuf. |
+| `staticIdx` | QPACK static table index for the header name. |
+| `val` | Header field value. |
+
+### `qpackEncodeRequestHeaders`
+
+```up
+func qpackEncodeRequestHeaders(method: str, reqPath: str, authority: str, scheme: str, extraKeys: List<str>, extraVals: List<str>) -> str
+```
+
+Encodes HTTP/3 request headers into an RFC 9204 QPACK static-table field section (Required Insert Count = 0).
+
+| Parameter | Description |
+| --- | --- |
+| `method` | Uppercase HTTP method. |
+| `reqPath` | Target path including query string. |
+| `authority` | Host authority string. |
+| `scheme` | URL scheme (`https` or `http`). |
+| `extraKeys` | Additional lowercase header names. |
+| `extraVals` | Additional header values. |
+
+**Returns:** QPACK-encoded field section bytes.
+
+### `qpackEncodeResponseHeaders`
+
+```up
+func qpackEncodeResponseHeaders(res: HttpResponse, bodyLen: int) -> str
+```
+
+Encodes an HttpResponse into an RFC 9204 QPACK static-table response field section (Required Insert Count = 0).
+
+| Parameter | Description |
+| --- | --- |
+| `res` | HttpResponse to serialize. |
+| `bodyLen` | Exact response body length in bytes. |
+
+**Returns:** QPACK-encoded response field section bytes.
+
+### `qpackDecodeFieldSection`
+
+```up
+func qpackDecodeFieldSection(section: str) -> List<H2HeaderField>
+```
+
+Decodes an RFC 9204 QPACK static-table field section into a list of H2HeaderField entries.
+
+| Parameter | Description |
+| --- | --- |
+| `section` | Raw QPACK field section bytes (starting with 2-byte prefix). |
+
+**Returns:** Decoded list of H2HeaderField entries.
+
+### `h3DecodeRequestStream`
+
+```up
+func h3DecodeRequestStream(streamBytes: str) -> HttpRequest
+```
+
+Decodes a complete RFC 9114 HTTP/3 request stream (`HEADERS` + optional `DATA` frames) into a standard HttpRequest.
+
+| Parameter | Description |
+| --- | --- |
+| `streamBytes` | Concatenated HTTP/3 request stream bytes. |
+
+**Returns:** Populated HttpRequest with `version="HTTP/3.0"` (`valid=false` if no HEADERS frame present).
+
+### `h3EncodeResponseStream`
+
+```up
+func h3EncodeResponseStream(res: HttpResponse) -> str
+```
+
+Encodes an HttpResponse into RFC 9114 HTTP/3 `HEADERS` + optional `DATA` stream frames.
+
+| Parameter | Description |
+| --- | --- |
+| `res` | HttpResponse containing status, headers, and body. |
+
+**Returns:** Wire-ready HTTP/3 response stream bytes.
+
+### `h3InspectQuicDatagram`
+
+```up
+func h3InspectQuicDatagram(datagram: str) -> str
+```
+
+Handles an incoming QUIC/HTTP3 UDP datagram: answers unsupported QUIC versions with RFC 9000 Version Negotiation or extracts HTTP/3 frames for direct H3 datagram exchanges.
+
+| Parameter | Description |
+| --- | --- |
+| `datagram` | Raw UDP datagram bytes. |
+
+**Returns:** Reply datagram bytes (Version Negotiation or empty when no immediate datagram reply applies).
 
 ---
 
@@ -3734,6 +4731,21 @@ Sets the `ETag` validator header for conditional caching.
 | Parameter | Description |
 | --- | --- |
 | `tag` | ETag value including quotes if desired. |
+
+**Returns:** This response for fluent chaining.
+
+#### `altSvcH3`
+
+```up
+func altSvcH3(port: int, maxAgeSec: int) -> HttpResponse
+```
+
+Appends an RFC 7838 `Alt-Svc` header advertising HTTP/3 (`h3`) over UDP `port`.
+
+| Parameter | Description |
+| --- | --- |
+| `port` | UDP port serving HTTP/3 / QUIC v1. |
+| `maxAgeSec` | Cache duration in seconds (default 86400 when <= 0). |
 
 **Returns:** This response for fluent chaining.
 
@@ -4568,7 +5580,7 @@ Encodes a `Map<str, str>` as a JSON object and sends it over WebSocket.
 func sendList(items: List<str>) -> int
 ```
 
-Encodes a `list<str>` as a JSON array and sends it over WebSocket.
+Encodes a `List<str>` as a JSON array and sends it over WebSocket.
 
 | Parameter | Description |
 | --- | --- |
@@ -6148,7 +7160,7 @@ Writes HTTP/1.1 `text/event-stream` response headers to `fd` and returns an RAII
 func pumpSseSideStream(fd: int, gen: Side<str>, cancelHandle: int) -> int
 ```
 
-Streams every frame produced by a `side<str>` SSE generator to `fd` while enforcing cooperative cancellation and coalescing ready frames via vectored `writev2Fd`.
+Streams every frame produced by a `Side<str>` SSE generator to `fd` while enforcing cooperative cancellation and coalescing ready frames via vectored `writev2Fd`.
 
 | Parameter | Description |
 | --- | --- |
@@ -6364,7 +7376,7 @@ Queries all dynamic route patterns registered on this router using upquery.
 func routesForMethod(method: str) -> List<RouteMeta>
 ```
 
-Queries all registered routes matching a method via the `list<RouteMeta>` receiver extension.
+Queries all registered routes matching a method via the `List<RouteMeta>` receiver extension.
 
 | Parameter | Description |
 | --- | --- |
@@ -6657,6 +7669,39 @@ Built-in high-performance handler dispatcher accepting explicit OAuth 2.0 and MC
 | `mcpSrv` | Worker-local McpServer handling Streamable HTTP `POST /mcp`. |
 
 **Returns:** True if the TCP connection should stay open (Keep-Alive), false if it should be closed.
+
+### `resolveMultiplexedHttpResponse`
+
+```up
+func resolveMultiplexedHttpResponse(req: HttpRequest, router: Router) -> HttpResponse
+```
+
+Resolves an HttpRequest into an HttpResponse for HTTP/2 multiplexed streams and HTTP/3 request streams.
+
+| Parameter | Description |
+| --- | --- |
+| `req` | Parsed HttpRequest (`HTTP/2.0` or `HTTP/3.0`). |
+| `router` | Configured Router instance. |
+
+**Returns:** Populated HttpResponse ready for HPACK/QPACK framing.
+
+### `processH2ConnectionBuffer`
+
+```up
+func processH2ConnectionBuffer(tagFd: int, sess: H2Session, rawBuf: str, router: Router, reqCounter: List<int>) -> str
+```
+
+Processes buffered RFC 9113 HTTP/2 frames on `tagFd`, replying to SETTINGS/PING/WINDOW_UPDATE and dispatching completed streams.
+
+| Parameter | Description |
+| --- | --- |
+| `tagFd` | Connected HTTP/2 client socket descriptor. |
+| `sess` | Per-connection H2Session state. |
+| `rawBuf` | Buffered raw bytes to parse. |
+| `router` | Configured Router instance. |
+| `reqCounter` | Single-element counter box incremented per completed HTTP/2 stream. |
+
+**Returns:** Remaining unconsumed bytes (or `"__CLOSE__"` to terminate the connection).
 
 ### `dispatchHttpRequest`
 

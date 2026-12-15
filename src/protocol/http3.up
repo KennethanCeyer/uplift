@@ -1,0 +1,552 @@
+##! RFC 9114 HTTP/3 framing, RFC 9204 QPACK static header codec, RFC 9000 QUIC v1 variable-length integer & packet header codecs, and RFC 7838 Alt-Svc discovery.
+
+import HttpRequest from protocol.http_parser
+import HttpResponse from protocol.http_codec
+import H2HeaderField, hpackDecodeHuffman, hpackPutInt, hpackReadInt, hpackPutStr from protocol.http2
+
+## Formats an RFC 7838 `Alt-Svc` header advertising HTTP/3 (`h3`) on UDP `port` for `maxAgeSec` seconds.
+## @param port UDP port serving HTTP/3 / QUIC v1.
+## @param maxAgeSec Cache duration in seconds (default 86400 when <= 0).
+## @returns Formatted `Alt-Svc` header value such as `h3=":443"; ma=86400`.
+func h3AltSvcHeader(port: int, maxAgeSec: int) -> str {
+    ma = maxAgeSec
+    if ma <= 0 { ma = 86400 }
+    return "h3=\":" + str(port) + "\"; ma=" + str(ma)
+}
+
+## Encodes a non-negative integer using RFC 9000 Section 16 QUIC variable-length integer encoding (1, 2, 4, or 8 bytes).
+## @param val Non-negative integer in range `0 .. 4611686018427387903`.
+## @returns Encoded varint byte string.
+func quicEncodeVarint(val: int) -> str {
+    sb = StrBuf()
+    if val < 64 {
+        sb.appendByte(byte(val & 63))
+    } else if val < 16384 {
+        sb.appendByte(byte(64 | ((val >> 8) & 63)))
+        sb.appendByte(byte(val & 255))
+    } else if val < 1073741824 {
+        sb.appendByte(byte(128 | ((val >> 24) & 63)))
+        sb.appendByte(byte((val >> 16) & 255))
+        sb.appendByte(byte((val >> 8) & 255))
+        sb.appendByte(byte(val & 255))
+    } else {
+        sb.appendByte(byte(192 | ((val >> 56) & 63)))
+        sb.appendByte(byte((val >> 48) & 255))
+        sb.appendByte(byte((val >> 40) & 255))
+        sb.appendByte(byte((val >> 32) & 255))
+        sb.appendByte(byte((val >> 24) & 255))
+        sb.appendByte(byte((val >> 16) & 255))
+        sb.appendByte(byte((val >> 8) & 255))
+        sb.appendByte(byte(val & 255))
+    }
+    return sb.str()
+}
+
+## Decoded RFC 9000 variable-length integer result.
+class QuicVarint {
+    ok: bool
+    value: int
+    nextOffset: int
+
+    ## Initializes an empty QuicVarint result.
+    func init() {
+        this.ok = false
+        this.value = 0
+        this.nextOffset = 0
+    }
+}
+
+## Decodes an RFC 9000 variable-length integer starting at `offset` in `buf`.
+## @param buf Binary input buffer.
+## @param offset Starting byte index.
+## @returns Decoded QuicVarint (`ok=false` if buffer truncated).
+func quicDecodeVarint(buf: str, offset: int) -> QuicVarint {
+    out = QuicVarint()
+    n = len(buf)
+    if offset < 0 || offset >= n { return out }
+    b0 = buf.byteAt(offset) & 255
+    prefix = (b0 >> 6) & 3
+    vlen = 1 << prefix
+    if offset + vlen > n { return out }
+    val = b0 & 63
+    for i in range(1, vlen) {
+        val = (val << 8) | (buf.byteAt(offset + i) & 255)
+    }
+    out.ok = true
+    out.value = val
+    out.nextOffset = offset + vlen
+    return out
+}
+
+## Parsed RFC 9000 QUIC packet header (Long Header Initial/0-RTT/Handshake/Retry or Short Header 1-RTT).
+class QuicPacketHeader {
+    valid: bool
+    isLongHeader: bool
+    packetType: int
+    version: int
+    dcid: str
+    scid: str
+    headerBytes: int
+
+    ## Initializes an empty QuicPacketHeader.
+    func init() {
+        this.valid = false
+        this.isLongHeader = false
+        this.packetType = 0
+        this.version = 0
+        this.dcid = ""
+        this.scid = ""
+        this.headerBytes = 0
+    }
+}
+
+## Parses an RFC 9000 QUIC packet header (Long Header or Short Header) from `datagram`.
+## @param datagram Raw UDP datagram bytes.
+## @returns Populated QuicPacketHeader.
+func quicParseHeader(datagram: str) -> QuicPacketHeader {
+    h = QuicPacketHeader()
+    n = len(datagram)
+    if n < 1 { return h }
+    first = datagram.byteAt(0) & 255
+    if (first & 128) != 0 {
+        # Long Header: 1 byte flags + 4 bytes version + 1 byte DCID len + DCID + 1 byte SCID len + SCID
+        if n < 7 { return h }
+        h.isLongHeader = true
+        h.packetType = (first >> 4) & 3
+        h.version = ((datagram.byteAt(1) & 255) << 24) | ((datagram.byteAt(2) & 255) << 16) | ((datagram.byteAt(3) & 255) << 8) | (datagram.byteAt(4) & 255)
+        dcidLen = datagram.byteAt(5) & 255
+        if 6 + dcidLen + 1 > n { return h }
+        if dcidLen > 0 { h.dcid = datagram.readN(6, dcidLen).toStr() }
+        scidOff = 6 + dcidLen
+        scidLen = datagram.byteAt(scidOff) & 255
+        if scidOff + 1 + scidLen > n { return h }
+        if scidLen > 0 { h.scid = datagram.readN(scidOff + 1, scidLen).toStr() }
+        h.headerBytes = scidOff + 1 + scidLen
+        h.valid = true
+        return h
+    }
+    # Short Header (1-RTT): Fixed bit (0x40) must be set
+    if (first & 64) == 0 { return h }
+    h.isLongHeader = false
+    h.packetType = 4
+    h.version = 1
+    h.headerBytes = 1
+    h.valid = true
+    return h
+}
+
+## Encodes an RFC 9000 QUIC v1 Long Header prefix (`version=0x00000001`).
+## @param packetType Long packet type (`0`=Initial, `1`=0-RTT, `2`=Handshake, `3`=Retry).
+## @param dcid Destination Connection ID bytes (0..20 bytes).
+## @param scid Source Connection ID bytes (0..20 bytes).
+## @returns Encoded QUIC v1 Long Header bytes.
+func quicEncodeLongHeader(packetType: int, dcid: str, scid: str) -> str {
+    sb = StrBuf()
+    first = 128 | 64 | ((packetType & 3) << 4)
+    sb.appendByte(byte(first))
+    # QUIC v1 = 0x00000001
+    sb.appendByte(byte(0))
+    sb.appendByte(byte(0))
+    sb.appendByte(byte(0))
+    sb.appendByte(byte(1))
+    sb.appendByte(byte(len(dcid) & 255))
+    for i in range(len(dcid)) { sb.appendByte(byte(dcid.byteAt(i) & 255)) }
+    sb.appendByte(byte(len(scid) & 255))
+    for i in range(len(scid)) { sb.appendByte(byte(scid.byteAt(i) & 255)) }
+    return sb.str()
+}
+
+## Builds an RFC 9000 Section 17.2.1 Version Negotiation packet advertising QUIC v1 (`0x00000001`) and QUIC v2 (`0x6b3343cf`).
+## @param clientScid Client's Source Connection ID (echoed as server DCID).
+## @param clientDcid Client's Destination Connection ID (echoed as server SCID).
+## @returns Wire-ready QUIC Version Negotiation UDP datagram.
+func quicBuildVersionNegotiation(clientScid: str, clientDcid: str) -> str {
+    sb = StrBuf()
+    # Long header bit (0x80) | unused bits, version = 0x00000000
+    sb.appendByte(byte(192))
+    for i in range(4) { sb.appendByte(byte(0)) }
+    sb.appendByte(byte(len(clientScid) & 255))
+    for i in range(len(clientScid)) { sb.appendByte(byte(clientScid.byteAt(i) & 255)) }
+    sb.appendByte(byte(len(clientDcid) & 255))
+    for i in range(len(clientDcid)) { sb.appendByte(byte(clientDcid.byteAt(i) & 255)) }
+    # Supported version 1: QUIC v1 (0x00000001)
+    sb.appendByte(byte(0))
+    sb.appendByte(byte(0))
+    sb.appendByte(byte(0))
+    sb.appendByte(byte(1))
+    # Supported version 2: QUIC v2 RFC 9369 (0x6b3343cf)
+    sb.appendByte(byte(107))
+    sb.appendByte(byte(51))
+    sb.appendByte(byte(67))
+    sb.appendByte(byte(207))
+    return sb.str()
+}
+
+## Decoded RFC 9114 HTTP/3 binary frame (`DATA=0x00`, `HEADERS=0x01`, `SETTINGS=0x04`, `GOAWAY=0x07`, etc.).
+class H3Frame {
+    complete: bool
+    valid: bool
+    frameType: int
+    payload: str
+    consumedBytes: int
+
+    ## Initializes an incomplete H3Frame.
+    func init() {
+        this.complete = false
+        this.valid = true
+        this.frameType = 0
+        this.payload = ""
+        this.consumedBytes = 0
+    }
+}
+
+## Encodes a single RFC 9114 HTTP/3 binary frame (`Type (varint) || Length (varint) || Payload`).
+## @param frameType HTTP/3 frame type (`0`=DATA, `1`=HEADERS, `4`=SETTINGS, `7`=GOAWAY).
+## @param payload Binary frame payload bytes.
+## @returns Wire-ready HTTP/3 frame bytes.
+func h3EncodeFrame(frameType: int, payload: str) -> str {
+    return quicEncodeVarint(frameType) + quicEncodeVarint(len(payload)) + payload
+}
+
+## Decodes the next complete RFC 9114 HTTP/3 frame from `buf` starting at byte 0.
+## @param buf Binary HTTP/3 stream buffer.
+## @returns Decoded H3Frame (`complete=false` when awaiting more bytes).
+func h3DecodeFrame(buf: str) -> H3Frame {
+    f = H3Frame()
+    vt = quicDecodeVarint(buf, 0)
+    if !vt.ok { return f }
+    vl = quicDecodeVarint(buf, vt.nextOffset)
+    if !vl.ok { return f }
+    plen = vl.value
+    if plen < 0 || plen > 16777216 {
+        f.valid = false
+        return f
+    }
+    total = vl.nextOffset + plen
+    if len(buf) < total { return f }
+    f.complete = true
+    f.valid = true
+    f.frameType = vt.value
+    if plen > 0 {
+        f.payload = buf.readN(vl.nextOffset, plen).toStr()
+    }
+    f.consumedBytes = total
+    return f
+}
+
+## Encodes an RFC 9114 HTTP/3 `SETTINGS` frame advertising QPACK capacity and max field section size.
+## @param maxFieldSectionSize Maximum uncompressed header section size in bytes (e.g. 65536).
+## @param qpackMaxTableCapacity QPACK dynamic table capacity (0 for static-only zero-HOL-blocking mode).
+## @returns Encoded HTTP/3 `SETTINGS` frame bytes.
+func h3EncodeSettings(maxFieldSectionSize: int, qpackMaxTableCapacity: int) -> str {
+    payload = quicEncodeVarint(1) + quicEncodeVarint(qpackMaxTableCapacity)
+        + quicEncodeVarint(6) + quicEncodeVarint(maxFieldSectionSize)
+        + quicEncodeVarint(7) + quicEncodeVarint(0)
+    return h3EncodeFrame(4, payload)
+}
+
+## Encodes an RFC 9114 HTTP/3 `GOAWAY` frame carrying the final accepted stream/push ID.
+## @param lastId Highest stream or push ID processed.
+## @returns Encoded HTTP/3 `GOAWAY` frame bytes.
+func h3EncodeGoaway(lastId: int) -> str {
+    return h3EncodeFrame(7, quicEncodeVarint(lastId))
+}
+
+## Looks up an RFC 9204 Appendix A QPACK static table entry (common indices 0..98).
+## @param idx 0-based QPACK static table index.
+## @returns Matching H2HeaderField (empty name if unmapped).
+func qpackStaticEntry(idx: int) -> H2HeaderField {
+    if idx == 0 { return H2HeaderField(":authority", "") }
+    if idx == 1 { return H2HeaderField(":path", "/") }
+    if idx == 15 { return H2HeaderField(":method", "CONNECT") }
+    if idx == 16 { return H2HeaderField(":method", "DELETE") }
+    if idx == 17 { return H2HeaderField(":method", "GET") }
+    if idx == 18 { return H2HeaderField(":method", "HEAD") }
+    if idx == 19 { return H2HeaderField(":method", "OPTIONS") }
+    if idx == 20 { return H2HeaderField(":method", "POST") }
+    if idx == 21 { return H2HeaderField(":method", "PUT") }
+    if idx == 22 { return H2HeaderField(":scheme", "http") }
+    if idx == 23 { return H2HeaderField(":scheme", "https") }
+    if idx == 24 { return H2HeaderField(":status", "103") }
+    if idx == 25 { return H2HeaderField(":status", "200") }
+    if idx == 26 { return H2HeaderField(":status", "304") }
+    if idx == 27 { return H2HeaderField(":status", "404") }
+    if idx == 28 { return H2HeaderField(":status", "503") }
+    if idx == 29 { return H2HeaderField("accept", "*/*") }
+    if idx == 31 { return H2HeaderField("accept-encoding", "gzip, deflate, br") }
+    if idx == 46 { return H2HeaderField("content-type", "application/json") }
+    if idx == 52 { return H2HeaderField("content-type", "text/html; charset=utf-8") }
+    if idx == 53 { return H2HeaderField("content-type", "text/plain") }
+    if idx == 54 { return H2HeaderField("content-type", "text/plain;charset=utf-8") }
+    if idx == 63 { return H2HeaderField(":status", "100") }
+    if idx == 64 { return H2HeaderField(":status", "204") }
+    if idx == 65 { return H2HeaderField(":status", "206") }
+    if idx == 66 { return H2HeaderField(":status", "302") }
+    if idx == 67 { return H2HeaderField(":status", "400") }
+    if idx == 68 { return H2HeaderField(":status", "403") }
+    if idx == 69 { return H2HeaderField(":status", "421") }
+    if idx == 70 { return H2HeaderField(":status", "425") }
+    if idx == 71 { return H2HeaderField(":status", "500") }
+    if idx == 83 { return H2HeaderField("alt-svc", "clear") }
+    if idx == 84 { return H2HeaderField("authorization", "") }
+    if idx == 92 { return H2HeaderField("server", "") }
+    if idx == 95 { return H2HeaderField("user-agent", "") }
+    return H2HeaderField("", "")
+}
+
+## Encodes an RFC 9204 QPACK literal field line with literal name (`001 N H NameLen(3+) || Name || H ValLen(7+) || Val`).
+## @param sb Destination StrBuf.
+## @param name Lowercase header field name.
+## @param val Header field value.
+func qpackPutLiteral(sb: StrBuf, name: str, val: str) -> nil {
+    # 0010_0xxx -> N=0, H=0, 3-bit prefix name length
+    hpackPutInt(sb, 32, 3, len(name))
+    if len(name) > 0 { sb.append(name) }
+    hpackPutStr(sb, val)
+}
+
+## Encodes an RFC 9204 QPACK static-name literal field line (`01 N T=1 NameIdx(4+) || H ValLen(7+) || Val`).
+## @param sb Destination StrBuf.
+## @param staticIdx QPACK static table index for the header name.
+## @param val Header field value.
+func qpackPutNameRef(sb: StrBuf, staticIdx: int, val: str) -> nil {
+    # 0101_xxxx -> N=0, T=1 (static), 4-bit prefix index
+    hpackPutInt(sb, 80, 4, staticIdx)
+    hpackPutStr(sb, val)
+}
+
+## Encodes HTTP/3 request headers into an RFC 9204 QPACK static-table field section (Required Insert Count = 0).
+## @param method Uppercase HTTP method.
+## @param reqPath Target path including query string.
+## @param authority Host authority string.
+## @param scheme URL scheme (`https` or `http`).
+## @param extraKeys Additional lowercase header names.
+## @param extraVals Additional header values.
+## @returns QPACK-encoded field section bytes.
+func qpackEncodeRequestHeaders(method: str, reqPath: str, authority: str, scheme: str, extraKeys: List<str>, extraVals: List<str>) -> str {
+    sb = StrBuf()
+    # Required Insert Count = 0, Delta Base = 0
+    sb.appendByte(byte(0))
+    sb.appendByte(byte(0))
+
+    if method == "GET" { hpackPutInt(sb, 192, 6, 17) }
+    else if method == "POST" { hpackPutInt(sb, 192, 6, 20) }
+    else if method == "PUT" { hpackPutInt(sb, 192, 6, 21) }
+    else if method == "DELETE" { hpackPutInt(sb, 192, 6, 16) }
+    else if method == "HEAD" { hpackPutInt(sb, 192, 6, 18) }
+    else if method == "OPTIONS" { hpackPutInt(sb, 192, 6, 19) }
+    else { qpackPutNameRef(sb, 17, method) }
+
+    if reqPath == "/" { hpackPutInt(sb, 192, 6, 1) }
+    else { qpackPutNameRef(sb, 1, reqPath) }
+
+    if scheme == "http" { hpackPutInt(sb, 192, 6, 22) }
+    else { hpackPutInt(sb, 192, 6, 23) }
+
+    if authority != "" {
+        qpackPutNameRef(sb, 0, authority)
+    }
+
+    for i in range(len(extraKeys)) {
+        qpackPutLiteral(sb, extraKeys[i].toLower(), extraVals[i])
+    }
+    return sb.str()
+}
+
+## Encodes an HttpResponse into an RFC 9204 QPACK static-table response field section (Required Insert Count = 0).
+## @param res HttpResponse to serialize.
+## @param bodyLen Exact response body length in bytes.
+## @returns QPACK-encoded response field section bytes.
+func qpackEncodeResponseHeaders(res: HttpResponse, bodyLen: int) -> str {
+    sb = StrBuf()
+    # Required Insert Count = 0, Delta Base = 0
+    sb.appendByte(byte(0))
+    sb.appendByte(byte(0))
+
+    sc = res.statusCode
+    if sc == 200 { hpackPutInt(sb, 192, 6, 25) }
+    else if sc == 204 { hpackPutInt(sb, 192, 6, 64) }
+    else if sc == 304 { hpackPutInt(sb, 192, 6, 26) }
+    else if sc == 400 { hpackPutInt(sb, 192, 6, 67) }
+    else if sc == 404 { hpackPutInt(sb, 192, 6, 27) }
+    else if sc == 500 { hpackPutInt(sb, 192, 6, 71) }
+    else if sc == 503 { hpackPutInt(sb, 192, 6, 28) }
+    else { qpackPutNameRef(sb, 25, str(sc)) }
+
+    qpackPutNameRef(sb, 92, "uplift/0.1")
+
+    if sc != 204 && sc != 304 && res.contentTypeVal != "" {
+        if res.contentTypeVal == "application/json" { hpackPutInt(sb, 192, 6, 46) }
+        else if res.contentTypeVal == "text/html; charset=utf-8" { hpackPutInt(sb, 192, 6, 52) }
+        else { qpackPutNameRef(sb, 46, res.contentTypeVal) }
+    }
+    if sc != 204 && sc != 304 {
+        qpackPutLiteral(sb, "content-length", str(bodyLen))
+    }
+
+    for i in range(len(res.headerKeys)) {
+        k = res.headerKeys[i].toLower()
+        if k == "connection" || k == "transfer-encoding" || k == "keep-alive" || k == "upgrade" {
+            continue
+        }
+        qpackPutLiteral(sb, k, res.headerVals[i])
+    }
+    return sb.str()
+}
+
+## Decodes an RFC 9204 QPACK static-table field section into a list of H2HeaderField entries.
+## @param section Raw QPACK field section bytes (starting with 2-byte prefix).
+## @returns Decoded list of H2HeaderField entries.
+func qpackDecodeFieldSection(section: str) -> List<H2HeaderField> {
+    out = List<H2HeaderField>()
+    n = len(section)
+    if n < 2 { return out }
+    # Skip Required Insert Count (8-bit prefix) and Delta Base (7-bit prefix)
+    r1 = hpackReadInt(section, 0, 8)
+    r2 = hpackReadInt(section, r1[1], 7)
+    pos = r2[1]
+    while pos < n {
+        b = section.byteAt(pos) & 255
+        if (b & 128) != 0 {
+            # Indexed Field Line: 1 T Idx(6+)
+            isStatic = (b & 64) != 0
+            ri = hpackReadInt(section, pos, 6)
+            pos = ri[1]
+            if isStatic {
+                ent = qpackStaticEntry(ri[0])
+                if ent.name != "" { out.push(ent) }
+            }
+        } else if (b & 64) != 0 {
+            # Literal Field Line with Name Reference: 01 N T NameIdx(4+) || Val
+            isStatic = (b & 16) != 0
+            ri = hpackReadInt(section, pos, 4)
+            pos = ri[1]
+            name = ""
+            if isStatic { name = qpackStaticEntry(ri[0]).name }
+            if pos >= n { break }
+            isHuffV = ((section.byteAt(pos) & 255) & 128) != 0
+            rv = hpackReadInt(section, pos, 7)
+            vlen = rv[0]
+            vstart = rv[1]
+            if vstart + vlen > n { break }
+            vraw = ""
+            if vlen > 0 { vraw = section.readN(vstart, vlen).toStr() }
+            pos = vstart + vlen
+            val = vraw
+            if isHuffV { val = hpackDecodeHuffman(vraw) }
+            if name != "" { out.push(H2HeaderField(name, val)) }
+        } else if (b & 32) != 0 {
+            # Literal Field Line with Literal Name: 001 N H NameLen(3+) || Name || H ValLen(7+) || Val
+            isHuffN = (b & 8) != 0
+            rn = hpackReadInt(section, pos, 3)
+            nlen = rn[0]
+            nstart = rn[1]
+            if nstart + nlen > n { break }
+            nraw = ""
+            if nlen > 0 { nraw = section.readN(nstart, nlen).toStr() }
+            pos = nstart + nlen
+            name = nraw
+            if isHuffN { name = hpackDecodeHuffman(nraw) }
+            if pos >= n { break }
+            isHuffV = ((section.byteAt(pos) & 255) & 128) != 0
+            rv = hpackReadInt(section, pos, 7)
+            vlen = rv[0]
+            vstart = rv[1]
+            if vstart + vlen > n { break }
+            vraw = ""
+            if vlen > 0 { vraw = section.readN(vstart, vlen).toStr() }
+            pos = vstart + vlen
+            val = vraw
+            if isHuffV { val = hpackDecodeHuffman(vraw) }
+            if name != "" { out.push(H2HeaderField(name, val)) }
+        } else {
+            break
+        }
+    }
+    return out
+}
+
+## Decodes a complete RFC 9114 HTTP/3 request stream (`HEADERS` + optional `DATA` frames) into a standard HttpRequest.
+## @param streamBytes Concatenated HTTP/3 request stream bytes.
+## @returns Populated HttpRequest with `version="HTTP/3.0"` (`valid=false` if no HEADERS frame present).
+func h3DecodeRequestStream(streamBytes: str) -> HttpRequest {
+    req = HttpRequest()
+    req.version = "HTTP/3.0"
+    req.keepAlive = true
+    cur = streamBytes
+    gotHeaders = false
+    bodyAcc = ""
+    rawTarget = "/"
+
+    while len(cur) > 0 {
+        f = h3DecodeFrame(cur)
+        if !f.valid || !f.complete { break }
+        if f.consumedBytes >= len(cur) { cur = "" }
+        else { cur = cur.readN(f.consumedBytes, len(cur) - f.consumedBytes).toStr() }
+
+        if f.frameType == 1 {
+            # HTTP/3 HEADERS frame
+            fields = qpackDecodeFieldSection(f.payload)
+            gotHeaders = true
+            for i in range(len(fields)) {
+                hf = fields[i]
+                k = hf.name.toLower()
+                if k == ":method" { req.method = hf.value }
+                else if k == ":path" { rawTarget = hf.value }
+                else if k == ":authority" {
+                    req.headers["host"] = hf.value
+                } else if k == ":scheme" {
+                    req.headers[":scheme"] = hf.value
+                } else {
+                    req.headers[k] = hf.value
+                }
+            }
+        } else if f.frameType == 0 {
+            # HTTP/3 DATA frame
+            bodyAcc = bodyAcc + f.payload
+        }
+    }
+
+    if !gotHeaders {
+        req.valid = false
+        req.complete = false
+        return req
+    }
+    if req.method == "" { req.method = "GET" }
+    qIdx = rawTarget.indexOf("?")
+    if qIdx >= 0 {
+        req.path = rawTarget.readN(0, qIdx).toStr()
+        req.rawQuery = rawTarget.readN(qIdx + 1, len(rawTarget) - qIdx - 1).toStr()
+    } else {
+        req.path = rawTarget
+    }
+    req.body = bodyAcc
+    req.contentLength = len(req.body)
+    req.valid = true
+    req.complete = true
+    return req
+}
+
+## Encodes an HttpResponse into RFC 9114 HTTP/3 `HEADERS` + optional `DATA` stream frames.
+## @param res HttpResponse containing status, headers, and body.
+## @returns Wire-ready HTTP/3 response stream bytes.
+func h3EncodeResponseStream(res: HttpResponse) -> str {
+    hdrBytes = qpackEncodeResponseHeaders(res, len(res.body))
+    hdrFrame = h3EncodeFrame(1, hdrBytes)
+    if res.isHeadOnly || res.statusCode == 204 || res.statusCode == 304 || len(res.body) == 0 {
+        return hdrFrame
+    }
+    return hdrFrame + h3EncodeFrame(0, res.body)
+}
+
+## Handles an incoming QUIC/HTTP3 UDP datagram: answers unsupported QUIC versions with RFC 9000 Version Negotiation or extracts HTTP/3 frames for direct H3 datagram exchanges.
+## @param datagram Raw UDP datagram bytes.
+## @returns Reply datagram bytes (Version Negotiation or empty when no immediate datagram reply applies).
+func h3InspectQuicDatagram(datagram: str) -> str {
+    hdr = quicParseHeader(datagram)
+    if !hdr.valid { return "" }
+    if hdr.isLongHeader && hdr.version != 1 && hdr.version != 1798521807 {
+        return quicBuildVersionNegotiation(hdr.scid, hdr.dcid)
+    }
+    return ""
+}

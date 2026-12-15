@@ -145,6 +145,17 @@ class HttpResponse {
         return this
     }
 
+    ## Appends an RFC 7838 `Alt-Svc` header advertising HTTP/3 (`h3`) over UDP `port`.
+    ## @param port UDP port serving HTTP/3 / QUIC v1.
+    ## @param maxAgeSec Cache duration in seconds (default 86400 when <= 0).
+    ## @returns This response for fluent chaining.
+    func altSvcH3(port: int, maxAgeSec: int) -> HttpResponse {
+        ma = maxAgeSec
+        if ma <= 0 { ma = 86400 }
+        this.header("Alt-Svc", "h3=\":" + str(port) + "\"; ma=" + str(ma))
+        return this
+    }
+
     ## Configures whether the underlying TCP connection remains open after sending this response.
     ## @param enabled True for HTTP/1.1 Keep-Alive, false for `Connection: close`.
     ## @returns This response for fluent chaining.

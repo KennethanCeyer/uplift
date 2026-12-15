@@ -267,7 +267,7 @@ class Router {
         return from r in this.routes where r.isDynamic orderby r.priority desc select r.pattern
     }
 
-    ## Queries all registered routes matching a method via the `list<RouteMeta>` receiver extension.
+    ## Queries all registered routes matching a method via the `List<RouteMeta>` receiver extension.
     ## @param method Uppercase HTTP method verb.
     ## @returns Filtered and priority-ordered list of RouteMeta records.
     func routesForMethod(method: str) -> List<RouteMeta> {

@@ -103,7 +103,7 @@ Renders a full-featured interactive monochrome OpenAPI 3.1.0 API explorer with T
 func upTypeToOpenApiType(upType: str) -> str
 ```
 
-Maps an up type name (`str`, `int`, `float`, `bool`, `list<T>`) to its corresponding JSON Schema / OpenAPI 3.1 primitive type.
+Maps an up type name (`str`, `int`, `float`, `bool`, `List<T>`) to its corresponding JSON Schema / OpenAPI 3.1 primitive type.
 
 | Parameter | Description |
 | --- | --- |

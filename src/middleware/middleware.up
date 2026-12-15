@@ -203,7 +203,7 @@ class MiddlewarePipeline {
         return rec
     }
 
-    ## Queries the slowest recorded requests using upquery via the `list<RequestRecord>` receiver extension.
+    ## Queries the slowest recorded requests using upquery via the `List<RequestRecord>` receiver extension.
     ## @param minLatencyUs Minimum latency threshold in microseconds.
     ## @param limit Maximum records to return.
     ## @returns Slowest RequestRecord entries ordered by descending latency.

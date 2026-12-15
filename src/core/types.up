@@ -60,6 +60,9 @@ class ServerConfig {
     shutdownGraceMs: int
     enableKeepAlive: bool
     enableReusePort: bool
+    enableHttp2: bool
+    enableHttp3: bool
+    http3Port: int
     staticRoot: str
 
     ## Initializes a server configuration with production-ready defaults.
@@ -81,6 +84,9 @@ class ServerConfig {
         this.shutdownGraceMs = 5000
         this.enableKeepAlive = true
         this.enableReusePort = true
+        this.enableHttp2 = true
+        this.enableHttp3 = false
+        this.http3Port = 0
         this.staticRoot = ""
     }
 

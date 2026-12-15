@@ -114,7 +114,7 @@ class UpliftServer {
         if wCount >= 2 && wCount <= 4 {
             ioLanes = wCount * 2
         }
-        flows = List<upflow<int>>()
+        flows = List<UpFlow<int>>()
         fdqs = List<int>()
         wWakeFds = List<int>()
         for wi in range(ioLanes) {

@@ -146,13 +146,13 @@ const FAQ_ITEMS = [
     {
         id: "tls-prod",
         icon: "ri-shield-check-line",
-        title: "How should uplift run in production?",
-        meta: "Deployment",
-        body: "`uplift` focuses on raw HTTP/1.1, WebSocket, and SSE throughput. Terminate HTTPS/TLS in nginx, Caddy, or Envoy in front of `uplift`.",
+        title: "How do HTTP/2, HTTP/3, and TLS work in production?",
+        meta: "Protocols & Deployment",
+        body: "`uplift` speaks HTTP/1.1 Keep-Alive, RFC 9113 HTTP/2 (`h2c` prior knowledge and `Upgrade: h2c` stream multiplexing), RFC 9114 HTTP/3 (`QPACK`, `QUIC v1`, and `Alt-Svc`), WebSockets, and SSE natively. Place nginx, Caddy, or Envoy in front for TLS termination and ALPN `h2`/`h3` edge negotiation.",
         bullets: [
-            "Set a 32-byte `UPLIFT_JWT_SECRET` and enable `.useSecurityHeaders()`",
-            "Limit payloads with `.maxBody(...)` and `@rateLimit(...)`",
-            "`SIGINT` and `SIGTERM` drain active connections cleanly"
+            "HTTP/2 `h2c` multiplexes concurrent streams on one TCP connection with HPACK and Huffman decoding",
+            "Call `.useHttp3AltSvc(443, 86400)` to advertise HTTP/3 (`h3`) via RFC 7838 `Alt-Svc` and dispatch QPACK streams with `handleHttp3Stream(...)`",
+            "Set a 32-byte `UPLIFT_JWT_SECRET`, enable `.useSecurityHeaders()`, and drain gracefully on `SIGINT`/`SIGTERM`"
         ],
         docHref: "/docs/deployment-cli",
         docLabel: "CLI & Deployment Guide"
@@ -483,7 +483,7 @@ export func HomePage({ navigate, openPlaygroundWith, theme }) {
             </div>
         </section>
 
-        <UpliftScrollShowcase />
+        <UpliftScrollShowcase navigate={navigate} theme={theme} />
 
         <RequestFlowVisualizer />
 

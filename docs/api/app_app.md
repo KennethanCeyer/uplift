@@ -408,6 +408,21 @@ Enables hardened security response headers (`HSTS`, `nosniff`, `X-Frame-Options:
 
 **Returns:** This `UpliftApp` for fluent chaining.
 
+#### `useHttp3AltSvc`
+
+```up
+func useHttp3AltSvc(port: int, maxAgeSec: int) -> UpliftApp
+```
+
+Advertises RFC 7838 HTTP/3 (`h3`) endpoint availability via the `Alt-Svc` header on all HTTP/1.1 and HTTP/2 responses.
+
+| Parameter | Description |
+| --- | --- |
+| `port` | UDP port serving HTTP/3 / QUIC v1 (e.g. `443`). |
+| `maxAgeSec` | Cache duration in seconds (default `86400` when `<= 0`). |
+
+**Returns:** This `UpliftApp` for fluent chaining.
+
 #### `useRateLimit`
 
 ```up
@@ -522,6 +537,20 @@ Executes a single `HttpRequest` in-process without opening any TCP socket (ideal
 | `req` | Parsed HTTP/1.1 request. |
 
 **Returns:** Resulting `HttpResponse`.
+
+#### `handleHttp3Stream`
+
+```up
+func handleHttp3Stream(streamBytes: str) -> str
+```
+
+Decodes an RFC 9114 HTTP/3 request stream (`HEADERS` + `DATA`), runs it through the full `UpliftApp` middleware/router pipeline, and encodes an HTTP/3 response stream.
+
+| Parameter | Description |
+| --- | --- |
+| `streamBytes` | Wire-encoded RFC 9114 HTTP/3 request stream bytes. |
+
+**Returns:** Wire-encoded RFC 9114 HTTP/3 response stream bytes.
 
 #### `bind`
 
@@ -654,13 +683,32 @@ Attempts to serve an SPA file or `index.html` fallback from `rootDir` with ETag 
 
 **Returns:** True if served (`200` or `304`), false if `rootDir` lacks both target and `index.html`.
 
+### `processAppH2Buffer`
+
+```up
+func processAppH2Buffer(tagFd: int, sess: H2Session, rawBuf: str, engine: AppEngine, cancelHandle: int, reqCounter: List<int>) -> str
+```
+
+Processes buffered RFC 9113 HTTP/2 frames on `tagFd` through `AppEngine`, replying to SETTINGS/PING/WINDOW_UPDATE and dispatching completed streams.
+
+| Parameter | Description |
+| --- | --- |
+| `tagFd` | Connected HTTP/2 client socket descriptor. |
+| `sess` | Per-connection H2Session state. |
+| `rawBuf` | Buffered raw bytes to parse. |
+| `engine` | Worker-local AppEngine instance. |
+| `cancelHandle` | Server cooperative cancellation handle. |
+| `reqCounter` | Single-element counter box incremented per completed HTTP/2 stream. |
+
+**Returns:** Remaining unconsumed bytes (or `"__CLOSE__"` to terminate the connection).
+
 ### `runAppWorkerLoop`
 
 ```up
 func runAppWorkerLoop(listenFd: int, cfgJson: str, cancelHandle: int, reqCountHandle: int) -> int
 ```
 
-Worker event loop executing an `AppEngine` on a non-blocking `asyncio` (`epoll`) reactor.
+Worker event loop executing an `AppEngine` on a non-blocking `asyncio` (`epoll`) reactor with HTTP/1.1 Keep-Alive and RFC 9113 HTTP/2 (`h2c`).
 
 | Parameter | Description |
 | --- | --- |

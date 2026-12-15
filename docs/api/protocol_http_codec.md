@@ -207,6 +207,21 @@ Sets the `ETag` validator header for conditional caching.
 
 **Returns:** This response for fluent chaining.
 
+#### `altSvcH3`
+
+```up
+func altSvcH3(port: int, maxAgeSec: int) -> HttpResponse
+```
+
+Appends an RFC 7838 `Alt-Svc` header advertising HTTP/3 (`h3`) over UDP `port`.
+
+| Parameter | Description |
+| --- | --- |
+| `port` | UDP port serving HTTP/3 / QUIC v1. |
+| `maxAgeSec` | Cache duration in seconds (default 86400 when <= 0). |
+
+**Returns:** This response for fluent chaining.
+
 #### `setKeepAlive`
 
 ```up

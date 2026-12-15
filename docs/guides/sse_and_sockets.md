@@ -92,7 +92,7 @@ You can inspect live room state at any time with `hub.members(room)`, `hub.rooms
 
 ## Sending and Receiving Structured Data
 
-Real applications rarely send raw unstructured strings. `WsConn`, `WsSession`, and `WsMessage` work directly with `Json`, `Map<str, str>`, `list<str>`, named event envelopes, and binary frames:
+Real applications rarely send raw unstructured strings. `WsConn`, `WsSession`, and `WsMessage` work directly with `Json`, `Map<str, str>`, `List<str>`, named event envelopes, and binary frames:
 
 ```up
 import json

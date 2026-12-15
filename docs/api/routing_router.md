@@ -202,7 +202,7 @@ Queries all dynamic route patterns registered on this router using upquery.
 func routesForMethod(method: str) -> List<RouteMeta>
 ```
 
-Queries all registered routes matching a method via the `list<RouteMeta>` receiver extension.
+Queries all registered routes matching a method via the `List<RouteMeta>` receiver extension.
 
 | Parameter | Description |
 | --- | --- |

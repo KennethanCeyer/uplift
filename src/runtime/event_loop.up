@@ -11,6 +11,7 @@ import ServerConfig, TransportMode from core.types
 import core.extensions
 import HttpRequest, parseHttpRequest from protocol.http_parser
 import HttpResponse, fastWriteJson from protocol.http_codec
+import H2Session, h2IsPreface, h2IsPartialPreface, h2DecodeFrame, h2EncodeSettings, h2EncodeSettingsAck, h2EncodePingAck, h2EncodeWindowUpdate, h2EncodeGoaway, h2EncodeResponseFrames, h2cUpgradeResponse from protocol.http2
 import sseEventGenerator, pumpSseSideStream from protocol.sse
 import wsHandshakeResponse, wsDecodeFrame, wsEncodeFrame from protocol.socket
 import Router from routing.router
@@ -363,6 +364,113 @@ func dispatchHttpRequestFull(clientFd: int, req: HttpRequest, router: Router, st
     return dispatchHttpRequestLazy(clientFd, req, router, staticRoot, cancelHandle, reqCountHandle, cancelCountHandle, svcs)
 }
 
+## Resolves an HttpRequest into an HttpResponse for HTTP/2 multiplexed streams and HTTP/3 request streams.
+## @param req Parsed HttpRequest (`HTTP/2.0` or `HTTP/3.0`).
+## @param router Configured Router instance.
+## @returns Populated HttpResponse ready for HPACK/QPACK framing.
+func resolveMultiplexedHttpResponse(req: HttpRequest, router: Router) -> HttpResponse {
+    if req.method == "GET" {
+        if req.path == "/health" {
+            return HttpResponse().status(200).json("{\"status\":\"ok\",\"server\":\"uplift\",\"protocol\":\"" + req.version + "\"}")
+        }
+        if req.path == "/api/json" || req.path == "/json" {
+            return HttpResponse().status(200).json("{\"message\":\"Hello from uplift\",\"framework\":\"uplift\",\"protocol\":\"" + req.version + "\",\"zeroCopy\":true}")
+        }
+        if req.path == "/openapi.json" {
+            return HttpResponse().status(200).json(buildBuiltInOpenApiJson())
+        }
+        if req.path == "/docs" || req.path == "/docs/" {
+            return HttpResponse().status(200).html(buildBuiltInDocsHtml())
+        }
+        if req.path == "/api/routes" {
+            return HttpResponse().status(200).json(formatRouterTableJson(router, ""))
+        }
+    }
+    if req.method == "POST" && req.path == "/api/echo" {
+        return HttpResponse().status(200).json("{\"echo\":\"" + req.body.jsonEscape() + "\",\"protocol\":\"" + req.version + "\"}")
+    }
+    m = router.matchRoute(req.method, req.path)
+    if m.matched {
+        if m.handlerId == 104 {
+            uid = ""
+            if m.params.has("id") { uid = m.params["id"] }
+            return HttpResponse().status(200).json("{\"id\":\"" + uid.jsonEscape() + "\",\"name\":\"user-" + uid.jsonEscape() + "\",\"protocol\":\"" + req.version + "\",\"ok\":true}")
+        }
+        return HttpResponse().status(200).json("{\"ok\":true,\"path\":\"" + req.path.jsonEscape() + "\",\"protocol\":\"" + req.version + "\"}")
+    }
+    if m.methodNotAllowed {
+        return HttpResponse().status(405).header("Allow", m.allowedMethods).json("{\"error\":\"method not allowed\"}")
+    }
+    return HttpResponse().status(404).json("{\"error\":\"not found\",\"path\":\"" + req.path.jsonEscape() + "\"}")
+}
+
+## Processes buffered RFC 9113 HTTP/2 frames on `tagFd`, replying to SETTINGS/PING/WINDOW_UPDATE and dispatching completed streams.
+## @param tagFd Connected HTTP/2 client socket descriptor.
+## @param sess Per-connection H2Session state.
+## @param rawBuf Buffered raw bytes to parse.
+## @param router Configured Router instance.
+## @param reqCounter Single-element counter box incremented per completed HTTP/2 stream.
+## @returns Remaining unconsumed bytes (or `"__CLOSE__"` to terminate the connection).
+func processH2ConnectionBuffer(tagFd: int, sess: H2Session, rawBuf: str, router: Router, reqCounter: List<int>) -> str {
+    cur = rawBuf
+    if sess.awaitingPreface {
+        if h2IsPartialPreface(cur) { return cur }
+        if h2IsPreface(cur) {
+            sess.awaitingPreface = false
+            if len(cur) > 24 { cur = cur.readN(24, len(cur) - 24).toStr() }
+            else { cur = "" }
+        } else {
+            sess.awaitingPreface = false
+        }
+    }
+    while len(cur) >= 9 {
+        fr = h2DecodeFrame(cur, sess.maxFrameSize)
+        if !fr.valid {
+            net.writeAllFd(tagFd, h2EncodeGoaway(sess.lastStreamId, 1))
+            return "__CLOSE__"
+        }
+        if !fr.complete { break }
+        if fr.consumedBytes >= len(cur) { cur = "" }
+        else { cur = cur.readN(fr.consumedBytes, len(cur) - fr.consumedBytes).toStr() }
+
+        if fr.frameType == 4 {
+            if (fr.flags & 1) == 0 {
+                if net.writeAllFd(tagFd, h2EncodeSettingsAck()) < 0 { return "__CLOSE__" }
+            }
+        } else if fr.frameType == 6 {
+            if (fr.flags & 1) == 0 {
+                if net.writeAllFd(tagFd, h2EncodePingAck(fr.payload)) < 0 { return "__CLOSE__" }
+            }
+        } else if fr.frameType == 7 {
+            sess.closed = true
+            return "__CLOSE__"
+        } else if fr.frameType == 3 {
+            sess.onReset(fr.streamId)
+        } else if fr.frameType == 1 {
+            req = sess.onHeaders(fr.streamId, fr.flags, fr.payload)
+            if req.complete {
+                res = resolveMultiplexedHttpResponse(req, router)
+                wire = h2EncodeResponseFrames(fr.streamId, res)
+                if net.writeAllFd(tagFd, wire) < 0 { return "__CLOSE__" }
+                reqCounter[0] = reqCounter[0] + 1
+            }
+        } else if fr.frameType == 0 {
+            if len(fr.payload) > 0 {
+                wu = h2EncodeWindowUpdate(0, len(fr.payload)) + h2EncodeWindowUpdate(fr.streamId, len(fr.payload))
+                net.writeAllFd(tagFd, wu)
+            }
+            req = sess.onData(fr.streamId, fr.flags, fr.payload)
+            if req.complete {
+                res = resolveMultiplexedHttpResponse(req, router)
+                wire = h2EncodeResponseFrames(fr.streamId, res)
+                if net.writeAllFd(tagFd, wire) < 0 { return "__CLOSE__" }
+                reqCounter[0] = reqCounter[0] + 1
+            }
+        }
+    }
+    return cur
+}
+
 ## Convenience wrapper preserving the 7-argument HTTP dispatcher signature with lazy default OAuth 2.0 and MCP services.
 ## @param clientFd Connected client socket descriptor.
 ## @param req Parsed HTTP request.
@@ -610,6 +718,9 @@ func runWorkerCore(workerId: int, listenFd: int, fdqHandle: int, wakeFd: int, mo
     fdActiveMs = List<int>()
     activeFds = List<int>()
     readBufs = Map<int, str>()
+    h2Sessions = Map<int, H2Session>()
+    h2ReqBox = List<int>()
+    h2ReqBox.push(0)
     initConnMode = 1
     if modeVal == 1 { initConnMode = 2 }
     localReqs = 0
@@ -695,6 +806,7 @@ func runWorkerCore(workerId: int, listenFd: int, fdqHandle: int, wakeFd: int, mo
                 net.closeFd(tagFd)
                 fdModes[tagFd] = 0
                 if readBufs.has(tagFd) { readBufs.delete(tagFd) }
+                if h2Sessions.has(tagFd) { h2Sessions.delete(tagFd) }
                 if activeConnHandle != 0 { atomic.sub(activeConnHandle, 1) }
                 continue
             }
@@ -771,7 +883,23 @@ func runWorkerCore(workerId: int, listenFd: int, fdqHandle: int, wakeFd: int, mo
                     if rc == 0 || rc == -1 {
                         shouldClose = true
                     } else if rc > 0 {
-                        if cMode == 4 {
+                        if cMode == 5 {
+                            prevH2 = ""
+                            if readBufs.has(tagFd) { prevH2 = readBufs[tagFd] }
+                            curH2 = prevH2 + chunk
+                            if !h2Sessions.has(tagFd) { h2Sessions[tagFd] = H2Session() }
+                            h2ReqBox[0] = 0
+                            remH2 = processH2ConnectionBuffer(tagFd, h2Sessions[tagFd], curH2, router, h2ReqBox)
+                            localReqs += h2ReqBox[0]
+                            pendingReqs += h2ReqBox[0]
+                            if remH2 == "__CLOSE__" {
+                                shouldClose = true
+                            } else if len(remH2) == 0 {
+                                if readBufs.has(tagFd) { readBufs.delete(tagFd) }
+                            } else {
+                                readBufs[tagFd] = remH2
+                            }
+                        } else if cMode == 4 {
                             prevWs = ""
                             if readBufs.has(tagFd) { prevWs = readBufs[tagFd] }
                             curWs = prevWs + chunk
@@ -824,6 +952,34 @@ func runWorkerCore(workerId: int, listenFd: int, fdqHandle: int, wakeFd: int, mo
                                 if readBufs.has(tagFd) {
                                     curHttp = readBufs[tagFd] + chunk
                                 }
+                                if h2IsPartialPreface(curHttp) {
+                                    readBufs[tagFd] = curHttp
+                                    curHttp = ""
+                                } else if h2IsPreface(curHttp) {
+                                    fdModes[tagFd] = 5
+                                    sess = H2Session()
+                                    h2Sessions[tagFd] = sess
+                                    if net.writeAllFd(tagFd, h2EncodeSettings(128, 65535, 16384)) < 0 {
+                                        shouldClose = true
+                                    } else {
+                                        remAfterPref = ""
+                                        if len(curHttp) > 24 {
+                                            remAfterPref = curHttp.readN(24, len(curHttp) - 24).toStr()
+                                        }
+                                        h2ReqBox[0] = 0
+                                        remH2 = processH2ConnectionBuffer(tagFd, sess, remAfterPref, router, h2ReqBox)
+                                        localReqs += h2ReqBox[0]
+                                        pendingReqs += h2ReqBox[0]
+                                        if remH2 == "__CLOSE__" {
+                                            shouldClose = true
+                                        } else if len(remH2) > 0 {
+                                            readBufs[tagFd] = remH2
+                                        } else if readBufs.has(tagFd) {
+                                            readBufs.delete(tagFd)
+                                        }
+                                    }
+                                    curHttp = ""
+                                }
                                 while len(curHttp) > 0 {
                                     req = parseHttpRequest(curHttp, maxBodyBytes)
                                     if !req.valid {
@@ -846,6 +1002,24 @@ func runWorkerCore(workerId: int, listenFd: int, fdqHandle: int, wakeFd: int, mo
                                             shouldClose = true
                                         } else {
                                             fdModes[tagFd] = 3
+                                        }
+                                        break
+                                    }
+
+                                    if req.headers.has("upgrade") && req.headers["upgrade"].toLower() == "h2c" {
+                                        sessUp = H2Session()
+                                        sessUp.lastStreamId = 1
+                                        sessUp.awaitingPreface = true
+                                        h2Sessions[tagFd] = sessUp
+                                        req.version = "HTTP/2.0"
+                                        resUp = resolveMultiplexedHttpResponse(req, router)
+                                        wireUp = h2cUpgradeResponse() + h2EncodeSettings(128, 65535, 16384) + h2EncodeResponseFrames(1, resUp)
+                                        if net.writeAllFd(tagFd, wireUp) < 0 {
+                                            shouldClose = true
+                                        } else {
+                                            fdModes[tagFd] = 5
+                                            localReqs += 1
+                                            pendingReqs += 1
                                         }
                                         break
                                     }
@@ -879,6 +1053,7 @@ func runWorkerCore(workerId: int, listenFd: int, fdqHandle: int, wakeFd: int, mo
                 net.closeFd(tagFd)
                 fdModes[tagFd] = 0
                 if readBufs.has(tagFd) { readBufs.delete(tagFd) }
+                if h2Sessions.has(tagFd) { h2Sessions.delete(tagFd) }
                 if activeConnHandle != 0 { atomic.sub(activeConnHandle, 1) }
             }
         }

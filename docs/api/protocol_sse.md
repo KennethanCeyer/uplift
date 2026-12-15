@@ -553,7 +553,7 @@ Writes HTTP/1.1 `text/event-stream` response headers to `fd` and returns an RAII
 func pumpSseSideStream(fd: int, gen: Side<str>, cancelHandle: int) -> int
 ```
 
-Streams every frame produced by a `side<str>` SSE generator to `fd` while enforcing cooperative cancellation and coalescing ready frames via vectored `writev2Fd`.
+Streams every frame produced by a `Side<str>` SSE generator to `fd` while enforcing cooperative cancellation and coalescing ready frames via vectored `writev2Fd`.
 
 | Parameter | Description |
 | --- | --- |

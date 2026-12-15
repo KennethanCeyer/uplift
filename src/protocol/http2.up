@@ -1,0 +1,919 @@
+##! RFC 9113 HTTP/2 binary framing, RFC 7541 HPACK header compression (static table + Huffman decoding), flow-control session state, and h2c upgrade support.
+
+import net
+import HttpRequest from protocol.http_parser
+import HttpResponse from protocol.http_codec
+
+## Returns the 24-byte RFC 9113 HTTP/2 client connection preface (`PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n`).
+## @returns Exact 24-byte connection preface string.
+func h2ClientPreface() -> str {
+    return "PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n"
+}
+
+## Checks whether `buf` begins with the 24-byte RFC 9113 HTTP/2 client connection preface.
+## @param buf Raw incoming TCP byte buffer.
+## @returns True if `buf` starts with the complete HTTP/2 preface.
+func h2IsPreface(buf: str) -> bool {
+    if len(buf) < 24 { return false }
+    return buf.startsWith("PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n")
+}
+
+## Checks whether `buf` is a non-empty strict prefix of the 24-byte HTTP/2 preface (still waiting for remaining bytes).
+## @param buf Raw incoming TCP byte buffer.
+## @returns True if more bytes may complete the HTTP/2 preface.
+func h2IsPartialPreface(buf: str) -> bool {
+    n = len(buf)
+    if n == 0 || n >= 24 { return false }
+    pref = h2ClientPreface()
+    return pref.startsWith(buf)
+}
+
+## Decoded RFC 9113 HTTP/2 binary frame with 9-byte header metadata and payload slice.
+class H2Frame {
+    complete: bool
+    valid: bool
+    frameType: int
+    flags: int
+    streamId: int
+    payload: str
+    consumedBytes: int
+
+    ## Initializes an incomplete H2Frame record.
+    func init() {
+        this.complete = false
+        this.valid = true
+        this.frameType = 0
+        this.flags = 0
+        this.streamId = 0
+        this.payload = ""
+        this.consumedBytes = 0
+    }
+}
+
+## Decoded HTTP/2 header field name-value pair.
+class H2HeaderField {
+    name: str
+    value: str
+
+    ## Initializes a header field pair.
+    ## @param name Lowercase HTTP/2 header or pseudo-header name.
+    ## @param value Header field value string.
+    func init(name: str, value: str) {
+        this.name = name
+        this.value = value
+    }
+}
+
+## Encodes a single RFC 9113 HTTP/2 binary frame (9-byte header + payload).
+## @param frameType Frame type code (`0`=DATA, `1`=HEADERS, `4`=SETTINGS, `6`=PING, `7`=GOAWAY, `8`=WINDOW_UPDATE).
+## @param flags 8-bit frame flags (`1`=END_STREAM/ACK, `4`=END_HEADERS).
+## @param streamId 31-bit stream identifier (0 for connection-level frames).
+## @param payload Binary frame payload bytes.
+## @returns Wire-ready HTTP/2 frame string.
+func h2EncodeFrame(frameType: int, flags: int, streamId: int, payload: str) -> str {
+    plen = len(payload)
+    sid = streamId & 2147483647
+    sb = StrBuf()
+    sb.appendByte(byte((plen >> 16) & 255))
+    sb.appendByte(byte((plen >> 8) & 255))
+    sb.appendByte(byte(plen & 255))
+    sb.appendByte(byte(frameType & 255))
+    sb.appendByte(byte(flags & 255))
+    sb.appendByte(byte((sid >> 24) & 127))
+    sb.appendByte(byte((sid >> 16) & 255))
+    sb.appendByte(byte((sid >> 8) & 255))
+    sb.appendByte(byte(sid & 255))
+    if plen > 0 {
+        return sb.str() + payload
+    }
+    return sb.str()
+}
+
+## Decodes the next complete RFC 9113 HTTP/2 frame from `buf`.
+## @param buf Raw incoming TCP byte buffer.
+## @param maxFrameSize Maximum permitted frame payload length (RFC default 16384).
+## @returns Decoded H2Frame (`complete=false` when awaiting more bytes, `valid=false` on protocol error).
+func h2DecodeFrame(buf: str, maxFrameSize: int) -> H2Frame {
+    f = H2Frame()
+    n = len(buf)
+    if n < 9 { return f }
+    plen = ((buf.byteAt(0) & 255) << 16) | ((buf.byteAt(1) & 255) << 8) | (buf.byteAt(2) & 255)
+    limit = maxFrameSize
+    if limit <= 0 { limit = 16384 }
+    if plen > limit && plen > 1048576 {
+        f.valid = false
+        return f
+    }
+    total = 9 + plen
+    if n < total { return f }
+
+    f.complete = true
+    f.valid = true
+    f.frameType = buf.byteAt(3) & 255
+    f.flags = buf.byteAt(4) & 255
+    f.streamId = (((buf.byteAt(5) & 127) << 24) | ((buf.byteAt(6) & 255) << 16) | ((buf.byteAt(7) & 255) << 8) | (buf.byteAt(8) & 255))
+    if plen > 0 {
+        f.payload = buf.readN(9, plen).toStr()
+    }
+    f.consumedBytes = total
+    return f
+}
+
+## Appends a 16-bit big-endian unsigned integer into `sb`.
+## @param sb Destination StrBuf.
+## @param val Unsigned 16-bit integer.
+func h2PutU16(sb: StrBuf, val: int) -> nil {
+    sb.appendByte(byte((val >> 8) & 255))
+    sb.appendByte(byte(val & 255))
+}
+
+## Appends a 32-bit big-endian unsigned integer into `sb`.
+## @param sb Destination StrBuf.
+## @param val Unsigned 32-bit integer.
+func h2PutU32(sb: StrBuf, val: int) -> nil {
+    sb.appendByte(byte((val >> 24) & 255))
+    sb.appendByte(byte((val >> 16) & 255))
+    sb.appendByte(byte((val >> 8) & 255))
+    sb.appendByte(byte(val & 255))
+}
+
+## Encodes a server initial RFC 9113 `SETTINGS` frame advertising stream concurrency, flow window, and max frame size.
+## @param maxStreams Maximum concurrent streams (e.g. 128).
+## @param initWindow Initial per-stream flow control window in bytes (e.g. 65535).
+## @param maxFrameSize Maximum frame payload size in bytes (e.g. 16384).
+## @returns Encoded `SETTINGS` frame bytes.
+func h2EncodeSettings(maxStreams: int, initWindow: int, maxFrameSize: int) -> str {
+    sb = StrBuf()
+    # SETTINGS_MAX_CONCURRENT_STREAMS = 0x3
+    h2PutU16(sb, 3)
+    h2PutU32(sb, maxStreams)
+    # SETTINGS_INITIAL_WINDOW_SIZE = 0x4
+    h2PutU16(sb, 4)
+    h2PutU32(sb, initWindow)
+    # SETTINGS_MAX_FRAME_SIZE = 0x5
+    h2PutU16(sb, 5)
+    h2PutU32(sb, maxFrameSize)
+    return h2EncodeFrame(4, 0, 0, sb.str())
+}
+
+## Encodes an empty RFC 9113 `SETTINGS` ACK frame (`flags=0x1`, `streamId=0`).
+## @returns Encoded 9-byte `SETTINGS ACK` frame.
+func h2EncodeSettingsAck() -> str {
+    return h2EncodeFrame(4, 1, 0, "")
+}
+
+## Encodes an RFC 9113 `PING` ACK frame echoing the client's 8-byte opaque payload.
+## @param opaque8 8-byte opaque ping payload.
+## @returns Encoded `PING ACK` frame.
+func h2EncodePingAck(opaque8: str) -> str {
+    p = opaque8
+    if len(p) > 8 { p = p.readN(0, 8).toStr() }
+    while len(p) < 8 { p = p + "\0" }
+    return h2EncodeFrame(6, 1, 0, p)
+}
+
+## Encodes an RFC 9113 `WINDOW_UPDATE` frame increasing connection or stream flow-control credit.
+## @param streamId Target stream ID (`0` for connection-level window).
+## @param increment Positive window size increment (1..2^31-1).
+## @returns Encoded `WINDOW_UPDATE` frame.
+func h2EncodeWindowUpdate(streamId: int, increment: int) -> str {
+    sb = StrBuf()
+    h2PutU32(sb, increment & 2147483647)
+    return h2EncodeFrame(8, 0, streamId, sb.str())
+}
+
+## Encodes an RFC 9113 `GOAWAY` frame for graceful connection shutdown.
+## @param lastStreamId Highest peer stream ID accepted.
+## @param errorCode RFC 9113 error code (`0` = NO_ERROR).
+## @returns Encoded `GOAWAY` frame.
+func h2EncodeGoaway(lastStreamId: int, errorCode: int) -> str {
+    sb = StrBuf()
+    h2PutU32(sb, lastStreamId & 2147483647)
+    h2PutU32(sb, errorCode)
+    return h2EncodeFrame(7, 0, 0, sb.str())
+}
+
+## Encodes an RFC 9113 `RST_STREAM` frame terminating a single stream.
+## @param streamId Target stream identifier.
+## @param errorCode RFC 9113 error code (`0` = NO_ERROR, `8` = CANCEL).
+## @returns Encoded `RST_STREAM` frame.
+func h2EncodeRstStream(streamId: int, errorCode: int) -> str {
+    sb = StrBuf()
+    h2PutU32(sb, errorCode)
+    return h2EncodeFrame(3, 0, streamId, sb.str())
+}
+
+## Returns the RFC 7541 Appendix B Huffman code bit-pattern for printable/common ASCII byte `sym` (`-1` if unmapped).
+## @param sym ASCII byte value 0..127.
+## @returns Right-aligned Huffman code bits or -1.
+func hpackHuffCode(sym: int) -> int {
+    # RFC 7541 Appendix B exact codes for ASCII 32..126 + tab(9)
+    if sym == 9 { return 16777210 }
+    if sym == 32 { return 20 }
+    if sym == 33 { return 1016 }
+    if sym == 34 { return 1017 }
+    if sym == 35 { return 4090 }
+    if sym == 36 { return 8185 }
+    if sym == 37 { return 21 }
+    if sym == 38 { return 248 }
+    if sym == 39 { return 2042 }
+    if sym == 40 { return 1018 }
+    if sym == 41 { return 1019 }
+    if sym == 42 { return 249 }
+    if sym == 43 { return 2043 }
+    if sym == 44 { return 250 }
+    if sym == 45 { return 22 }
+    if sym == 46 { return 23 }
+    if sym == 47 { return 24 }
+    if sym == 48 { return 0 }
+    if sym == 49 { return 1 }
+    if sym == 50 { return 2 }
+    if sym == 51 { return 25 }
+    if sym == 52 { return 26 }
+    if sym == 53 { return 27 }
+    if sym == 54 { return 28 }
+    if sym == 55 { return 29 }
+    if sym == 56 { return 30 }
+    if sym == 57 { return 31 }
+    if sym == 58 { return 92 }
+    if sym == 59 { return 251 }
+    if sym == 60 { return 32764 }
+    if sym == 61 { return 32 }
+    if sym == 62 { return 4091 }
+    if sym == 63 { return 1020 }
+    if sym == 64 { return 8186 }
+    if sym == 65 { return 33 }
+    if sym == 66 { return 93 }
+    if sym == 67 { return 94 }
+    if sym == 68 { return 95 }
+    if sym == 69 { return 96 }
+    if sym == 70 { return 97 }
+    if sym == 71 { return 98 }
+    if sym == 72 { return 99 }
+    if sym == 73 { return 100 }
+    if sym == 74 { return 101 }
+    if sym == 75 { return 102 }
+    if sym == 76 { return 103 }
+    if sym == 77 { return 104 }
+    if sym == 78 { return 105 }
+    if sym == 79 { return 106 }
+    if sym == 80 { return 107 }
+    if sym == 81 { return 108 }
+    if sym == 82 { return 109 }
+    if sym == 83 { return 110 }
+    if sym == 84 { return 111 }
+    if sym == 85 { return 112 }
+    if sym == 86 { return 113 }
+    if sym == 87 { return 114 }
+    if sym == 88 { return 252 }
+    if sym == 89 { return 115 }
+    if sym == 90 { return 253 }
+    if sym == 91 { return 8187 }
+    if sym == 92 { return 524272 }
+    if sym == 93 { return 8188 }
+    if sym == 94 { return 16380 }
+    if sym == 95 { return 34 }
+    if sym == 96 { return 32765 }
+    if sym == 97 { return 3 }
+    if sym == 98 { return 35 }
+    if sym == 99 { return 4 }
+    if sym == 100 { return 36 }
+    if sym == 101 { return 5 }
+    if sym == 102 { return 37 }
+    if sym == 103 { return 38 }
+    if sym == 104 { return 39 }
+    if sym == 105 { return 6 }
+    if sym == 106 { return 116 }
+    if sym == 107 { return 117 }
+    if sym == 108 { return 40 }
+    if sym == 109 { return 41 }
+    if sym == 110 { return 42 }
+    if sym == 111 { return 7 }
+    if sym == 112 { return 43 }
+    if sym == 113 { return 118 }
+    if sym == 114 { return 44 }
+    if sym == 115 { return 8 }
+    if sym == 116 { return 9 }
+    if sym == 117 { return 45 }
+    if sym == 118 { return 119 }
+    if sym == 119 { return 120 }
+    if sym == 120 { return 121 }
+    if sym == 121 { return 122 }
+    if sym == 122 { return 123 }
+    if sym == 123 { return 32766 }
+    if sym == 124 { return 2044 }
+    if sym == 125 { return 16381 }
+    if sym == 126 { return 8189 }
+    return -1
+}
+
+## Returns the RFC 7541 Appendix B Huffman code bit-length for ASCII byte `sym` (`0` if unmapped).
+## @param sym ASCII byte value 0..127.
+## @returns Code bit-length (5..24) or 0.
+func hpackHuffLen(sym: int) -> int {
+    if sym == 9 { return 24 }
+    if sym == 32 || sym == 37 || (sym >= 45 && sym <= 47) || (sym >= 51 && sym <= 57) || sym == 61 || sym == 65 || sym == 95 || sym == 98 || sym == 100 || (sym >= 102 && sym <= 104) || (sym >= 108 && sym <= 110) || sym == 112 || sym == 114 || sym == 117 {
+        return 6
+    }
+    if (sym >= 48 && sym <= 50) || sym == 97 || sym == 99 || sym == 101 || sym == 105 || sym == 111 || sym == 115 || sym == 116 {
+        return 5
+    }
+    if sym == 58 || (sym >= 66 && sym <= 87) || sym == 89 || sym == 106 || sym == 107 || sym == 113 || (sym >= 118 && sym <= 122) {
+        return 7
+    }
+    if sym == 38 || sym == 42 || sym == 44 || sym == 59 || sym == 88 || sym == 90 {
+        return 8
+    }
+    if sym == 33 || sym == 34 || sym == 40 || sym == 41 || sym == 63 {
+        return 10
+    }
+    if sym == 39 || sym == 43 || sym == 124 {
+        return 11
+    }
+    if sym == 35 || sym == 62 {
+        return 12
+    }
+    if sym == 36 || sym == 64 || sym == 91 || sym == 93 || sym == 126 {
+        return 13
+    }
+    if sym == 94 || sym == 125 {
+        return 14
+    }
+    if sym == 60 || sym == 96 || sym == 123 {
+        return 15
+    }
+    if sym == 92 { return 19 }
+    return 0
+}
+
+## Decodes an RFC 7541 Appendix B Huffman-encoded byte string (used by both HTTP/2 HPACK and HTTP/3 QPACK).
+## @param raw Huffman-encoded bytes.
+## @returns Decoded ASCII/UTF-8 string.
+func hpackDecodeHuffman(raw: str) -> str {
+    sb = StrBuf()
+    acc = 0
+    bits = 0
+    for i in range(len(raw)) {
+        b = raw.byteAt(i) & 255
+        for sh in [7, 6, 5, 4, 3, 2, 1, 0] {
+            acc = (acc << 1) | ((b >> sh) & 1)
+            bits += 1
+            if bits >= 5 {
+                matched = -1
+                for sym in range(32, 127) {
+                    if hpackHuffLen(sym) == bits && hpackHuffCode(sym) == acc {
+                        matched = sym
+                        break
+                    }
+                }
+                if matched < 0 && bits == 24 && acc == 16777210 {
+                    matched = 9
+                }
+                if matched >= 0 {
+                    sb.appendByte(byte(matched))
+                    acc = 0
+                    bits = 0
+                } else if bits > 24 {
+                    # Invalid or non-ASCII code; stop safely
+                    return sb.str()
+                }
+            }
+        }
+    }
+    return sb.str()
+}
+
+## Looks up an RFC 7541 Appendix A static table entry (1..61) and returns an H2HeaderField.
+## @param idx 1-based HPACK static table index.
+## @returns Matching H2HeaderField (empty name if out of range).
+func hpackStaticEntry(idx: int) -> H2HeaderField {
+    if idx == 1 { return H2HeaderField(":authority", "") }
+    if idx == 2 { return H2HeaderField(":method", "GET") }
+    if idx == 3 { return H2HeaderField(":method", "POST") }
+    if idx == 4 { return H2HeaderField(":path", "/") }
+    if idx == 5 { return H2HeaderField(":path", "/index.html") }
+    if idx == 6 { return H2HeaderField(":scheme", "http") }
+    if idx == 7 { return H2HeaderField(":scheme", "https") }
+    if idx == 8 { return H2HeaderField(":status", "200") }
+    if idx == 9 { return H2HeaderField(":status", "204") }
+    if idx == 10 { return H2HeaderField(":status", "206") }
+    if idx == 11 { return H2HeaderField(":status", "304") }
+    if idx == 12 { return H2HeaderField(":status", "400") }
+    if idx == 13 { return H2HeaderField(":status", "404") }
+    if idx == 14 { return H2HeaderField(":status", "500") }
+    if idx == 15 { return H2HeaderField("accept-charset", "") }
+    if idx == 16 { return H2HeaderField("accept-encoding", "gzip, deflate") }
+    if idx == 17 { return H2HeaderField("accept-language", "") }
+    if idx == 18 { return H2HeaderField("accept-ranges", "") }
+    if idx == 19 { return H2HeaderField("accept", "") }
+    if idx == 20 { return H2HeaderField("access-control-allow-origin", "") }
+    if idx == 21 { return H2HeaderField("age", "") }
+    if idx == 22 { return H2HeaderField("allow", "") }
+    if idx == 23 { return H2HeaderField("authorization", "") }
+    if idx == 24 { return H2HeaderField("cache-control", "") }
+    if idx == 25 { return H2HeaderField("content-disposition", "") }
+    if idx == 26 { return H2HeaderField("content-encoding", "") }
+    if idx == 27 { return H2HeaderField("content-language", "") }
+    if idx == 28 { return H2HeaderField("content-length", "") }
+    if idx == 29 { return H2HeaderField("content-location", "") }
+    if idx == 30 { return H2HeaderField("content-range", "") }
+    if idx == 31 { return H2HeaderField("content-type", "") }
+    if idx == 32 { return H2HeaderField("cookie", "") }
+    if idx == 33 { return H2HeaderField("date", "") }
+    if idx == 34 { return H2HeaderField("etag", "") }
+    if idx == 35 { return H2HeaderField("expect", "") }
+    if idx == 36 { return H2HeaderField("expires", "") }
+    if idx == 37 { return H2HeaderField("from", "") }
+    if idx == 38 { return H2HeaderField("host", "") }
+    if idx == 39 { return H2HeaderField("if-match", "") }
+    if idx == 40 { return H2HeaderField("if-modified-since", "") }
+    if idx == 41 { return H2HeaderField("if-none-match", "") }
+    if idx == 42 { return H2HeaderField("if-range", "") }
+    if idx == 43 { return H2HeaderField("if-unmodified-since", "") }
+    if idx == 44 { return H2HeaderField("last-modified", "") }
+    if idx == 45 { return H2HeaderField("link", "") }
+    if idx == 46 { return H2HeaderField("location", "") }
+    if idx == 47 { return H2HeaderField("max-forwards", "") }
+    if idx == 48 { return H2HeaderField("proxy-authenticate", "") }
+    if idx == 49 { return H2HeaderField("proxy-authorization", "") }
+    if idx == 50 { return H2HeaderField("range", "") }
+    if idx == 51 { return H2HeaderField("referer", "") }
+    if idx == 52 { return H2HeaderField("refresh", "") }
+    if idx == 53 { return H2HeaderField("retry-after", "") }
+    if idx == 54 { return H2HeaderField("server", "") }
+    if idx == 55 { return H2HeaderField("set-cookie", "") }
+    if idx == 56 { return H2HeaderField("strict-transport-security", "") }
+    if idx == 57 { return H2HeaderField("transfer-encoding", "") }
+    if idx == 58 { return H2HeaderField("user-agent", "") }
+    if idx == 59 { return H2HeaderField("vary", "") }
+    if idx == 60 { return H2HeaderField("via", "") }
+    if idx == 61 { return H2HeaderField("www-authenticate", "") }
+    return H2HeaderField("", "")
+}
+
+## Encodes an RFC 7541 N-bit prefix integer into `sb`.
+## @param sb Destination StrBuf.
+## @param prefixMask High-bit tag pattern for the first byte.
+## @param prefixBits Number of prefix bits (4..8).
+## @param value Non-negative integer to encode.
+func hpackPutInt(sb: StrBuf, prefixMask: int, prefixBits: int, value: int) -> nil {
+    maxPre = (1 << prefixBits) - 1
+    if value < maxPre {
+        sb.appendByte(byte(prefixMask | value))
+        return
+    }
+    sb.appendByte(byte(prefixMask | maxPre))
+    rem = value - maxPre
+    while rem >= 128 {
+        sb.appendByte(byte((rem & 127) | 128))
+        rem = rem >> 7
+    }
+    sb.appendByte(byte(rem & 127))
+}
+
+## Encodes a raw (non-Huffman) RFC 7541 length-prefixed string literal into `sb`.
+## @param sb Destination StrBuf.
+## @param s String value to encode.
+func hpackPutStr(sb: StrBuf, s: str) -> nil {
+    hpackPutInt(sb, 0, 7, len(s))
+    for i in range(len(s)) {
+        sb.appendByte(byte(s.byteAt(i) & 255))
+    }
+}
+
+## Decodes an RFC 7541 N-bit prefix integer starting at `offset`, returning `[value, nextOffset]`.
+## @param buf HPACK encoded block.
+## @param offset Starting byte index.
+## @param prefixBits Number of prefix bits (4..8).
+## @returns Two-element list `[decodedValue, nextOffset]`.
+func hpackReadInt(buf: str, offset: int, prefixBits: int) -> List<int> {
+    out = List<int>()
+    n = len(buf)
+    if offset >= n {
+        out.push(0)
+        out.push(n)
+        return out
+    }
+    maxPre = (1 << prefixBits) - 1
+    val = (buf.byteAt(offset) & 255) & maxPre
+    pos = offset + 1
+    if val < maxPre {
+        out.push(val)
+        out.push(pos)
+        return out
+    }
+    m = 0
+    while pos < n {
+        b = buf.byteAt(pos) & 255
+        pos += 1
+        val = val + ((b & 127) << m)
+        m += 7
+        if (b & 128) == 0 { break }
+    }
+    out.push(val)
+    out.push(pos)
+    return out
+}
+
+## Decodes an RFC 7541 string literal (raw or Huffman-coded) starting at `offset`, returning decoded text and advancing `posBox[0]`.
+## @param buf HPACK encoded block.
+## @param posBox Single-element mutable list holding current byte cursor.
+## @returns Decoded string value.
+func hpackReadStr(buf: str, posBox: List<int>) -> str {
+    pos = posBox[0]
+    n = len(buf)
+    if pos >= n { return "" }
+    isHuff = ((buf.byteAt(pos) & 255) & 128) != 0
+    ri = hpackReadInt(buf, pos, 7)
+    slen = ri[0]
+    start = ri[1]
+    if start + slen > n {
+        posBox[0] = n
+        return ""
+    }
+    raw = ""
+    if slen > 0 {
+        raw = buf.readN(start, slen).toStr()
+    }
+    posBox[0] = start + slen
+    if isHuff {
+        return hpackDecodeHuffman(raw)
+    }
+    return raw
+}
+
+## Looks up an HPACK entry by 1-based index across static table (1..61) and connection dynamic table (62+).
+## @param idx 1-based HPACK index.
+## @param dynNames Dynamic table names (newest at index 0).
+## @param dynVals Dynamic table values (newest at index 0).
+## @returns Matching H2HeaderField.
+func hpackLookup(idx: int, dynNames: List<str>, dynVals: List<str>) -> H2HeaderField {
+    if idx >= 1 && idx <= 61 {
+        return hpackStaticEntry(idx)
+    }
+    di = idx - 62
+    if di >= 0 && di < len(dynNames) {
+        return H2HeaderField(dynNames[di], dynVals[di])
+    }
+    return H2HeaderField("", "")
+}
+
+## Prepends a header entry into the connection HPACK dynamic table (bounded to 64 entries).
+## @param dynNames Dynamic table names list.
+## @param dynVals Dynamic table values list.
+## @param name Header field name.
+## @param value Header field value.
+func hpackDynamicInsert(dynNames: List<str>, dynVals: List<str>, name: str, value: str) -> nil {
+    newNames = List<str>()
+    newVals = List<str>()
+    newNames.push(name)
+    newVals.push(value)
+    lim = len(dynNames)
+    if lim > 63 { lim = 63 }
+    for i in range(lim) {
+        newNames.push(dynNames[i])
+        newVals.push(dynVals[i])
+    }
+    dynNames.clear()
+    dynVals.clear()
+    for i in range(len(newNames)) {
+        dynNames.push(newNames[i])
+        dynVals.push(newVals[i])
+    }
+}
+
+## Decodes a complete RFC 7541 HPACK header block into a list of H2HeaderField entries.
+## @param block Raw HPACK header block fragment.
+## @param dynNames Per-connection HPACK dynamic table names.
+## @param dynVals Per-connection HPACK dynamic table values.
+## @returns Decoded list of H2HeaderField entries.
+func hpackDecodeBlock(block: str, dynNames: List<str>, dynVals: List<str>) -> List<H2HeaderField> {
+    out = List<H2HeaderField>()
+    n = len(block)
+    pos = 0
+    posBox = List<int>()
+    posBox.push(0)
+    while pos < n {
+        b = block.byteAt(pos) & 255
+        if (b & 128) != 0 {
+            # Indexed Header Field Representation (Section 6.1)
+            ri = hpackReadInt(block, pos, 7)
+            idx = ri[0]
+            pos = ri[1]
+            ent = hpackLookup(idx, dynNames, dynVals)
+            if ent.name != "" { out.push(ent) }
+        } else if (b & 64) != 0 {
+            # Literal Header Field with Incremental Indexing (Section 6.2.1)
+            ri = hpackReadInt(block, pos, 6)
+            idx = ri[0]
+            pos = ri[1]
+            name = ""
+            if idx == 0 {
+                posBox[0] = pos
+                name = hpackReadStr(block, posBox)
+                pos = posBox[0]
+            } else {
+                name = hpackLookup(idx, dynNames, dynVals).name
+            }
+            posBox[0] = pos
+            val = hpackReadStr(block, posBox)
+            pos = posBox[0]
+            if name != "" {
+                hpackDynamicInsert(dynNames, dynVals, name, val)
+                out.push(H2HeaderField(name, val))
+            }
+        } else if (b & 32) != 0 {
+            # Dynamic Table Size Update (Section 6.3)
+            ri = hpackReadInt(block, pos, 5)
+            newSz = ri[0]
+            pos = ri[1]
+            if newSz == 0 {
+                dynNames.clear()
+                dynVals.clear()
+            }
+        } else {
+            # Literal Header Field without Indexing (0000xxxx) or Never Indexed (0001xxxx)
+            ri = hpackReadInt(block, pos, 4)
+            idx = ri[0]
+            pos = ri[1]
+            name = ""
+            if idx == 0 {
+                posBox[0] = pos
+                name = hpackReadStr(block, posBox)
+                pos = posBox[0]
+            } else {
+                name = hpackLookup(idx, dynNames, dynVals).name
+            }
+            posBox[0] = pos
+            val = hpackReadStr(block, posBox)
+            pos = posBox[0]
+            if name != "" {
+                out.push(H2HeaderField(name, val))
+            }
+        }
+    }
+    return out
+}
+
+## Encodes a list of HTTP/2 request headers using RFC 7541 HPACK static indices and literal fields.
+## @param method Uppercase HTTP method (`GET`, `POST`, etc.).
+## @param reqPath Target request path including query string.
+## @param authority Host/authority header value.
+## @param scheme URL scheme (`http` or `https`).
+## @param extraKeys Additional lowercase header names.
+## @param extraVals Additional header values.
+## @returns HPACK-encoded header block bytes.
+func hpackEncodeRequestHeaders(method: str, reqPath: str, authority: str, scheme: str, extraKeys: List<str>, extraVals: List<str>) -> str {
+    sb = StrBuf()
+    if method == "GET" { sb.appendByte(byte(128 | 2)) }
+    else if method == "POST" { sb.appendByte(byte(128 | 3)) }
+    else {
+        hpackPutInt(sb, 0, 4, 2)
+        hpackPutStr(sb, method)
+    }
+
+    if reqPath == "/" { sb.appendByte(byte(128 | 4)) }
+    else if reqPath == "/index.html" { sb.appendByte(byte(128 | 5)) }
+    else {
+        hpackPutInt(sb, 0, 4, 4)
+        hpackPutStr(sb, reqPath)
+    }
+
+    if scheme == "https" { sb.appendByte(byte(128 | 7)) }
+    else { sb.appendByte(byte(128 | 6)) }
+
+    if authority != "" {
+        hpackPutInt(sb, 0, 4, 1)
+        hpackPutStr(sb, authority)
+    }
+
+    for i in range(len(extraKeys)) {
+        hpackPutInt(sb, 0, 4, 0)
+        hpackPutStr(sb, extraKeys[i].toLower())
+        hpackPutStr(sb, extraVals[i])
+    }
+    return sb.str()
+}
+
+## Encodes an HttpResponse header block using RFC 7541 HPACK static indices and literal fields.
+## @param res HttpResponse to serialize.
+## @param bodyLen Exact response body length in bytes.
+## @returns HPACK-encoded response header block bytes.
+func hpackEncodeResponseHeaders(res: HttpResponse, bodyLen: int) -> str {
+    sb = StrBuf()
+    sc = res.statusCode
+    if sc == 200 { sb.appendByte(byte(128 | 8)) }
+    else if sc == 204 { sb.appendByte(byte(128 | 9)) }
+    else if sc == 206 { sb.appendByte(byte(128 | 10)) }
+    else if sc == 304 { sb.appendByte(byte(128 | 11)) }
+    else if sc == 400 { sb.appendByte(byte(128 | 12)) }
+    else if sc == 404 { sb.appendByte(byte(128 | 13)) }
+    else if sc == 500 { sb.appendByte(byte(128 | 14)) }
+    else {
+        hpackPutInt(sb, 0, 4, 8)
+        hpackPutStr(sb, str(sc))
+    }
+
+    # server: uplift/0.1 (static index 54)
+    hpackPutInt(sb, 0, 4, 54)
+    hpackPutStr(sb, "uplift/0.1")
+
+    if sc != 204 && sc != 304 && res.contentTypeVal != "" {
+        # content-type (static index 31)
+        hpackPutInt(sb, 0, 4, 31)
+        hpackPutStr(sb, res.contentTypeVal)
+    }
+
+    if sc != 204 && sc != 304 {
+        # content-length (static index 28)
+        hpackPutInt(sb, 0, 4, 28)
+        hpackPutStr(sb, str(bodyLen))
+    }
+
+    for i in range(len(res.headerKeys)) {
+        k = res.headerKeys[i].toLower()
+        # Skip HTTP/1.1 connection-specific headers prohibited in RFC 9113 Section 8.2.2
+        if k == "connection" || k == "transfer-encoding" || k == "keep-alive" || k == "upgrade" {
+            continue
+        }
+        hpackPutInt(sb, 0, 4, 0)
+        hpackPutStr(sb, k)
+        hpackPutStr(sb, res.headerVals[i])
+    }
+    return sb.str()
+}
+
+## Encodes a complete HTTP/2 response (`HEADERS` + optional `DATA` frames with `END_STREAM`) for `streamId`.
+## @param streamId Target client HTTP/2 stream identifier.
+## @param res HttpResponse containing status, headers, and body.
+## @returns Wire-ready concatenated HTTP/2 response frames.
+func h2EncodeResponseFrames(streamId: int, res: HttpResponse) -> str {
+    body = res.body
+    if res.isHeadOnly || res.statusCode == 204 || res.statusCode == 304 {
+        body = ""
+    }
+    hdrBlock = hpackEncodeResponseHeaders(res, len(res.body))
+    if len(body) == 0 {
+        # END_STREAM (0x1) | END_HEADERS (0x4) = 0x5
+        return h2EncodeFrame(1, 5, streamId, hdrBlock)
+    }
+    hdrFrame = h2EncodeFrame(1, 4, streamId, hdrBlock)
+    dataFrame = h2EncodeFrame(0, 1, streamId, body)
+    return hdrFrame + dataFrame
+}
+
+## Strips optional `PADDED` (0x8) and `PRIORITY` (0x20) fields from an RFC 9113 `HEADERS` frame payload.
+## @param flags HEADERS frame flags byte.
+## @param payload Raw HEADERS frame payload.
+## @returns Header block fragment ready for HPACK decoding.
+func h2ExtractHeaderFragment(flags: int, payload: str) -> str {
+    start = 0
+    endPos = len(payload)
+    if (flags & 8) != 0 {
+        if endPos < 1 { return "" }
+        padLen = payload.byteAt(0) & 255
+        start += 1
+        endPos -= padLen
+    }
+    if (flags & 32) != 0 {
+        start += 5
+    }
+    if start >= endPos || start < 0 || endPos > len(payload) { return "" }
+    return payload.readN(start, endPos - start).toStr()
+}
+
+## Converts decoded RFC 7541 HTTP/2 header fields and body into a standard uplift HttpRequest.
+## @param fields Decoded H2HeaderField list.
+## @param body Accumulated stream DATA payload.
+## @returns Populated HttpRequest with `version="HTTP/2.0"`.
+func h2FieldsToRequest(fields: List<H2HeaderField>, body: str) -> HttpRequest {
+    req = HttpRequest()
+    req.complete = true
+    req.valid = true
+    req.version = "HTTP/2.0"
+    req.keepAlive = true
+    req.body = body
+    req.contentLength = len(body)
+    rawTarget = "/"
+    for i in range(len(fields)) {
+        f = fields[i]
+        k = f.name.toLower()
+        if k == ":method" {
+            req.method = f.value
+        } else if k == ":path" {
+            rawTarget = f.value
+        } else if k == ":authority" {
+            req.headers["host"] = f.value
+        } else if k == ":scheme" {
+            req.headers[":scheme"] = f.value
+        } else {
+            req.headers[k] = f.value
+        }
+    }
+    qIdx = rawTarget.indexOf("?")
+    if qIdx >= 0 {
+        req.path = rawTarget.readN(0, qIdx).toStr()
+        req.rawQuery = rawTarget.readN(qIdx + 1, len(rawTarget) - qIdx - 1).toStr()
+    } else {
+        req.path = rawTarget
+    }
+    if req.method == "" { req.method = "GET" }
+    return req
+}
+
+## Builds the HTTP/1.1 `101 Switching Protocols` response for RFC 9113 `Upgrade: h2c` cleartext upgrade.
+## @returns Wire-ready 101 Switching Protocols header block.
+func h2cUpgradeResponse() -> str {
+    return "HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: h2c\r\n\r\n"
+}
+
+## Per-connection RFC 9113 HTTP/2 session tracking HPACK dynamic tables, multiplexed streams, and flow windows.
+class H2Session {
+    dynNames: List<str>
+    dynVals: List<str>
+    streamReqMethod: Map<int, str>
+    streamReqPath: Map<int, str>
+    streamReqAuth: Map<int, str>
+    streamReqBody: Map<int, str>
+    streamReqHeaders: Map<int, List<H2HeaderField>>
+    lastStreamId: int
+    maxFrameSize: int
+    peerWindow: int
+    awaitingPreface: bool
+    closed: bool
+
+    ## Initializes a clean HTTP/2 connection session.
+    func init() {
+        this.dynNames = List<str>()
+        this.dynVals = List<str>()
+        this.streamReqMethod = Map<int, str>()
+        this.streamReqPath = Map<int, str>()
+        this.streamReqAuth = Map<int, str>()
+        this.streamReqBody = Map<int, str>()
+        this.streamReqHeaders = Map<int, List<H2HeaderField>>()
+        this.lastStreamId = 0
+        this.maxFrameSize = 16384
+        this.peerWindow = 65535
+        this.awaitingPreface = false
+        this.closed = false
+    }
+
+    ## Records a decoded HEADERS frame for `streamId` and returns a completed HttpRequest if `END_STREAM` was set.
+    ## @param streamId Client stream ID.
+    ## @param flags HEADERS frame flags.
+    ## @param payload Raw HEADERS frame payload.
+    ## @returns Completed HttpRequest when `END_STREAM` is set, otherwise `complete=false`.
+    func onHeaders(streamId: int, flags: int, payload: str) -> HttpRequest {
+        if streamId > this.lastStreamId { this.lastStreamId = streamId }
+        frag = h2ExtractHeaderFragment(flags, payload)
+        fields = hpackDecodeBlock(frag, this.dynNames, this.dynVals)
+        this.streamReqHeaders[streamId] = fields
+        if !this.streamReqBody.has(streamId) {
+            this.streamReqBody[streamId] = ""
+        }
+        if (flags & 1) != 0 {
+            req = h2FieldsToRequest(fields, this.streamReqBody[streamId])
+            this.streamReqHeaders.delete(streamId)
+            this.streamReqBody.delete(streamId)
+            return req
+        }
+        pending = HttpRequest()
+        pending.complete = false
+        return pending
+    }
+
+    ## Appends a DATA frame payload to `streamId` and returns a completed HttpRequest when `END_STREAM` is set.
+    ## @param streamId Client stream ID.
+    ## @param flags DATA frame flags.
+    ## @param payload Raw DATA frame payload.
+    ## @returns Completed HttpRequest when `END_STREAM` is set, otherwise `complete=false`.
+    func onData(streamId: int, flags: int, payload: str) -> HttpRequest {
+        data = payload
+        if (flags & 8) != 0 && len(payload) > 0 {
+            padLen = payload.byteAt(0) & 255
+            endPos = len(payload) - padLen
+            if endPos > 1 { data = payload.readN(1, endPos - 1).toStr() }
+            else { data = "" }
+        }
+        prev = ""
+        if this.streamReqBody.has(streamId) { prev = this.streamReqBody[streamId] }
+        this.streamReqBody[streamId] = prev + data
+        if (flags & 1) != 0 && this.streamReqHeaders.has(streamId) {
+            fields = this.streamReqHeaders[streamId]
+            req = h2FieldsToRequest(fields, this.streamReqBody[streamId])
+            this.streamReqHeaders.delete(streamId)
+            this.streamReqBody.delete(streamId)
+            return req
+        }
+        pending = HttpRequest()
+        pending.complete = false
+        return pending
+    }
+
+    ## Clears per-stream state on `RST_STREAM`.
+    ## @param streamId Stream ID being reset.
+    func onReset(streamId: int) -> nil {
+        if this.streamReqHeaders.has(streamId) { this.streamReqHeaders.delete(streamId) }
+        if this.streamReqBody.has(streamId) { this.streamReqBody.delete(streamId) }
+    }
+}

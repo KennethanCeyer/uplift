@@ -110,8 +110,8 @@ test "mvc annotation parsing path normalization and verb mapping" {
     assertEq(upTypeToOpenApiType("byte"), "integer")
     assertEq(upTypeToOpenApiType("float"), "number")
     assertEq(upTypeToOpenApiType("bool"), "boolean")
-    assertEq(upTypeToOpenApiType("list<str>"), "array")
-    assertEq(upTypeToOpenApiType("array[int|4]"), "array")
+    assertEq(upTypeToOpenApiType("List<str>"), "array")
+    assertEq(upTypeToOpenApiType("Array[int|4]"), "array")
     assertEq(upTypeToOpenApiType("UserDto"), "object")
 
     pnames = extractPathParamNames("/v1/orgs/:orgId/files/*rest")

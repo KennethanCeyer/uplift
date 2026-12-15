@@ -3,7 +3,7 @@
 import json
 import AnnotationRecord, MvcRegistry, loadReflectAnnotations, toOpenApiPath from mvc.mvc
 
-## Maps an up type name (`str`, `int`, `float`, `bool`, `list<T>`) to its corresponding JSON Schema / OpenAPI 3.1 primitive type.
+## Maps an up type name (`str`, `int`, `float`, `bool`, `List<T>`) to its corresponding JSON Schema / OpenAPI 3.1 primitive type.
 ## @param upType Declared up field type string.
 ## @returns JSON Schema type name (`string`, `integer`, `number`, `boolean`, `array`, or `object`).
 func upTypeToOpenApiType(upType: str) -> str {
@@ -15,7 +15,7 @@ func upTypeToOpenApiType(upType: str) -> str {
     if clean == "int" || clean == "byte" { return "integer" }
     if clean == "float" { return "number" }
     if clean == "bool" { return "boolean" }
-    if clean.startsWith("list<") || clean.startsWith("List<") || clean.startsWith("array[") || clean.startsWith("Array[") || clean.startsWith("Array<") { return "array" }
+    if clean.startsWith("List<") || clean.startsWith("Array[") || clean.startsWith("Array<") { return "array" }
     return "object"
 }
 

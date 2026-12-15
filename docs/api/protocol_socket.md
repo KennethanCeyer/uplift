@@ -487,7 +487,7 @@ Encodes a `Map<str, str>` as a JSON object and sends it over WebSocket.
 func sendList(items: List<str>) -> int
 ```
 
-Encodes a `list<str>` as a JSON array and sends it over WebSocket.
+Encodes a `List<str>` as a JSON array and sends it over WebSocket.
 
 | Parameter | Description |
 | --- | --- |

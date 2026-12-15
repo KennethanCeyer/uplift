@@ -180,6 +180,39 @@ Built-in high-performance handler dispatcher accepting explicit OAuth 2.0 and MC
 
 **Returns:** True if the TCP connection should stay open (Keep-Alive), false if it should be closed.
 
+### `resolveMultiplexedHttpResponse`
+
+```up
+func resolveMultiplexedHttpResponse(req: HttpRequest, router: Router) -> HttpResponse
+```
+
+Resolves an HttpRequest into an HttpResponse for HTTP/2 multiplexed streams and HTTP/3 request streams.
+
+| Parameter | Description |
+| --- | --- |
+| `req` | Parsed HttpRequest (`HTTP/2.0` or `HTTP/3.0`). |
+| `router` | Configured Router instance. |
+
+**Returns:** Populated HttpResponse ready for HPACK/QPACK framing.
+
+### `processH2ConnectionBuffer`
+
+```up
+func processH2ConnectionBuffer(tagFd: int, sess: H2Session, rawBuf: str, router: Router, reqCounter: List<int>) -> str
+```
+
+Processes buffered RFC 9113 HTTP/2 frames on `tagFd`, replying to SETTINGS/PING/WINDOW_UPDATE and dispatching completed streams.
+
+| Parameter | Description |
+| --- | --- |
+| `tagFd` | Connected HTTP/2 client socket descriptor. |
+| `sess` | Per-connection H2Session state. |
+| `rawBuf` | Buffered raw bytes to parse. |
+| `router` | Configured Router instance. |
+| `reqCounter` | Single-element counter box incremented per completed HTTP/2 stream. |
+
+**Returns:** Remaining unconsumed bytes (or `"__CLOSE__"` to terminate the connection).
+
 ### `dispatchHttpRequest`
 
 ```up
