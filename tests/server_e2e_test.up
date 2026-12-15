@@ -236,7 +236,7 @@ func runTcpEchoClient(port: int, cancelHandle: int) -> int {
 }
 
 test "multi-worker http sse websocket and static sendfile e2e" {
-    staticRoot = "/tmp/uplift_e2e_static"
+    staticRoot = file.tempDir().replace("\\", "/") + "/uplift_e2e_static"
     file.mkdirAll(staticRoot)
     file.writeAll(staticRoot + "/demo.txt", "STATIC_E2E_OK")
 
@@ -318,7 +318,7 @@ test "single-worker raw tcp echo server and dispatch cancellation" {
     net.closeFd(cfd)
 
     # Direct coverage of tryFastHttpGet, fastQueryParam, and dispatchHttpRequest (/openapi.json, /docs, /files/, 405, generic)
-    tmpS = "/tmp/uplift_fast_http_test"
+    tmpS = file.tempDir().replace("\\", "/") + "/uplift_fast_http_test"
     file.mkdirAll(tmpS)
     file.writeAll(tmpS + "/hi.txt", "FAST_STATIC_OK")
     fCache = StaticFileCache(tmpS, 8)

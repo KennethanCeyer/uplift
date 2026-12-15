@@ -205,7 +205,7 @@ test "static file zero-copy sendfile etag 304 range 206 416 and traversal guard"
     assertEq(sanitizeStaticPath("/srv/www/", "/"), "/srv/www/index.html")
     assertEq(sanitizeStaticPath("/srv/www", "app.js"), "/srv/www/app.js")
 
-    tmpRoot = "/tmp/uplift_static_test"
+    tmpRoot = file.tempDir().replace("\\", "/") + "/uplift_static_test"
     file.mkdirAll(tmpRoot)
     file.writeAll(tmpRoot + "/hello.txt", "0123456789ABCDEF")
     etag = computeStaticEtag(tmpRoot + "/hello.txt", 16)

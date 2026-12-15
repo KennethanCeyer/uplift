@@ -211,7 +211,7 @@ test "in-process UpliftApp nested @routeGroup middleware inheritance and fluent 
         .useSecurityHeaders()
         .useOpenApi("/openapi.json", "/docs")
         .openApiInfo("Fallback", "0.1.0", "Desc", "http://localhost")
-        .useStatic("/static", "/tmp")
+        .useStatic("/static", file.tempDir().replace("\\", "/"))
 
     v2 = app.group("/v2").tag("v2").useMiddleware("require-token").rateLimit(50)
     items = v2.group("/items")
@@ -259,8 +259,8 @@ test "in-process UpliftApp nested @routeGroup middleware inheritance and fluent 
 
 test "live multi-worker UpliftApp server with nested @routeGroup, SPA, SSE, and OpenAPI" {
     mock.resetAll()
-    stDir = "/tmp/uplift_app_static_test"
-    spaDir = "/tmp/uplift_app_spa_test"
+    stDir = file.tempDir().replace("\\", "/") + "/uplift_app_static_test"
+    spaDir = file.tempDir().replace("\\", "/") + "/uplift_app_spa_test"
     file.mkdirAll(stDir)
     file.mkdirAll(spaDir)
     file.writeAll(stDir + "/hello.txt", "STATIC_APP_OK")

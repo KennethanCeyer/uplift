@@ -2,6 +2,7 @@
 
 import crypto
 import json
+import os
 import process
 import base64UrlEncode, base64UrlDecode, JwtClaims, jwtClaimsFromJson, JwtConfig, JwtService, extractBearerToken, authenticateBearer from security.jwt
 import urlDecodeForm, parseOAuthBody, parseBasicAuth, pkceComputeS256, pkceVerify, OAuthClient, OAuth2Provider, createDefaultOAuth2Provider from security.oauth2
@@ -24,7 +25,9 @@ test "JWT HS256 signing, constant-time verification, RFC 7519 interop, claims, a
     assertEq(len(parts), 3)
 
     # Verify independent standard HMAC-SHA256 signature interop with Python hashlib/hmac
-    pyCheck = "python3 -c \"import hmac,hashlib,base64; s='" + parts[0] + "." + parts[1] + "'; sig=base64.urlsafe_b64encode(hmac.new(b'super-secret-hs256-key', s.encode(), hashlib.sha256).digest()).rstrip(b'=').decode(); print('MATCH' if sig=='" + parts[2] + "' else 'DIFF')\""
+    pyBin = "python3"
+    if os.platform() == "windows" { pyBin = "python" }
+    pyCheck = pyBin + " -c \"import hmac,hashlib,base64; s='" + parts[0] + "." + parts[1] + "'; sig=base64.urlsafe_b64encode(hmac.new(b'super-secret-hs256-key', s.encode(), hashlib.sha256).digest()).rstrip(b'=').decode(); print('MATCH' if sig=='" + parts[2] + "' else 'DIFF')\""
     assertEq(process.capture(pyCheck).trim(), "MATCH")
 
     vr = svc.verifyAt(tok, 1700000100)

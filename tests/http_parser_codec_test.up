@@ -156,7 +156,7 @@ test "http response builder chunk encoding and writev2 socket transmission" {
 }
 
 test "HttpResponse.file streams zero-copy binary file with exact Content-Length" {
-    binP = "/tmp/uplift_resp_file_test.bin"
+    binP = file.tempDir().replace("\\", "/") + "/uplift_resp_file_test.bin"
     # Includes raw text and zero bytes verified via file.writeHex
     file.writeHex(binP, "55504c494654000102ff")
     lfd = net.listenBlocking("127.0.0.1", 0, 16)
