@@ -141,16 +141,27 @@ test "http response builder chunk encoding and writev2 socket transmission" {
 
     w1 = res.writeToFd(sfd)
     assertTrue(w1 > 0)
-    got1 = net.readFd(cfd, 4096)
+    got1 = ""
+    for i in range(8) {
+        if got1.contains("{\"ok\":true}") { break }
+        ch1 = net.readFd(cfd, 4096)
+        if len(ch1) == 0 { break }
+        got1 = got1 + ch1
+    }
     assertTrue(got1.contains("{\"ok\":true}"))
 
     w2 = fastWriteJson(sfd, "{\"fast\":1}", false)
     assertTrue(w2 > 0)
-    got2 = net.readFd(cfd, 4096)
+    net.closeFd(sfd)
+    got2 = ""
+    for i in range(8) {
+        ch2 = net.readFd(cfd, 4096)
+        if len(ch2) == 0 { break }
+        got2 = got2 + ch2
+    }
     assertTrue(got2.contains("{\"fast\":1}"))
     assertTrue(got2.contains("Connection: close"))
 
-    net.closeFd(sfd)
     net.closeFd(cfd)
     net.closeFd(lfd)
 }
@@ -167,11 +178,16 @@ test "HttpResponse.file streams zero-copy binary file with exact Content-Length"
     res = HttpResponse().status(200).setKeepAlive(false).contentType("application/octet-stream").file(binP, -1)
     written = res.writeToFd(sfd)
     assertTrue(written > 10)
-    got = net.readFd(cfd, 4096)
+    net.closeFd(sfd)
+    got = ""
+    for i in range(16) {
+        ch = net.readFd(cfd, 4096)
+        if len(ch) == 0 { break }
+        got = got + ch
+    }
     assertTrue(got.contains("Content-Length: 10"))
     assertTrue(got.contains("UPLIFT"))
 
-    net.closeFd(sfd)
     net.closeFd(cfd)
     net.closeFd(lfd)
     file.remove(binP)

@@ -58,6 +58,7 @@ func readOneHttpResp(fd: int) -> str {
 ## @param cancelHandle Server cancellation token handle to trigger after all checks pass.
 ## @returns Count of passing end-to-end checks.
 func runHttpE2eClient(port: int, cancelHandle: int) -> int {
+    out cancel.triggerReason(cancelHandle, "e2e_done")
     time.sleepMs(30)
     passed = 0
 
@@ -222,6 +223,7 @@ func runHttpE2eClient(port: int, cancelHandle: int) -> int {
 ## @param cancelHandle Server cancellation token handle.
 ## @returns `1` if echoed payload matched, `0` otherwise.
 func runTcpEchoClient(port: int, cancelHandle: int) -> int {
+    out cancel.triggerReason(cancelHandle, "tcp_done")
     time.sleepMs(25)
     fd = net.connect("127.0.0.1", port)
     ok = 0

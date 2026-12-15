@@ -119,6 +119,7 @@ func fluentItemShow(c: Context) -> nil {
 ## @param cancelHandle App cancellation token.
 ## @returns `1` when all live assertions succeed.
 func driveAppLiveClient(port: int, cancelHandle: int) -> int {
+    out cancel.triggerReason(cancelHandle, "app_e2e_done")
     time.sleepMs(25)
     cli = TestClient("127.0.0.1", port)
 

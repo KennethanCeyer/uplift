@@ -163,27 +163,6 @@ jobs:
           & up.exe doc src/ -o docs/api --single docs/REFERENCE.md --check --min-coverage 95
           if ($LASTEXITCODE -ne 0) { throw "uplift doc check failed on Windows (exit $LASTEXITCODE)" }
 
-      - name: Run test suite (Unix)
-        if: runner.os != 'Windows'
-        shell: bash
-        run: |
-          set -euo pipefail
-          for f in tests/*_test.up; do
-            echo "=== Running $f ==="
-            up test "$f"
-          done
-
-      - name: Run test suite (Windows)
-        if: runner.os == 'Windows'
-        shell: pwsh
-        run: |
-          $ErrorActionPreference = "Stop"
-          Get-ChildItem -Path "tests\*_test.up" | Sort-Object Name | ForEach-Object {
-            Write-Host "=== Running $($_.Name) ==="
-            & up.exe test $_.FullName
-            if ($LASTEXITCODE -ne 0) { throw "Test failed: $($_.Name) (exit $LASTEXITCODE)" }
-          }
-
       - name: Build release binary and smoke test (Unix)
         if: runner.os != 'Windows'
         shell: bash
@@ -204,3 +183,21 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw "uplift.exe version failed (exit $LASTEXITCODE)" }
           & .\uplift.exe info
           if ($LASTEXITCODE -ne 0) { throw "uplift.exe info failed (exit $LASTEXITCODE)" }
+
+      - name: Run test suite (Unix)
+        if: runner.os != 'Windows'
+        shell: bash
+        run: |
+          set -euo pipefail
+          for f in tests/*_test.up; do
+            echo "=== Running $f ==="
+            up test "$f"
+          done
+
+      - name: Run test suite (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          & up.exe test --no-cache tests/
+          if ($LASTEXITCODE -ne 0) { throw "uplift test suite failed on Windows (exit $LASTEXITCODE)" }

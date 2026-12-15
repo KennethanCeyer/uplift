@@ -11,6 +11,24 @@ import newHttpServer from runtime.server
 import sanitizeStaticPath, computeStaticEtag, serveStaticFileZeroCopy, StaticFileCache from runtime.static_files
 import parseHttpRequest from protocol.http_parser
 
+func readUntilAll(fd: int, needles: List<str>) -> str {
+    buf = ""
+    for attempt in range(32) {
+        allFound = true
+        for ni in range(len(needles)) {
+            if !buf.contains(needles[ni]) {
+                allFound = false
+                break
+            }
+        }
+        if allFound { break }
+        ch = net.readFd(fd, 8192)
+        if len(ch) == 0 { break }
+        buf = buf + ch
+    }
+    return buf
+}
+
 test "sse event formatting side coroutines and broker pubsub replay" {
     ev = SseEvent("42", "alert", "line1\nline2", 3000)
     enc = ev.encode()
@@ -54,7 +72,7 @@ test "sse event formatting side coroutines and broker pubsub replay" {
     g2 = side sseEventGenerator("tick", 2, 1)
     pumped = pumpSseSideStream(sfd, g2, tok)
     assertEq(pumped, 2)
-    rx = net.readFd(cfd, 4096)
+    rx = readUntilAll(cfd, ["text/event-stream", "id: 1", "id: 2"])
     assertTrue(rx.contains("text/event-stream"))
     assertTrue(rx.contains("id: 1"))
     assertTrue(rx.contains("id: 2"))
@@ -77,7 +95,7 @@ test "sse event formatting side coroutines and broker pubsub replay" {
     assertEq(deliv, 1)
     hbAlive = broker.broadcastHeartbeat()
     assertEq(hbAlive, 1)
-    rx2 = net.readFd(cfd2, 4096)
+    rx2 = readUntilAll(cfd2, ["evt-3", "evt-4", ": heartbeat"])
     assertTrue(rx2.contains("evt-3"))
     assertTrue(rx2.contains("evt-4"))
     assertTrue(rx2.contains(": heartbeat"))
@@ -222,7 +240,7 @@ test "static file zero-copy sendfile etag 304 range 206 416 and traversal guard"
     assertEq(r200.statusCode, 200)
     assertEq(r200.bytesSent, 16)
     assertTrue(r200.servedZeroCopy)
-    got200 = net.readFd(c1, 4096)
+    got200 = readUntilAll(c1, ["0123456789ABCDEF"])
     assertTrue(got200.contains("0123456789ABCDEF"))
     net.closeFd(s1)
     net.closeFd(c1)
@@ -243,7 +261,7 @@ test "static file zero-copy sendfile etag 304 range 206 416 and traversal guard"
     r206 = serveStaticFileZeroCopy(s3, req206, tmpRoot, "/hello.txt")
     assertEq(r206.statusCode, 206)
     assertEq(r206.bytesSent, 6)
-    got206 = net.readFd(c3, 4096)
+    got206 = readUntilAll(c3, ["206 Partial Content", "456789"])
     assertTrue(got206.contains("206 Partial Content"))
     assertTrue(got206.contains("456789"))
     net.closeFd(s3)
@@ -270,7 +288,7 @@ test "static file zero-copy sendfile etag 304 range 206 416 and traversal guard"
     assertEq(cache.serveFastGet(s5, "/hello.txt", false), 200)
     assertEq(cache.serveFastGet(s5, "/../escape", true), 403)
     assertEq(cache.serveFastGet(s5, "/missing.txt", false), 404)
-    gotC5 = net.readFd(c5, 8192)
+    gotC5 = readUntilAll(c5, ["0123456789ABCDEF", "403 Forbidden", "404 Not Found"])
     assertTrue(gotC5.contains("0123456789ABCDEF"))
     assertTrue(gotC5.contains("403 Forbidden"))
     assertTrue(gotC5.contains("404 Not Found"))
@@ -399,7 +417,7 @@ test "websocket hub casts join leave structured payloads recv loop and with sess
                     assertTrue(hub.unicastJson("alice", jo))
                     assertTrue(hub.unicastEvent("alice", "dm", "{\"from\":\"bob\"}"))
                     assertFalse(hub.unicast("ghost", "nope"))
-                    rx1 = net.readFd(c1, 4096)
+                    rx1 = readUntilAll(c1, ["hello-alice", "BIN", "\"k\":\"v\"", "\"from\":\"bob\""])
                     assertTrue(rx1.contains("hello-alice"))
                     assertTrue(rx1.contains("BIN"))
                     assertTrue(rx1.contains("\"k\":\"v\""))
@@ -412,9 +430,9 @@ test "websocket hub casts join leave structured payloads recv loop and with sess
                     assertEq(hub.broadcastEvent("sys", "up"), 3)
                     assertEq(hub.broadcastExcept("alice", "not-for-alice"), 2)
                     assertEq(hub.broadcastExceptEvent("alice", "ev", "ex"), 2)
-                    rx1b = net.readFd(c1, 4096)
-                    rx2b = net.readFd(c2, 4096)
-                    rx3b = net.readFd(c3, 4096)
+                    rx1b = readUntilAll(c1, ["global-ping", "sys"])
+                    rx2b = readUntilAll(c2, ["global-ping", "not-for-alice", "\"event\":\"ev\""])
+                    rx3b = readUntilAll(c3, ["global-ping", "not-for-alice", "\"event\":\"ev\""])
                     assertTrue(rx1b.contains("global-ping"))
                     assertFalse(rx1b.contains("not-for-alice"))
                     assertTrue(rx2b.contains("not-for-alice"))
@@ -427,8 +445,8 @@ test "websocket hub casts join leave structured payloads recv loop and with sess
                     assertEq(hub.roomcastEvent("alerts", "warn", "cpu"), 2)
                     assertEq(hub.roomcastExcept("general", "bob", "from-bob"), 2)
                     assertEq(hub.roomcastExceptEvent("general", "bob", "typing", "bob"), 2)
-                    rx2r = net.readFd(c2, 4096)
-                    rx3r = net.readFd(c3, 4096)
+                    rx2r = readUntilAll(c2, ["alert-1", "cpu"])
+                    rx3r = readUntilAll(c3, ["alert-1", "from-bob", "typing"])
                     assertTrue(rx2r.contains("alert-1"))
                     assertFalse(rx2r.contains("from-bob"))
                     assertTrue(rx3r.contains("from-bob"))
@@ -440,9 +458,9 @@ test "websocket hub casts join leave structured payloads recv loop and with sess
                     assertEq(hub.multicast(["alice", "bob", "alice"], "multi-2"), 2)
                     assertEq(hub.multicastEvent(["alice", "carol"], "sync", "ok"), 2)
                     assertEq(hub.multicastRooms(["general", "alerts"], "carol", "dedup-2"), 2)
-                    rx1m = net.readFd(c1, 4096)
-                    rx2m = net.readFd(c2, 4096)
-                    rx3m = net.readFd(c3, 4096)
+                    rx1m = readUntilAll(c1, ["multi-2", "dedup-2"])
+                    rx2m = readUntilAll(c2, ["multi-2", "dedup-2"])
+                    rx3m = readUntilAll(c3, ["\"event\":\"sync\""])
                     assertTrue(rx1m.contains("multi-2") && rx1m.contains("dedup-2"))
                     assertTrue(rx2m.contains("multi-2") && rx2m.contains("dedup-2"))
                     assertTrue(rx3m.contains("\"event\":\"sync\"") && !rx3m.contains("dedup-2"))
@@ -523,7 +541,7 @@ test "sse stream and topic broker with last-event-id replay and with RAII lifecy
         assertTrue(stream.sendMap("order", evFields))
         assertTrue(stream.heartbeat())
     }
-    rx1 = net.readFd(c1, 8192)
+    rx1 = readUntilAll(c1, ["X-Stream: demo", "retry: 2500", "event: tick", ": heartbeat"])
     assertTrue(rx1.contains("X-Stream: demo"))
     assertTrue(rx1.contains("retry: 2500"))
     assertTrue(rx1.contains("event: tick"))
@@ -556,7 +574,7 @@ test "sse stream and topic broker with last-event-id replay and with RAII lifecy
         assertTrue(broker.leaveTopic("orders", s2))
         assertEq(broker.topicSubscriberCount("orders"), 0)
     }
-    rx2 = net.readFd(c2, 8192)
+    rx2 = readUntilAll(c2, ["o2", "o3", "\"status\":\"paid\""])
     assertTrue(rx2.contains("o2") && rx2.contains("o3") && rx2.contains("\"status\":\"paid\""))
 
     # Verify core resource classes work cleanly with `with` (zero manual release())

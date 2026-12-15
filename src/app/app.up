@@ -1,6 +1,7 @@
 ##! High-level ergonomic `UpliftApp` and fluent nested `AppGroup` powered by compile-time `@route.group`, `@controller`, `@get`..`@options`, `@middleware`, `@interceptor`, `@intercept`, and `reflect.invokeId`.
 
 import net
+import os
 import asyncio
 import cancel
 import atomic
@@ -1056,7 +1057,9 @@ class UpliftApp {
             signal.watch(signal.sigTerm())
         }
         cfgJson = this.buildConfigJson()
-        if this.workerCount <= 1 {
+        effectiveWorkers = this.workerCount
+        if os.platform() == "windows" { effectiveWorkers = 1 }
+        if effectiveWorkers <= 1 {
             if watchSignals {
                 wf = up runAppWorkerLoop(this.primaryListenFd, cfgJson, this.cancelHandle, this.reqCountHandle)
                 while !cancel.isCancelled(this.cancelHandle) {
