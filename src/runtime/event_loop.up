@@ -103,7 +103,7 @@ class WorkerServices {
 ## @param modes Per-fd protocol mode table (`0`=unused, `1`=HTTP, `2`=TCP, `3`=WS).
 ## @param activeMs Per-fd last activity millisecond table.
 ## @param fd File descriptor index to accommodate.
-func ensureFdCapacity(modes: list<int>, activeMs: list<int>, fd: int) -> nil {
+func ensureFdCapacity(modes: List<int>, activeMs: List<int>, fd: int) -> nil {
     while len(modes) <= fd {
         modes.push(0)
         activeMs.push(0)
@@ -119,7 +119,7 @@ func ensureFdCapacity(modes: list<int>, activeMs: list<int>, fd: int) -> nil {
 ## @param fdActiveMs Per-fd activity timestamp table.
 ## @param activeFds Compact list of open client fds for timeout sweep and teardown.
 ## @param activeConnHandle Shared atomic active-connection gauge handle.
-func registerWorkerClientFd(loopId: int, cfd: int, initMode: int, nowMs: int, fdModes: list<int>, fdActiveMs: list<int>, activeFds: list<int>, activeConnHandle: int) -> nil {
+func registerWorkerClientFd(loopId: int, cfd: int, initMode: int, nowMs: int, fdModes: List<int>, fdActiveMs: List<int>, activeFds: List<int>, activeConnHandle: int) -> nil {
     ensureFdCapacity(fdModes, fdActiveMs, cfd)
     if fdModes[cfd] == 0 {
         activeFds.push(cfd)
@@ -606,9 +606,9 @@ func runWorkerCore(workerId: int, listenFd: int, fdqHandle: int, wakeFd: int, mo
     out {
         fileCache.closeAll()
     }
-    fdModes = list<int>()
-    fdActiveMs = list<int>()
-    activeFds = list<int>()
+    fdModes = List<int>()
+    fdActiveMs = List<int>()
+    activeFds = List<int>()
     readBufs = Map<int, str>()
     initConnMode = 1
     if modeVal == 1 { initConnMode = 2 }
@@ -886,7 +886,7 @@ func runWorkerCore(workerId: int, listenFd: int, fdqHandle: int, wakeFd: int, mo
         # Periodic idle Keep-Alive connection timeout sweep
         if keepAliveMs > 0 && nowMs - lastSweepMs >= 1000 {
             lastSweepMs = nowMs
-            kept = list<int>()
+            kept = List<int>()
             for ki in range(len(activeFds)) {
                 kfd = activeFds[ki]
                 if kfd >= 0 && kfd < len(fdModes) && fdModes[kfd] != 0 {

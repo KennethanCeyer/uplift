@@ -39,7 +39,7 @@ class JwtClaims {
     nbf: int
     jti: str
     scope: str
-    roles: list<str>
+    roles: List<str>
     custom: Map<str, str>
 
     ## Initializes a JwtClaims object for subject `sub`.
@@ -53,7 +53,7 @@ class JwtClaims {
         this.nbf = 0
         this.jti = ""
         this.scope = ""
-        this.roles = list<str>()
+        this.roles = List<str>()
         this.custom = Map<str, str>()
     }
 
@@ -73,7 +73,7 @@ class JwtClaims {
     ## Checks whether all scopes in `required` are granted by this claim set.
     ## @param required List of required scope names.
     ## @returns True if every scope is present.
-    func hasAllScopes(required: list<str>) -> bool {
+    func hasAllScopes(required: List<str>) -> bool {
         for i in range(len(required)) {
             if !this.hasScope(required[i]) { return false }
         }
@@ -300,7 +300,7 @@ func extractBearerToken(authHeader: str) -> str {
 ## @param authHeader Raw HTTP Authorization header value.
 ## @param requiredScopes List of scopes required for the endpoint (empty for any valid token).
 ## @returns JwtVerifyResult indicating authorization outcome.
-func authenticateBearer(jwt: JwtService, authHeader: str, requiredScopes: list<str>) -> JwtVerifyResult {
+func authenticateBearer(jwt: JwtService, authHeader: str, requiredScopes: List<str>) -> JwtVerifyResult {
     tok = extractBearerToken(authHeader)
     if tok == "" {
         return JwtVerifyResult(false, "missing bearer token", JwtClaims(""))

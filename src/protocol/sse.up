@@ -310,12 +310,12 @@ func pumpSseSideStream(fd: int, gen: side<str>, cancelHandle: int) -> int {
 class SseBroker {
     maxHistory: int
     nextSeq: int
-    historyIds: list<int>
-    historyFrames: list<str>
-    subscriberFds: list<int>
-    topicSubs: Map<str, list<int>>
-    topicHistIds: Map<str, list<int>>
-    topicHistFrames: Map<str, list<str>>
+    historyIds: List<int>
+    historyFrames: List<str>
+    subscriberFds: List<int>
+    topicSubs: Map<str, List<int>>
+    topicHistIds: Map<str, List<int>>
+    topicHistFrames: Map<str, List<str>>
 
     ## Initializes an SSE pub/sub broker with bounded replay history.
     ## @param maxHistory Maximum number of recent events retained per stream for `Last-Event-ID` catch-up.
@@ -324,12 +324,12 @@ class SseBroker {
         if mh <= 0 { mh = 64 }
         this.maxHistory = mh
         this.nextSeq = 1
-        this.historyIds = list<int>()
-        this.historyFrames = list<str>()
-        this.subscriberFds = list<int>()
-        this.topicSubs = Map<str, list<int>>()
-        this.topicHistIds = Map<str, list<int>>()
-        this.topicHistFrames = Map<str, list<str>>()
+        this.historyIds = List<int>()
+        this.historyFrames = List<str>()
+        this.subscriberFds = List<int>()
+        this.topicSubs = Map<str, List<int>>()
+        this.topicHistIds = Map<str, List<int>>()
+        this.topicHistFrames = Map<str, List<str>>()
     }
 
     ## Registers a client socket as an active global SSE subscriber and replays any missed events after `lastEventId`.
@@ -359,7 +359,7 @@ class SseBroker {
     func joinTopicRaw(topic: str, fd: int, lastEventId: int) -> int {
         if topic == "" || fd < 0 { return -1 }
         if !this.topicSubs.has(topic) {
-            this.topicSubs[topic] = list<int>()
+            this.topicSubs[topic] = List<int>()
         }
         subs = this.topicSubs[topic]
         exists = false
@@ -405,7 +405,7 @@ class SseBroker {
     func leaveTopic(topic: str, fd: int) -> bool {
         if !this.topicSubs.has(topic) { return false }
         subs = this.topicSubs[topic]
-        kept = list<int>()
+        kept = List<int>()
         removed = false
         for i in range(len(subs)) {
             if subs[i] == fd { removed = true }
@@ -423,7 +423,7 @@ class SseBroker {
     ## Unsubscribes `fd` from both the global stream and every joined topic (safe inside `out { broker.unsubscribe(fd) }`).
     ## @param fd Client socket descriptor to remove.
     func unsubscribe(fd: int) -> nil {
-        keptGlobal = list<int>()
+        keptGlobal = List<int>()
         for i in range(len(this.subscriberFds)) {
             if this.subscriberFds[i] != fd { keptGlobal.push(this.subscriberFds[i]) }
         }
@@ -445,8 +445,8 @@ class SseBroker {
         frame = ev.encode()
 
         if len(this.historyIds) >= this.maxHistory {
-            newIds = list<int>()
-            newFrames = list<str>()
+            newIds = List<int>()
+            newFrames = List<str>()
             for i in range(1, len(this.historyIds)) {
                 newIds.push(this.historyIds[i])
                 newFrames.push(this.historyFrames[i])
@@ -457,7 +457,7 @@ class SseBroker {
         this.historyIds.push(eid)
         this.historyFrames.push(frame)
 
-        alive = list<int>()
+        alive = List<int>()
         delivered = 0
         for i in range(len(this.subscriberFds)) {
             sfd = this.subscriberFds[i]
@@ -503,14 +503,14 @@ class SseBroker {
         frame = SseEvent(str(eid), eventType, data, 0).encode()
 
         if !this.topicHistIds.has(topic) {
-            this.topicHistIds[topic] = list<int>()
-            this.topicHistFrames[topic] = list<str>()
+            this.topicHistIds[topic] = List<int>()
+            this.topicHistFrames[topic] = List<str>()
         }
         hIds = this.topicHistIds[topic]
         hFrames = this.topicHistFrames[topic]
         if len(hIds) >= this.maxHistory {
-            newIds = list<int>()
-            newFrames = list<str>()
+            newIds = List<int>()
+            newFrames = List<str>()
             for i in range(1, len(hIds)) {
                 newIds.push(hIds[i])
                 newFrames.push(hFrames[i])
@@ -525,7 +525,7 @@ class SseBroker {
 
         if !this.topicSubs.has(topic) { return 0 }
         subs = this.topicSubs[topic]
-        alive = list<int>()
+        alive = List<int>()
         delivered = 0
         for i in range(len(subs)) {
             sfd = subs[i]
@@ -583,7 +583,7 @@ class SseBroker {
     ## @returns Count of global subscribers still alive after heartbeat.
     func broadcastHeartbeat() -> int {
         hb = sseHeartbeatFrame()
-        alive = list<int>()
+        alive = List<int>()
         for i in range(len(this.subscriberFds)) {
             sfd = this.subscriberFds[i]
             if net.writeAllFd(sfd, hb) >= 0 {
@@ -595,7 +595,7 @@ class SseBroker {
         for ti in range(len(tks)) {
             tk = tks[ti]
             subs = this.topicSubs[tk]
-            tAlive = list<int>()
+            tAlive = List<int>()
             for si in range(len(subs)) {
                 sfd = subs[si]
                 if net.writeAllFd(sfd, hb) >= 0 {
@@ -613,9 +613,9 @@ class SseBroker {
 
     ## Clears all subscriber lists and replay histories idempotently (enables `with SseBroker(64) as broker { ... }`).
     func close() -> nil {
-        this.subscriberFds = list<int>()
-        this.historyIds = list<int>()
-        this.historyFrames = list<str>()
+        this.subscriberFds = List<int>()
+        this.historyIds = List<int>()
+        this.historyFrames = List<str>()
         tks = this.topicSubs.keys()
         for i in range(len(tks)) { this.topicSubs.delete(tks[i]) }
         hks = this.topicHistIds.keys()

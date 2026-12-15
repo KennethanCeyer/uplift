@@ -28,8 +28,8 @@ class CompiledRoute {
     pattern: str
     tag: str
     priority: int
-    segKinds: list<int>
-    segVals: list<str>
+    segKinds: List<int>
+    segVals: List<str>
 
     ## Initializes a compiled dynamic route.
     ## @param handlerId Unique dispatch identifier for the route handler.
@@ -43,16 +43,16 @@ class CompiledRoute {
         this.pattern = pattern
         this.tag = tag
         this.priority = priority
-        this.segKinds = list<int>()
-        this.segVals = list<str>()
+        this.segKinds = List<int>()
+        this.segVals = List<str>()
     }
 }
 
 ## Splits a normalized URL path into non-empty path segments using zero-copy StrSpan views.
 ## @param path URL path string such as `/api/users/42`.
 ## @returns List of path segments (`["api", "users", "42"]`).
-func splitPathSegments(path: str) -> list<str> {
-    out = list<str>()
+func splitPathSegments(path: str) -> List<str> {
+    out = List<str>()
     n = len(path)
     if n == 0 { return out }
     sp = path.readN(0, n)
@@ -72,16 +72,16 @@ func splitPathSegments(path: str) -> list<str> {
 ## High-performance HTTP router combining an O(1) static route map with dynamic `:param` and `*wildcard` segment matching.
 class Router {
     staticRoutes: Map<str, int>
-    staticPathMethods: Map<str, list<str>>
-    dynamicRoutes: list<CompiledRoute>
-    routes: list<RouteMeta>
+    staticPathMethods: Map<str, List<str>>
+    dynamicRoutes: List<CompiledRoute>
+    routes: List<RouteMeta>
 
     ## Initializes an empty Router.
     func init() {
         this.staticRoutes = Map<str, int>()
-        this.staticPathMethods = Map<str, list<str>>()
-        this.dynamicRoutes = list<CompiledRoute>()
-        this.routes = list<RouteMeta>()
+        this.staticPathMethods = Map<str, List<str>>()
+        this.dynamicRoutes = List<CompiledRoute>()
+        this.routes = List<RouteMeta>()
     }
 
     ## Registers a route handler ID for `method` and `pattern` under `tag` with `priority`.
@@ -101,7 +101,7 @@ class Router {
             key = m + " " + norm
             this.staticRoutes[key] = handlerId
             if !this.staticPathMethods.has(norm) {
-                this.staticPathMethods[norm] = list<str>()
+                this.staticPathMethods[norm] = List<str>()
             }
             this.staticPathMethods[norm].push(m)
             return this
@@ -186,15 +186,15 @@ class Router {
         # Dynamic segment matching
         segs = splitPathSegments(norm)
         segCount = len(segs)
-        allowed = list<str>()
+        allowed = List<str>()
 
         for ri in range(len(this.dynamicRoutes)) {
             cr = this.dynamicRoutes[ri]
             kLen = len(cr.segKinds)
             ok = true
             hasWild = false
-            pKeys = list<str>()
-            pVals = list<str>()
+            pKeys = List<str>()
+            pVals = List<str>()
 
             si = 0
             while si < kLen {
@@ -263,14 +263,14 @@ class Router {
 
     ## Queries all dynamic route patterns registered on this router using upquery.
     ## @returns Sorted list of dynamic route pattern strings.
-    func dynamicPatterns() -> list<str> {
+    func dynamicPatterns() -> List<str> {
         return from r in this.routes where r.isDynamic orderby r.priority desc select r.pattern
     }
 
     ## Queries all registered routes matching a method via the `list<RouteMeta>` receiver extension.
     ## @param method Uppercase HTTP method verb.
     ## @returns Filtered and priority-ordered list of RouteMeta records.
-    func routesForMethod(method: str) -> list<RouteMeta> {
+    func routesForMethod(method: str) -> List<RouteMeta> {
         return this.routes.byMethod(method.toUpper())
     }
 

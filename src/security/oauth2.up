@@ -84,14 +84,14 @@ func parseOAuthBody(body: str) -> Map<str, str> {
 ## Decodes HTTP Basic Authentication header (`Authorization: Basic base64(id:secret)`) into `[clientId, clientSecret]`.
 ## @param authHeader Raw Authorization header value.
 ## @returns Two-element list `[id, secret]`, or empty list when not Basic auth.
-func parseBasicAuth(authHeader: str) -> list<str> {
+func parseBasicAuth(authHeader: str) -> List<str> {
     h = authHeader.trim()
-    if len(h) <= 6 { return list<str>() }
-    if h.readN(0, 6).toStr().toLower() != "basic " { return list<str>() }
+    if len(h) <= 6 { return List<str>() }
+    if h.readN(0, 6).toStr().toLower() != "basic " { return List<str>() }
     b64 = h.readN(6, len(h) - 6).toStr().trim()
     decoded = crypto.base64Decode(b64)
     col = decoded.indexOf(":")
-    if col < 0 { return list<str>() }
+    if col < 0 { return List<str>() }
     cid = decoded.readN(0, col).toStr()
     csec = decoded.readN(col + 1, len(decoded) - col - 1).toStr()
     return [cid, csec]
@@ -127,9 +127,9 @@ func pkceVerify(codeVerifier: str, codeChallenge: str, method: str) -> bool {
 class OAuthClient {
     clientId: str
     clientSecret: str
-    redirectUris: list<str>
-    allowedScopes: list<str>
-    grantTypes: list<str>
+    redirectUris: List<str>
+    allowedScopes: List<str>
+    grantTypes: List<str>
     confidential: bool
 
     ## Initializes a registered OAuth 2.0 client.
@@ -139,9 +139,9 @@ class OAuthClient {
     func init(clientId: str, clientSecret: str, confidential: bool) {
         this.clientId = clientId
         this.clientSecret = clientSecret
-        this.redirectUris = list<str>()
-        this.allowedScopes = list<str>()
-        this.grantTypes = list<str>()
+        this.redirectUris = List<str>()
+        this.allowedScopes = List<str>()
+        this.grantTypes = List<str>()
         this.confidential = confidential
     }
 
@@ -172,7 +172,7 @@ class OAuthClient {
         req = requested.trim()
         if req == "" { return this.allowedScopes.join(" ") }
         parts = req.split(" ")
-        granted = list<str>()
+        granted = List<str>()
         for i in range(len(parts)) {
             sc = parts[i].trim()
             if sc == "" { continue }
@@ -510,7 +510,7 @@ class OAuth2Provider {
     ## @param token Raw JWT string (or full `Bearer <token>` header).
     ## @param requiredScopes Required scope names.
     ## @returns JwtVerifyResult indicating whether access is permitted.
-    func verifyAccessToken(token: str, requiredScopes: list<str>) -> JwtVerifyResult {
+    func verifyAccessToken(token: str, requiredScopes: List<str>) -> JwtVerifyResult {
         raw = token.trim()
         extracted = extractBearerToken(raw)
         if extracted != "" { raw = extracted }
@@ -549,7 +549,7 @@ class OAuth2Provider {
             out.setInt("exp", rr.expiresAt)
             return out.stringify()
         }
-        res = this.verifyAccessToken(t, list<str>())
+        res = this.verifyAccessToken(t, List<str>())
         if !res.ok {
             out.setBool("active", false)
             return out.stringify()

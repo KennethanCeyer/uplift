@@ -66,7 +66,7 @@ class McpPromptSpec {
     name: str
     description: str
     template: str
-    arguments: list<McpPromptArg>
+    arguments: List<McpPromptArg>
 
     ## Initializes an MCP prompt template using `{{arg}}` placeholders.
     ## @param name Prompt identifier.
@@ -76,7 +76,7 @@ class McpPromptSpec {
         this.name = name
         this.description = description
         this.template = template
-        this.arguments = list<McpPromptArg>()
+        this.arguments = List<McpPromptArg>()
     }
 }
 
@@ -152,11 +152,11 @@ class McpServer {
     serverName: str
     serverVersion: str
     protocolVersion: str
-    tools: list<McpToolSpec>
+    tools: List<McpToolSpec>
     toolIndex: Map<str, int>
-    resources: list<McpResourceSpec>
+    resources: List<McpResourceSpec>
     resourceIndex: Map<str, int>
-    prompts: list<McpPromptSpec>
+    prompts: List<McpPromptSpec>
     promptIndex: Map<str, int>
     sessions: Map<str, int>
     openApiJson: str
@@ -169,11 +169,11 @@ class McpServer {
         this.serverName = name
         this.serverVersion = version
         this.protocolVersion = "2025-03-26"
-        this.tools = list<McpToolSpec>()
+        this.tools = List<McpToolSpec>()
         this.toolIndex = Map<str, int>()
-        this.resources = list<McpResourceSpec>()
+        this.resources = List<McpResourceSpec>()
         this.resourceIndex = Map<str, int>()
-        this.prompts = list<McpPromptSpec>()
+        this.prompts = List<McpPromptSpec>()
         this.promptIndex = Map<str, int>()
         this.sessions = Map<str, int>()
         this.openApiJson = ""

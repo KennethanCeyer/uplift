@@ -16,13 +16,13 @@ class TestWidgetDto {
     @schemaField(example = true)
     active: bool
     @schemaField(description = "Optional tags")
-    tags: list<str>
+    tags: List<str>
 
     func init(id: str, qty: int, active: bool) {
         this.id = id
         this.qty = qty
         this.active = active
-        this.tags = list<str>()
+        this.tags = List<str>()
     }
 }
 

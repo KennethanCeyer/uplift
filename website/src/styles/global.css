@@ -2674,7 +2674,7 @@ pre {
 
 /* Scroll-Driven Request Lifecycle Visualizer */
 .flow-scroll-section {
-  min-height: 205vh;
+  min-height: 580vh;
   padding-top: 72px;
   padding-bottom: 72px;
   border-top: 1px solid var(--border-subtle);
@@ -3835,7 +3835,7 @@ pre {
 
 .ul-tour-track {
   position: relative;
-  height: 360vh;
+  height: 600vh;
 }
 
 .ul-tour-sticky {

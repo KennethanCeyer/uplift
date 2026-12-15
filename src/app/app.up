@@ -37,7 +37,7 @@ func encodeAppWorkerConfig(
     spaDir: str,
     spaFallbackDir: str,
     appConfig: Map<str, str>,
-    extraRoutes: list<MvcRouteSpec>
+    extraRoutes: List<MvcRouteSpec>
 ) -> str {
     root = json.object()
     root.setStr("corsOrigin", corsOrigin)
@@ -573,8 +573,8 @@ class AppGroup {
     app: UpliftApp
     prefix: str
     groupTag: str
-    middlewares: list<str>
-    interceptors: list<str>
+    middlewares: List<str>
+    interceptors: List<str>
     rateLimitRpm: int
 
     ## Initializes a scoped route group bound to `app`.
@@ -585,8 +585,8 @@ class AppGroup {
         this.app = app
         this.prefix = prefix
         this.groupTag = groupTag
-        this.middlewares = list<str>()
-        this.interceptors = list<str>()
+        this.middlewares = List<str>()
+        this.interceptors = List<str>()
         this.rateLimitRpm = 0
     }
 
@@ -715,7 +715,7 @@ class UpliftApp {
     spaDir: str
     spaFallbackDir: str
     appConfig: Map<str, str>
-    extraRoutes: list<MvcRouteSpec>
+    extraRoutes: List<MvcRouteSpec>
     boundHost: str
     boundPort: int
     primaryListenFd: int
@@ -741,7 +741,7 @@ class UpliftApp {
         this.spaDir = ""
         this.spaFallbackDir = ""
         this.appConfig = Map<str, str>()
-        this.extraRoutes = list<MvcRouteSpec>()
+        this.extraRoutes = List<MvcRouteSpec>()
         this.boundHost = "127.0.0.1"
         this.boundPort = 0
         this.primaryListenFd = -1
@@ -922,7 +922,7 @@ class UpliftApp {
             return runAppWorkerLoop(this.primaryListenFd, cfgJson, this.cancelHandle, this.reqCountHandle)
         }
 
-        flows = list<upflow<int>>()
+        flows = List<upflow<int>>()
         flows.push(up runAppWorkerLoop(this.primaryListenFd, cfgJson, this.cancelHandle, this.reqCountHandle))
         for wi in range(1, this.workerCount) {
             flows.push(up runAppReusePortWorker(this.boundHost, this.boundPort, cfgJson, this.cancelHandle, this.reqCountHandle))

@@ -73,9 +73,9 @@ test "JWT HS256 signing, constant-time verification, RFC 7519 interop, claims, a
     assertEq(extractBearerToken(""), "")
 
     liveTok = svc.sign(JwtClaims("live-user"))
-    assertTrue(authenticateBearer(svc, "Bearer " + liveTok, list<str>()).ok)
+    assertTrue(authenticateBearer(svc, "Bearer " + liveTok, List<str>()).ok)
     assertFalse(authenticateBearer(svc, "Bearer " + liveTok, ["admin"]).ok)
-    assertFalse(authenticateBearer(svc, "", list<str>()).ok)
+    assertFalse(authenticateBearer(svc, "", List<str>()).ok)
     assertTrue(jwtClaimsFromJson("{invalid").isNil())
 }
 
@@ -169,7 +169,7 @@ test "OAuth 2.0 client_credentials, authorization_code + PKCE S256, refresh rota
     assertEq(introActive.get("sub").asStr(), "alice")
 
     assertTrue(prov.revoke(refRes.accessToken))
-    assertFalse(prov.verifyAccessToken(refRes.accessToken, list<str>()).ok)
+    assertFalse(prov.verifyAccessToken(refRes.accessToken, List<str>()).ok)
     introRevoked = json.parse(prov.introspect(refRes.accessToken))
     assertFalse(introRevoked.get("active").asBool())
 

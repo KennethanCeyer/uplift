@@ -22,8 +22,8 @@ func upTypeToOpenApiType(upType: str) -> str {
 ## Extracts path parameter names (for example `:id` or `*filepath`) from an uplift route path.
 ## @param routePath Route pattern such as `/api/v1/users/:id`.
 ## @returns List of parameter names in order of appearance.
-func extractPathParamNames(routePath: str) -> list<str> {
-    out = list<str>()
+func extractPathParamNames(routePath: str) -> List<str> {
+    out = List<str>()
     segs = routePath.split("/")
     for i in range(len(segs)) {
         seg = segs[i]
@@ -56,11 +56,11 @@ class OpenApiGenerator {
     ## Builds the `components.schemas` JSON object from `@schemaField` and `@apiSchema` decorators.
     ## @param records Parsed `AnnotationRecord` list.
     ## @returns JSON object mapping schema names to JSON Schema 2020-12 definitions.
-    func buildSchemas(records: list<AnnotationRecord>) -> Json {
+    func buildSchemas(records: List<AnnotationRecord>) -> Json {
         schemas = json.object()
         schemaDescs = Map<str, str>()
-        fieldRecsByCls = Map<str, list<AnnotationRecord>>()
-        clsOrder = list<str>()
+        fieldRecsByCls = Map<str, List<AnnotationRecord>>()
+        clsOrder = List<str>()
 
         for i in range(len(records)) {
             r = records[i]
@@ -68,12 +68,12 @@ class OpenApiGenerator {
                 d = r.namedStr("description", r.argAt(0, ""))
                 if d != "" { schemaDescs[r.target] = d }
                 if !fieldRecsByCls.has(r.target) {
-                    fieldRecsByCls[r.target] = list<AnnotationRecord>()
+                    fieldRecsByCls[r.target] = List<AnnotationRecord>()
                     clsOrder.push(r.target)
                 }
             } else if r.kind == "field" && r.name == "schemaField" {
                 if !fieldRecsByCls.has(r.owner) {
-                    fieldRecsByCls[r.owner] = list<AnnotationRecord>()
+                    fieldRecsByCls[r.owner] = List<AnnotationRecord>()
                     clsOrder.push(r.owner)
                 }
                 fieldRecsByCls[r.owner].push(r)
@@ -136,19 +136,19 @@ class OpenApiGenerator {
     ## @param records Parsed `AnnotationRecord` list.
     ## @param registry Populated `MvcRegistry`.
     ## @returns Serialized OpenAPI 3.1.0 JSON specification.
-    func generateJson(records: list<AnnotationRecord>, registry: MvcRegistry) -> str {
+    func generateJson(records: List<AnnotationRecord>, registry: MvcRegistry) -> str {
         apiTitle = this.title
         apiVer = this.version
         apiDesc = this.description
         apiSrv = this.serverUrl
 
         tagDescs = Map<str, str>()
-        tagOrder = list<str>()
-        paramsByMethod = Map<str, list<AnnotationRecord>>()
+        tagOrder = List<str>()
+        paramsByMethod = Map<str, List<AnnotationRecord>>()
         reqBodyByMethod = Map<str, AnnotationRecord>()
-        respsByMethod = Map<str, list<AnnotationRecord>>()
-        secByMethod = Map<str, list<AnnotationRecord>>()
-        secByClass = Map<str, list<AnnotationRecord>>()
+        respsByMethod = Map<str, List<AnnotationRecord>>()
+        secByMethod = Map<str, List<AnnotationRecord>>()
+        secByClass = Map<str, List<AnnotationRecord>>()
 
         for i in range(len(records)) {
             r = records[i]
@@ -168,21 +168,21 @@ class OpenApiGenerator {
                     tagOrder.push(tName)
                 }
             } else if r.kind == "class" && r.name == "apiSecurity" {
-                if !secByClass.has(r.target) { secByClass[r.target] = list<AnnotationRecord>() }
+                if !secByClass.has(r.target) { secByClass[r.target] = List<AnnotationRecord>() }
                 secByClass[r.target].push(r)
             } else if r.kind == "method" || r.kind == "func" {
                 mk = r.target
                 if r.kind == "method" { mk = r.owner + "." + r.target }
                 if r.name == "apiParam" {
-                    if !paramsByMethod.has(mk) { paramsByMethod[mk] = list<AnnotationRecord>() }
+                    if !paramsByMethod.has(mk) { paramsByMethod[mk] = List<AnnotationRecord>() }
                     paramsByMethod[mk].push(r)
                 } else if r.name == "apiRequestBody" {
                     reqBodyByMethod[mk] = r
                 } else if r.name == "apiResponse" {
-                    if !respsByMethod.has(mk) { respsByMethod[mk] = list<AnnotationRecord>() }
+                    if !respsByMethod.has(mk) { respsByMethod[mk] = List<AnnotationRecord>() }
                     respsByMethod[mk].push(r)
                 } else if r.name == "apiSecurity" {
-                    if !secByMethod.has(mk) { secByMethod[mk] = list<AnnotationRecord>() }
+                    if !secByMethod.has(mk) { secByMethod[mk] = List<AnnotationRecord>() }
                     secByMethod[mk].push(r)
                 }
             }
@@ -217,7 +217,7 @@ class OpenApiGenerator {
 
         # Group routes by OpenAPI path template
         pathItems = Map<str, Json>()
-        pathOrder = list<str>()
+        pathOrder = List<str>()
 
         for ri in range(len(registry.routes)) {
             rt = registry.routes[ri]
@@ -362,7 +362,7 @@ class OpenApiGenerator {
             op.set("responses", respsObj)
 
             # Attach per-operation or controller-level security requirements
-            secRecs = list<AnnotationRecord>()
+            secRecs = List<AnnotationRecord>()
             if secByMethod.has(mk) {
                 sList = secByMethod[mk]
                 for si in range(len(sList)) { secRecs.push(sList[si]) }

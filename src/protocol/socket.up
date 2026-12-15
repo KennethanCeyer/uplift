@@ -278,7 +278,7 @@ func wsEncodeMapJson(fields: Map<str, str>) -> str {
 ## Encodes a list of strings into a JSON array string for WebSocket payloads.
 ## @param items List of string elements.
 ## @returns Compact JSON array string.
-func wsEncodeListJson(items: list<str>) -> str {
+func wsEncodeListJson(items: List<str>) -> str {
     arr = json.array()
     for i in range(len(items)) {
         arr.pushStr(items[i])
@@ -457,7 +457,7 @@ class WsConn {
     ## Encodes a `list<str>` as a JSON array and sends it over WebSocket.
     ## @param items List of strings to send.
     ## @returns Bytes written, or `-1` on error.
-    func sendList(items: list<str>) -> int {
+    func sendList(items: List<str>) -> int {
         return this.sendText(wsEncodeListJson(items))
     }
 
@@ -575,10 +575,10 @@ class WsConn {
     ## Drains up to `maxBatch` coalesced WebSocket messages from the socket in a single non-blocking reactor turn, auto-handling Ping/Pong and Close frames.
     ## @param maxBatch Maximum messages to return in one poll turn (`<= 0` defaults to `64`).
     ## @returns List of decoded `WsMessage` items ready for processing.
-    func pollMessages(maxBatch: int) -> list<WsMessage> {
+    func pollMessages(maxBatch: int) -> List<WsMessage> {
         limit = maxBatch
         if limit <= 0 { limit = 64 }
-        outMsgs = list<WsMessage>()
+        outMsgs = List<WsMessage>()
         while len(outMsgs) < limit && this.isOpen() {
             msg = this.recv()
             if msg == nil { break }
@@ -618,14 +618,14 @@ func wsAccept(id: str, fd: int, clientKey: str) -> WsConn? {
 ## Multi-room WebSocket presence and fan-out hub supporting join/leave lifecycle, unicast, broadcast, broadcast-except, roomcast, roomcast-except, and deduplicated multicast with single-encode wire framing and RAII `with` support.
 class WsHub {
     connFds: Map<str, int>
-    rooms: Map<str, list<str>>
-    connRooms: Map<str, list<str>>
+    rooms: Map<str, List<str>>
+    connRooms: Map<str, List<str>>
 
     ## Initializes an empty WebSocket room and cast hub.
     func init() {
         this.connFds = Map<str, int>()
-        this.rooms = Map<str, list<str>>()
-        this.connRooms = Map<str, list<str>>()
+        this.rooms = Map<str, List<str>>()
+        this.connRooms = Map<str, List<str>>()
     }
 
     ## Registers a `WsConn` in the hub by its ID without transferring sole object ownership.
@@ -643,7 +643,7 @@ class WsHub {
         if connId == "" || fd < 0 { return "" }
         this.connFds[connId] = fd
         if !this.connRooms.has(connId) {
-            this.connRooms[connId] = list<str>()
+            this.connRooms[connId] = List<str>()
         }
         return connId
     }
@@ -651,7 +651,7 @@ class WsHub {
     ## Removes `connId` from all joined rooms and unregisters it from the hub (safe inside `out { hub.disconnect(ws.id) }`).
     ## @param connId Connection identifier to remove.
     ## @returns List of room names the connection left.
-    func disconnect(connId: str) -> list<str> {
+    func disconnect(connId: str) -> List<str> {
         left = this.leaveAll(connId)
         if this.connFds.has(connId) {
             this.connFds.delete(connId)
@@ -669,7 +669,7 @@ class WsHub {
     func join(connId: str, room: str) -> bool {
         if room == "" || !this.connFds.has(connId) { return false }
         if !this.rooms.has(room) {
-            this.rooms[room] = list<str>()
+            this.rooms[room] = List<str>()
         }
         mem = this.rooms[room]
         for i in range(len(mem)) {
@@ -679,7 +679,7 @@ class WsHub {
         this.rooms[room] = mem
 
         if !this.connRooms.has(connId) {
-            this.connRooms[connId] = list<str>()
+            this.connRooms[connId] = List<str>()
         }
         cr = this.connRooms[connId]
         cr.push(room)
@@ -694,7 +694,7 @@ class WsHub {
     func leave(connId: str, room: str) -> bool {
         if !this.rooms.has(room) { return false }
         mem = this.rooms[room]
-        kept = list<str>()
+        kept = List<str>()
         removed = false
         for i in range(len(mem)) {
             if mem[i] == connId {
@@ -711,7 +711,7 @@ class WsHub {
         }
         if this.connRooms.has(connId) {
             cr = this.connRooms[connId]
-            keptRooms = list<str>()
+            keptRooms = List<str>()
             for i in range(len(cr)) {
                 if cr[i] != room { keptRooms.push(cr[i]) }
             }
@@ -723,8 +723,8 @@ class WsHub {
     ## Removes `connId` from every room it currently belongs to while keeping the connection registered.
     ## @param connId Connection identifier.
     ## @returns List of room names left.
-    func leaveAll(connId: str) -> list<str> {
-        left = list<str>()
+    func leaveAll(connId: str) -> List<str> {
+        left = List<str>()
         if !this.connRooms.has(connId) { return left }
         cr = this.connRooms[connId]
         for i in range(len(cr)) {
@@ -759,8 +759,8 @@ class WsHub {
     ## Returns a snapshot list of connection IDs currently joined to `room`.
     ## @param room Room name.
     ## @returns Copy of member connection IDs.
-    func members(room: str) -> list<str> {
-        res = list<str>()
+    func members(room: str) -> List<str> {
+        res = List<str>()
         if !this.rooms.has(room) { return res }
         mem = this.rooms[room]
         for i in range(len(mem)) { res.push(mem[i]) }
@@ -770,8 +770,8 @@ class WsHub {
     ## Returns a snapshot list of rooms currently joined by `connId`.
     ## @param connId Connection identifier.
     ## @returns Copy of joined room names.
-    func roomsOf(connId: str) -> list<str> {
-        res = list<str>()
+    func roomsOf(connId: str) -> List<str> {
+        res = List<str>()
         if !this.connRooms.has(connId) { return res }
         cr = this.connRooms[connId]
         for i in range(len(cr)) { res.push(cr[i]) }
@@ -803,10 +803,10 @@ class WsHub {
     ## @param excludeId Optional connection ID to skip (empty string for none).
     ## @param wireFrame Pre-encoded RFC 6455 wire frame bytes.
     ## @returns Number of recipients that received the frame.
-    func deliverWireFrame(targetIds: list<str>, excludeId: str, wireFrame: str) -> int {
+    func deliverWireFrame(targetIds: List<str>, excludeId: str, wireFrame: str) -> int {
         delivered = 0
         seen = Map<str, bool>()
-        dead = list<str>()
+        dead = List<str>()
         for i in range(len(targetIds)) {
             cid = targetIds[i]
             if cid == "" || cid == excludeId || seen.has(cid) { continue }
@@ -979,7 +979,7 @@ class WsHub {
     ## @param targetIds Recipient connection IDs.
     ## @param payload UTF-8 text payload.
     ## @returns Number of unique recipients delivered.
-    func multicast(targetIds: list<str>, payload: str) -> int {
+    func multicast(targetIds: List<str>, payload: str) -> int {
         frame = wsEncodeFrame(1, payload, true)
         return this.deliverWireFrame(targetIds, "", frame)
     }
@@ -989,7 +989,7 @@ class WsHub {
     ## @param eventName Event type name.
     ## @param dataPayload Pre-encoded JSON or text data.
     ## @returns Number of unique recipients delivered.
-    func multicastEvent(targetIds: list<str>, eventName: str, dataPayload: str) -> int {
+    func multicastEvent(targetIds: List<str>, eventName: str, dataPayload: str) -> int {
         return this.multicast(targetIds, wsEncodeEventJson(eventName, dataPayload))
     }
 
@@ -998,8 +998,8 @@ class WsHub {
     ## @param excludeId Optional connection ID to skip (empty string for none).
     ## @param payload UTF-8 text payload.
     ## @returns Number of unique recipients delivered.
-    func multicastRooms(roomList: list<str>, excludeId: str, payload: str) -> int {
-        combined = list<str>()
+    func multicastRooms(roomList: List<str>, excludeId: str, payload: str) -> int {
+        combined = List<str>()
         for ri in range(len(roomList)) {
             r = roomList[ri]
             if this.rooms.has(r) {
@@ -1086,7 +1086,7 @@ class WsSession {
 
     ## Returns the list of rooms this session currently belongs to.
     ## @returns List of room names.
-    func rooms() -> list<str> {
+    func rooms() -> List<str> {
         return this.hub.roomsOf(this.conn.id)
     }
 
@@ -1158,7 +1158,7 @@ class WsSession {
     ## Drains up to `maxBatch` coalesced WebSocket messages from this session in a single turn.
     ## @param maxBatch Maximum messages to read in one batch.
     ## @returns List of decoded `WsMessage` items.
-    func pollMessages(maxBatch: int) -> list<WsMessage> {
+    func pollMessages(maxBatch: int) -> List<WsMessage> {
         return this.conn.pollMessages(maxBatch)
     }
 

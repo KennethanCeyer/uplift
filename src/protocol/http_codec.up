@@ -9,8 +9,8 @@ class HttpResponse {
     contentTypeVal: str
     body: str
     keepAlive: bool
-    headerKeys: list<str>
-    headerVals: list<str>
+    headerKeys: List<str>
+    headerVals: List<str>
     staticFilePath: str
     staticOffset: int
     staticLength: int
@@ -23,8 +23,8 @@ class HttpResponse {
         this.contentTypeVal = "text/plain; charset=utf-8"
         this.body = ""
         this.keepAlive = true
-        this.headerKeys = list<str>()
-        this.headerVals = list<str>()
+        this.headerKeys = List<str>()
+        this.headerVals = List<str>()
         this.staticFilePath = ""
         this.staticOffset = 0
         this.staticLength = 0
@@ -226,7 +226,7 @@ class HttpResponse {
 func toHexLower(n: int) -> str {
     if n <= 0 { return "0" }
     digits = "0123456789abcdef"
-    rev = list<int>()
+    rev = List<int>()
     v = n
     while v > 0 {
         rev.push(v & 15)

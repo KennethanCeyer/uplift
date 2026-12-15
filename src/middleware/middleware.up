@@ -91,7 +91,7 @@ class MiddlewarePipeline {
     enableRateLimit: bool
     limiter: RateLimiter
     reqCounter: int
-    records: list<RequestRecord>
+    records: List<RequestRecord>
     maxRecords: int
 
     ## Initializes a middleware pipeline with sensible production defaults.
@@ -104,7 +104,7 @@ class MiddlewarePipeline {
         this.enableRateLimit = false
         this.limiter = RateLimiter(1000, 1000)
         this.reqCounter = 0
-        this.records = list<RequestRecord>()
+        this.records = List<RequestRecord>()
         this.maxRecords = 2048
     }
 
@@ -197,7 +197,7 @@ class MiddlewarePipeline {
         wasCancelled = ctx.req.cancelHandle != 0 && cancel.isCancelled(ctx.req.cancelHandle)
         rec = RequestRecord(ctx.req.method, ctx.req.path, ctx.res.statusCode, elapsed, bytesSent, wasCancelled)
         if len(this.records) >= this.maxRecords {
-            this.records = list<RequestRecord>()
+            this.records = List<RequestRecord>()
         }
         this.records.push(rec)
         return rec
@@ -207,13 +207,13 @@ class MiddlewarePipeline {
     ## @param minLatencyUs Minimum latency threshold in microseconds.
     ## @param limit Maximum records to return.
     ## @returns Slowest RequestRecord entries ordered by descending latency.
-    func slowestRequests(minLatencyUs: int, limit: int) -> list<RequestRecord> {
+    func slowestRequests(minLatencyUs: int, limit: int) -> List<RequestRecord> {
         return this.records.slowest(minLatencyUs, limit)
     }
 
     ## Queries all paths that returned HTTP 4xx or 5xx responses using upquery.
     ## @returns List of failing request paths.
-    func errorPaths() -> list<str> {
+    func errorPaths() -> List<str> {
         return this.records.errorPaths()
     }
 }

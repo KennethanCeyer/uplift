@@ -103,11 +103,11 @@ export func RequestFlowVisualizer() {
         }
     }, [])
 
-    const stageIdx = Math.min(3, Math.floor(progress * 4))
-    const stageLocal = clamp01((progress - stageIdx * 0.25) / 0.25)
+    const stageIdx = Math.min(3, Math.floor(progress * 4 * 0.9999))
+    const stageLocal = clamp01(((progress - stageIdx * 0.25) / 0.25) / 0.72)
 
     const jumpToStage = (idx) => {
-        const targetP = idx * 0.25 + 0.12
+        const targetP = idx * 0.25 + 0.16
         setProgress(targetP)
         if typeof window === "undefined" || !trackRef.current { return }
         if window.innerWidth <= 1024 { return }

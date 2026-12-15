@@ -88,14 +88,14 @@ func StrSpan.eqIgnoreCase(target: str) -> bool {
 ## Queries all routes matching a specific HTTP method ordered by descending priority using upquery.
 ## @param method Uppercase HTTP method verb such as `GET`.
 ## @returns Filtered and priority-sorted list of RouteMeta entries.
-func list<RouteMeta>.byMethod(method: str) -> list<RouteMeta> {
+func List<RouteMeta>.byMethod(method: str) -> List<RouteMeta> {
     return from r in it where r.method == method orderby r.priority desc select r
 }
 
 ## Queries all route patterns belonging to a documentation tag using upquery.
 ## @param tag Route group tag name.
 ## @returns Sorted list of matching route pattern strings.
-func list<RouteMeta>.patternsByTag(tag: str) -> list<str> {
+func List<RouteMeta>.patternsByTag(tag: str) -> List<str> {
     return from r in it where r.tag == tag orderby r.pattern asc select r.pattern
 }
 
@@ -103,13 +103,13 @@ func list<RouteMeta>.patternsByTag(tag: str) -> list<str> {
 ## @param minLatencyUs Minimum latency filter in microseconds.
 ## @param limit Maximum number of slowest records to return.
 ## @returns Top slowest RequestRecord entries ordered by descending latency.
-func list<RequestRecord>.slowest(minLatencyUs: int, limit: int) -> list<RequestRecord> {
+func List<RequestRecord>.slowest(minLatencyUs: int, limit: int) -> List<RequestRecord> {
     return from rec in it where rec.latencyUs >= minLatencyUs orderby rec.latencyUs desc take limit select rec
 }
 
 ## Queries error request paths (HTTP status >= 400) using upquery.
 ## @returns List of request paths that resulted in 4xx or 5xx responses.
-func list<RequestRecord>.errorPaths() -> list<str> {
+func List<RequestRecord>.errorPaths() -> List<str> {
     return from rec in it where rec.status >= 400 select rec.path
 }
 
@@ -117,7 +117,7 @@ func list<RequestRecord>.errorPaths() -> list<str> {
 ## @param records Completed request records.
 ## @param thresholdUs Latency threshold in microseconds.
 ## @returns Number of slow or cancelled requests.
-func countSlowOrCancelled(records: list<RequestRecord>, thresholdUs: int) -> int {
+func countSlowOrCancelled(records: List<RequestRecord>, thresholdUs: int) -> int {
     flagged = from rec in records where rec.latencyUs >= thresholdUs || rec.cancelled select rec.status
     return len(flagged)
 }

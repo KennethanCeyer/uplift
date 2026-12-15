@@ -72,8 +72,8 @@ func resolveJsonPath(root: Json, path: str) -> Json {
 class MockResponse {
     statusCode: int
     bodyStr: str
-    headerKeys: list<str>
-    headerVals: list<str>
+    headerKeys: List<str>
+    headerVals: List<str>
 
     ## Initializes a mock response with `statusCode` and `bodyStr`.
     ## @param statusCode HTTP status code such as `200`, `201`, or `503`.
@@ -81,8 +81,8 @@ class MockResponse {
     func init(statusCode: int, bodyStr: str) {
         this.statusCode = statusCode
         this.bodyStr = bodyStr
-        this.headerKeys = list<str>()
-        this.headerVals = list<str>()
+        this.headerKeys = List<str>()
+        this.headerVals = List<str>()
     }
 
     ## Attaches a response header to this mock response.
@@ -187,8 +187,8 @@ class TestRequest {
     method: str
     path: str
     bodyStr: str
-    headerKeys: list<str>
-    headerVals: list<str>
+    headerKeys: List<str>
+    headerVals: List<str>
     keepAliveFlag: bool
 
     ## Initializes a test request for `method` and `path` (defaulting to `Connection: close` for deterministic single-turn reads).
@@ -198,8 +198,8 @@ class TestRequest {
         this.method = method
         this.path = path
         this.bodyStr = ""
-        this.headerKeys = list<str>()
-        this.headerVals = list<str>()
+        this.headerKeys = List<str>()
+        this.headerVals = List<str>()
         this.keepAliveFlag = false
     }
 
@@ -694,8 +694,8 @@ func encodeMaskedClientWsFrame(payload: str) -> str {
 class TestClient {
     host: str
     port: int
-    defaultHeaderKeys: list<str>
-    defaultHeaderVals: list<str>
+    defaultHeaderKeys: List<str>
+    defaultHeaderVals: List<str>
     spyName: str
 
     ## Initializes a test client targeting `host:port`.
@@ -704,8 +704,8 @@ class TestClient {
     func init(host: str, port: int) {
         this.host = host
         this.port = port
-        this.defaultHeaderKeys = list<str>()
-        this.defaultHeaderVals = list<str>()
+        this.defaultHeaderKeys = List<str>()
+        this.defaultHeaderVals = List<str>()
         this.spyName = ""
     }
 
@@ -897,8 +897,8 @@ class TestClient {
     ## @param path SSE endpoint path such as `/events?count=3`.
     ## @param maxEvents Maximum number of event blocks to collect before closing.
     ## @returns List of non-empty SSE event frame strings.
-    func readSseFrames(path: str, maxEvents: int) -> list<str> {
-        frames = list<str>()
+    func readSseFrames(path: str, maxEvents: int) -> List<str> {
+        frames = List<str>()
         if this.spyName != "" {
             mock.record(this.spyName, "SSE " + path)
         }
@@ -977,16 +977,16 @@ class TestClient {
 ## Zero-socket in-process test harness wrapping `UpliftApp` with fluent HTTP verbs, JWT signing, `Mock` integration, and full `TestResponse` assertions.
 class TestApp {
     app: UpliftApp
-    defaultHeaderKeys: list<str>
-    defaultHeaderVals: list<str>
+    defaultHeaderKeys: List<str>
+    defaultHeaderVals: List<str>
     spyName: str
 
     ## Initializes an in-process test client bound to `app`.
     ## @param app Configured `UpliftApp` instance.
     func init(app: UpliftApp) {
         this.app = app
-        this.defaultHeaderKeys = list<str>()
-        this.defaultHeaderVals = list<str>()
+        this.defaultHeaderKeys = List<str>()
+        this.defaultHeaderVals = List<str>()
         this.spyName = ""
     }
 

@@ -20,7 +20,7 @@ class UpliftServer {
     reqCountHandle: int
     activeConnHandle: int
     cancelCountHandle: int
-    wakeFds: list<int>
+    wakeFds: List<int>
     started: bool
 
     ## Creates an UpliftServer configured with `config` and `mode`.
@@ -38,7 +38,7 @@ class UpliftServer {
         this.reqCountHandle = atomic.new(0)
         this.activeConnHandle = atomic.new(0)
         this.cancelCountHandle = atomic.new(0)
-        this.wakeFds = list<int>()
+        this.wakeFds = List<int>()
         this.started = false
     }
 
@@ -114,9 +114,9 @@ class UpliftServer {
         if wCount >= 2 && wCount <= 4 {
             ioLanes = wCount * 2
         }
-        flows = list<upflow<int>>()
-        fdqs = list<int>()
-        wWakeFds = list<int>()
+        flows = List<upflow<int>>()
+        fdqs = List<int>()
+        wWakeFds = List<int>()
         for wi in range(ioLanes) {
             fdq = asyncio.fdqNew(4096)
             wfd = asyncio.wakeNew()
@@ -133,7 +133,7 @@ class UpliftServer {
             }
             asyncio.loopAdd(accLoop, this.primaryListenFd, 1, this.primaryListenFd)
             rr = 0
-            dirty = list<int>()
+            dirty = List<int>()
             for di in range(ioLanes) { dirty.push(0) }
             waitMs = 5
             if watchSignals { waitMs = 15 }
@@ -197,7 +197,7 @@ class UpliftServer {
         for i in range(len(this.wakeFds)) {
             net.closeFd(this.wakeFds[i])
         }
-        this.wakeFds = list<int>()
+        this.wakeFds = List<int>()
         if this.cancelHandle != 0 {
             cancel.free(this.cancelHandle)
             this.cancelHandle = 0

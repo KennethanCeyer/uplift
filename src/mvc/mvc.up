@@ -14,7 +14,7 @@ class AnnotationRecord {
     file: str
     line: int
     callableId: int
-    args: list<str>
+    args: List<str>
     named: Map<str, str>
     namedTypes: Map<str, str>
 
@@ -35,7 +35,7 @@ class AnnotationRecord {
         this.file = file
         this.line = line
         this.callableId = 0
-        this.args = list<str>()
+        this.args = List<str>()
         this.named = Map<str, str>()
         this.namedTypes = Map<str, str>()
     }
@@ -100,8 +100,8 @@ func mvcJsonValToStr(val: Json) -> str {
 ## Parses a JSON array produced by `reflect.annotationsJson()` into typed `AnnotationRecord` instances.
 ## @param rawJson Raw JSON string emitted by `reflect.annotationsJson()`.
 ## @returns List of structured `AnnotationRecord` items.
-func parseAnnotationsJson(rawJson: str) -> list<AnnotationRecord> {
-    out = list<AnnotationRecord>()
+func parseAnnotationsJson(rawJson: str) -> List<AnnotationRecord> {
+    out = List<AnnotationRecord>()
     if rawJson == "" { return out }
     arr = json.parse(rawJson)
     if !arr.isValid() || arr.kind() != "array" { return out }
@@ -144,7 +144,7 @@ func parseAnnotationsJson(rawJson: str) -> list<AnnotationRecord> {
 
 ## Loads every compile-time `@` annotation compiled into the current binary via `reflect`.
 ## @returns List of all compiled `AnnotationRecord` objects.
-func loadReflectAnnotations() -> list<AnnotationRecord> {
+func loadReflectAnnotations() -> List<AnnotationRecord> {
     return parseAnnotationsJson(reflect.annotationsJson())
 }
 
@@ -239,12 +239,12 @@ class MvcRouteSpec {
     tag: str
     summary: str
     description: str
-    middlewares: list<str>
-    middlewareIds: list<int>
-    interceptors: list<str>
-    interceptBeforeIds: list<int>
-    interceptAfterIds: list<int>
-    interceptErrorIds: list<int>
+    middlewares: List<str>
+    middlewareIds: List<int>
+    interceptors: List<str>
+    interceptBeforeIds: List<int>
+    interceptAfterIds: List<int>
+    interceptErrorIds: List<int>
     rateLimitRpm: int
     returnType: str
 
@@ -266,12 +266,12 @@ class MvcRouteSpec {
         this.tag = tag
         this.summary = ""
         this.description = ""
-        this.middlewares = list<str>()
-        this.middlewareIds = list<int>()
-        this.interceptors = list<str>()
-        this.interceptBeforeIds = list<int>()
-        this.interceptAfterIds = list<int>()
-        this.interceptErrorIds = list<int>()
+        this.middlewares = List<str>()
+        this.middlewareIds = List<int>()
+        this.interceptors = List<str>()
+        this.interceptBeforeIds = List<int>()
+        this.interceptAfterIds = List<int>()
+        this.interceptErrorIds = List<int>()
         this.rateLimitRpm = 0
         this.returnType = returnType
     }
@@ -282,14 +282,14 @@ class MvcRegistry {
     controllers: Map<str, str>
     controllerParents: Map<str, str>
     controllerTags: Map<str, str>
-    controllerMiddlewares: Map<str, list<str>>
-    controllerInterceptors: Map<str, list<str>>
+    controllerMiddlewares: Map<str, List<str>>
+    controllerInterceptors: Map<str, List<str>>
     controllerRateLimits: Map<str, int>
     namedMiddlewares: Map<str, int>
     namedInterceptors: Map<str, InterceptorSpec>
-    beforeIds: list<int>
-    afterIds: list<int>
-    routes: list<MvcRouteSpec>
+    beforeIds: List<int>
+    afterIds: List<int>
+    routes: List<MvcRouteSpec>
     nextHandlerId: int
 
     ## Creates an empty MVC registry.
@@ -297,14 +297,14 @@ class MvcRegistry {
         this.controllers = Map<str, str>()
         this.controllerParents = Map<str, str>()
         this.controllerTags = Map<str, str>()
-        this.controllerMiddlewares = Map<str, list<str>>()
-        this.controllerInterceptors = Map<str, list<str>>()
+        this.controllerMiddlewares = Map<str, List<str>>()
+        this.controllerInterceptors = Map<str, List<str>>()
         this.controllerRateLimits = Map<str, int>()
         this.namedMiddlewares = Map<str, int>()
         this.namedInterceptors = Map<str, InterceptorSpec>()
-        this.beforeIds = list<int>()
-        this.afterIds = list<int>()
-        this.routes = list<MvcRouteSpec>()
+        this.beforeIds = List<int>()
+        this.afterIds = List<int>()
+        this.routes = List<MvcRouteSpec>()
         this.nextHandlerId = 1000
     }
 
@@ -322,7 +322,7 @@ class MvcRegistry {
     ## @param clsName Route group or controller class name.
     ## @returns Canonical inherited prefix string.
     func resolveGroupPrefix(clsName: str) -> str {
-        chain = list<str>()
+        chain = List<str>()
         cur = clsName
         steps = 0
         while cur != "" && this.controllers.has(cur) && steps < 16 {
@@ -345,8 +345,8 @@ class MvcRegistry {
     ## Collects inherited middleware names in outer-to-inner parent group order for `clsName`.
     ## @param clsName Route group or controller class name.
     ## @returns Ordered list of middleware names.
-    func resolveGroupMiddlewares(clsName: str) -> list<str> {
-        chain = list<str>()
+    func resolveGroupMiddlewares(clsName: str) -> List<str> {
+        chain = List<str>()
         cur = clsName
         steps = 0
         while cur != "" && this.controllers.has(cur) && steps < 16 {
@@ -355,7 +355,7 @@ class MvcRegistry {
             else { cur = "" }
             steps += 1
         }
-        out = list<str>()
+        out = List<str>()
         i = len(chain) - 1
         while i >= 0 {
             cn = chain[i]
@@ -371,8 +371,8 @@ class MvcRegistry {
     ## Collects inherited interceptor names in outer-to-inner parent group order for `clsName`.
     ## @param clsName Route group or controller class name.
     ## @returns Ordered list of interceptor names.
-    func resolveGroupInterceptors(clsName: str) -> list<str> {
-        chain = list<str>()
+    func resolveGroupInterceptors(clsName: str) -> List<str> {
+        chain = List<str>()
         cur = clsName
         steps = 0
         while cur != "" && this.controllers.has(cur) && steps < 16 {
@@ -381,7 +381,7 @@ class MvcRegistry {
             else { cur = "" }
             steps += 1
         }
-        out = list<str>()
+        out = List<str>()
         i = len(chain) - 1
         while i >= 0 {
             cn = chain[i]
@@ -429,7 +429,7 @@ class MvcRegistry {
     ## @param records Parsed `AnnotationRecord` list.
     ## @param baseHandlerId Starting handler ID assigned to discovered routes.
     ## @returns Number of MVC routes discovered and registered.
-    func registerFromRecords(records: list<AnnotationRecord>, baseHandlerId: int) -> int {
+    func registerFromRecords(records: List<AnnotationRecord>, baseHandlerId: int) -> int {
         if baseHandlerId > 0 { this.nextHandlerId = baseHandlerId }
         # Pre-pass: identify top-level functions annotated with HTTP verb decorators so `@middleware("name")`
         # cleanly defines middleware on plain functions and attaches middleware on route functions.
@@ -524,7 +524,7 @@ class MvcRegistry {
                 mw = r.argAt(0, r.namedStr("name", ""))
                 if mw != "" {
                     if !this.controllerMiddlewares.has(r.target) {
-                        this.controllerMiddlewares[r.target] = list<str>()
+                        this.controllerMiddlewares[r.target] = List<str>()
                     }
                     this.controllerMiddlewares[r.target].push(mw)
                 }
@@ -532,7 +532,7 @@ class MvcRegistry {
                 ic = r.argAt(0, r.namedStr("name", ""))
                 if ic != "" {
                     if !this.controllerInterceptors.has(r.target) {
-                        this.controllerInterceptors[r.target] = list<str>()
+                        this.controllerInterceptors[r.target] = List<str>()
                     }
                     this.controllerInterceptors[r.target].push(ic)
                 }
@@ -548,8 +548,8 @@ class MvcRegistry {
         mDesc = Map<str, str>()
         mTag = Map<str, str>()
         mRate = Map<str, int>()
-        mMws = Map<str, list<str>>()
-        mInts = Map<str, list<str>>()
+        mMws = Map<str, List<str>>()
+        mInts = Map<str, List<str>>()
         for i in range(len(records)) {
             r = records[i]
             if r.kind != "method" && r.kind != "func" { continue }
@@ -573,13 +573,13 @@ class MvcRegistry {
                 if r.kind == "func" && !routeFuncs.has(r.target) && r.name == "middleware" { continue }
                 mw = r.argAt(0, r.namedStr("name", ""))
                 if mw != "" {
-                    if !mMws.has(mk) { mMws[mk] = list<str>() }
+                    if !mMws.has(mk) { mMws[mk] = List<str>() }
                     mMws[mk].push(mw)
                 }
             } else if r.name == "intercept" || r.name == "useInterceptor" {
                 ic = r.argAt(0, r.namedStr("name", ""))
                 if ic != "" {
-                    if !mInts.has(mk) { mInts[mk] = list<str>() }
+                    if !mInts.has(mk) { mInts[mk] = List<str>() }
                     mInts[mk].push(ic)
                 }
             }
@@ -597,8 +597,8 @@ class MvcRegistry {
             mk = r.target
             prefix = ""
             tag = "default"
-            grpMws = list<str>()
-            grpInts = list<str>()
+            grpMws = List<str>()
+            grpInts = List<str>()
             grpRate = 0
 
             if r.kind == "method" {
@@ -703,7 +703,7 @@ class MvcRegistry {
     ## Returns all routes belonging to a specific controller class using upquery.
     ## @param controller Controller class name.
     ## @returns Filtered list of `MvcRouteSpec` entries.
-    func routesForController(controller: str) -> list<MvcRouteSpec> {
+    func routesForController(controller: str) -> List<MvcRouteSpec> {
         return from rt in this.routes where rt.controller == controller select rt
     }
 
