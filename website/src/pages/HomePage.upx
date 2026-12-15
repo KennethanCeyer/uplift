@@ -1,20 +1,22 @@
 import { useEffect, useState } from 'react'
 import { AsciiHeroCanvas } from '../components/AsciiHeroCanvas.upx'
-import { CodeBlock, highlightCode } from '../components/CodeBlock.upx'
+import { highlightCode } from '../components/CodeBlock.upx'
 import { BenchmarkChart } from '../components/BenchmarkChart.upx'
-import { TermrecCastPlayer } from '../components/TermrecCastPlayer.upx'
-import { OpenApiPreview } from '../components/OpenApiPreview.upx'
+import { UpliftScrollShowcase } from '../components/UpliftScrollShowcase.upx'
 import { RequestFlowVisualizer } from '../components/RequestFlowVisualizer.upx'
 import { Accordion } from '../components/Accordion.upx'
-import { UPLIFT_SESSION_CAST } from '../data/casts.upx'
 
-const HERO_TABS = [
+const ENDPOINTS = [
     {
-        id: "rest",
-        label: "REST API",
-        file: "main.up",
-        runLabel: "Send GET /api/v1/tasks/42",
+        id: "get_task",
+        method: "GET",
+        label: "REST",
+        pathPrefix: "/api/v1/tasks/",
+        paramLabel: "id",
+        defaultParam: "42",
+        file: "tasks.up",
         presetId: "users_get",
+        latency: "93 us",
         code: `import UpliftApp from uplift.app.app
 import Context from uplift.app.context
 
@@ -32,49 +34,52 @@ func main() {
         .workers(4)
         .useOpenApi("/openapi.json", "/docs")
         .listen("127.0.0.1", 8080)
-}`,
-        output: `HTTP/1.1 200 OK · 93 us · 4.68 MB RSS
-Content-Type: application/json; charset=utf-8
-X-Powered-By: uplift
-
-{"id":"42","status":"open"}`
+}`
     },
     {
-        id: "interceptors",
-        label: "Interceptors",
-        file: "envelope.up",
-        runLabel: "Trace POST /api/pay (502 recovery)",
-        presetId: "pay_error",
-        code: `@interceptor("envelope")
-class ResponseEnvelope {
-    func after(c: Context) -> nil {
-        if !c.written && !c.aborted && c.statusCode() < 300 {
-            c.json("{\\"ok\\":true,\\"data\\":" + c.responseBody() + "}")
-        }
-    }
-    func onError(c: Context) -> nil {
-        c.clearError().status(502)
-            .json("{\\"ok\\":false,\\"error\\":\\"" + c.error() + "\\"}")
-    }
-}`,
-        output: `HTTP/1.1 502 Bad Gateway · 108 us · recovered
-X-Error-Recovered: true
+        id: "auth_me",
+        method: "GET",
+        label: "JWT Auth",
+        pathPrefix: "/api/me?scope=",
+        paramLabel: "scope",
+        defaultParam: "read",
+        file: "auth.up",
+        presetId: "orders_post",
+        latency: "108 us",
+        code: `import JwtService, authenticateBearer from uplift.security.jwt
 
-{"ok":false,"error":"gateway_timeout","recoveredBy":"ResponseEnvelope.onError"}`
+@middleware("auth")
+func requireJwt(c: Context) -> nil {
+    res = authenticateBearer(jwt, c.header("authorization"), ["read"])
+    if !res.ok {
+        c.abort(401, "{\\"error\\":\\"unauthorized\\"}")
+        return
+    }
+    c.setLocal("sub", res.claims.sub)
+}
+
+@get("/api/me")
+@middleware("auth")
+func me(c: Context) -> nil {
+    c.json("{\\"sub\\":\\"" + c.local("sub", "") + "\\",\\"verified\\":true}")
+}`
     },
     {
-        id: "ws",
-        label: "WebSockets",
+        id: "ws_room",
+        method: "WS",
+        label: "WebSocket",
+        pathPrefix: "/ws/lobby?msg=",
+        paramLabel: "msg",
+        defaultParam: "hello",
         file: "chat_ws.up",
-        runLabel: "Simulate WsHub roomcastOthers",
         presetId: "users_get",
+        latency: "110 us",
         code: `import WsHub, wsAccept from uplift.protocol.socket
 
 func handleChat(hub: WsHub, fd: int, key: str, user: str) -> nil {
     ws = wsAccept(user, fd, key)
     if ws == nil { return }
     with hub.openSession(ws.expect("ws"), "lobby") as sess {
-        sess.roomcastOthers("lobby", "{\\"event\\":\\"join\\",\\"user\\":\\"" + user + "\\"}")
         out { hub.roomcastExceptEvent("lobby", user, "leave", "{}") }
         while sess.isOpen() {
             msg = sess.recv()
@@ -82,107 +87,18 @@ func handleChat(hub: WsHub, fd: int, key: str, user: str) -> nil {
             sess.roomcastOthers("lobby", msg.expect("msg").data)
         }
     }
-}`,
-        output: `WS 101 Switching Protocols · 110.1 us avg · 6.44 MB RSS
-[lobby] joined user=ada (1 frame pre-encoded, fanned to 3 peers)
-[out{}] room cleanup guaranteed on disconnect`
-    },
-    {
-        id: "openapi",
-        label: "OpenAPI + MCP",
-        file: "api_docs.up",
-        runLabel: "Inspect /openapi.json + POST /mcp",
-        presetId: "orders_post",
-        code: `@apiInfo(title = "Tasks API", version = "1.0.0")
-@route.group("/api/v1", tag = "tasks")
-class TasksApi {
-    @get("/:id")
-    @apiSummary("Fetch a task")
-    @apiSecurity("bearerAuth", scopes = "read")
-    func show(c: Context) -> nil {
-        c.json("{\\"id\\":\\"" + c.param("id") + "\\"}")
-    }
-}
-# Serves /openapi.json, /docs interactive console, and POST /mcp`,
-        output: `OpenAPI: 3.1.0 (JSON Schema 2020-12) · /docs ready (zero CDN)
-MCP 2025-03-26: 4 built-in tools (uplift_health, uplift_list_routes, ...)`
-    }
-]
-
-const SHOWCASE_TABS = [
-    {
-        id: "routing",
-        title: "Route Groups & Interceptors",
-        desc: "Nested @route.group prefixes, unified @middleware guards, and reverse-onion @interceptor error recovery.",
-        file: "tasks_api.up",
-        docHref: "/docs/routing",
-        pgPreset: "pay_error",
-        output: `GET /api/v1/tasks/t-42 -> 200 OK {"ok":true,"data":{"id":"t-42"}}
-GET /api/v1/tasks/t-42 (no token) -> 401 {"error":"unauthorized"}`,
-        code: `@interceptor("envelope")
-class ResponseEnvelope {
-    func after(c: Context) -> nil {
-        if !c.written && !c.aborted && c.statusCode() >= 200 && c.statusCode() < 300 {
-            c.json("{\\"ok\\":true,\\"data\\":" + c.responseBody() + "}")
-        }
-    }
-    func onError(c: Context) -> nil {
-        c.clearError().status(502).json("{\\"ok\\":false,\\"error\\":\\"" + c.error() + "\\"}")
-    }
-}
-
-@route.group("/api/v1", tag = "api")
-@middleware("auth")
-@intercept("envelope")
-class ApiV1Group {}
-
-@route.group("/tasks", parent = ApiV1Group, tag = "tasks")
-class TasksRoutes {
-    @get("/:id")
-    func getOne(c: Context) -> nil {
-        c.json("{\\"id\\":\\"" + c.param("id") + "\\"}")
-    }
 }`
     },
     {
-        id: "websocket",
-        title: "WebSockets (WsHub + with)",
-        desc: "7 cast modes, room management, and deterministic with / out {} cleanup so sockets never leak.",
-        file: "chat_ws.up",
-        docHref: "/docs/websockets-sse",
-        pgPreset: "",
-        output: `WsHub: rooms=2 roomcastOthers=1 broadcast=2
-Received action=say text=hello`,
-        code: `import WsHub, wsAccept from uplift.protocol.socket
-
-func handleChat(hub: WsHub, clientFd: int, wsKey: str, userId: str) -> nil {
-    wsOpt = wsAccept(userId, clientFd, wsKey)
-    if wsOpt == nil { return }
-
-    with hub.openSession(wsOpt.expect("ws"), "lobby") as sess {
-        sess.roomcastOthers("lobby", "{\\"event\\":\\"join\\",\\"user\\":\\"" + userId + "\\"}")
-        out {
-            hub.roomcastExceptEvent("lobby", userId, "leave", "{\\"user\\":\\"" + userId + "\\"}")
-        }
-
-        while sess.isOpen() {
-            msg = sess.recv()
-            if msg == nil { break }
-            sess.roomcastOthers("lobby", msg.expect("message").data)
-        }
-    }
-}`
-    },
-    {
-        id: "sse",
-        title: "SSE Streams (SseBroker)",
-        desc: "Topic pub/sub, structured JSON/Map events, keep-alive heartbeats, and Last-Event-ID replay.",
+        id: "sse_orders",
+        method: "SSE",
+        label: "SSE Stream",
+        pathPrefix: "/events/",
+        paramLabel: "topic",
+        defaultParam: "orders",
         file: "orders_sse.up",
-        docHref: "/docs/websockets-sse",
-        pgPreset: "",
-        output: `id: 2
-event: order.updated
-data: {"orderId":"ord_42","status":"shipped"}`,
+        presetId: "orders_post",
+        latency: "84 us",
         code: `import SseBroker, parseLastEventId from uplift.protocol.sse
 
 with SseBroker(128) as broker {
@@ -194,183 +110,141 @@ with SseBroker(128) as broker {
     ev["orderId"] = "ord_42"
     ev["status"] = "shipped"
     broker.publishTopicMap("orders", "order.updated", ev)
-    broker.broadcastHeartbeat()
-}`
-    },
-    {
-        id: "auth",
-        title: "HS256 JWT & OAuth 2.0",
-        desc: "Constant-time HS256 verification, PKCE S256, refresh token rotation, and instant jti revocation.",
-        file: "auth_jwt.up",
-        docHref: "/docs/auth",
-        pgPreset: "orders_post",
-        output: `POST /oauth/token -> 200 OK (HS256 access_token, expires_in: 3600)
-GET /api/me -> 200 OK {"sub":"user:42","scope":"read write"}`,
-        code: `import JwtConfig, JwtClaims, JwtService, authenticateBearer from uplift.security.jwt
-
-cfg = JwtConfig("your-32-byte-secret", "https://api.example.com", "my-api")
-jwt = JwtService(cfg)
-
-claims = JwtClaims("user:42")
-claims.scope = "read write"
-token = jwt.sign(claims)
-
-res = authenticateBearer(jwt, "Bearer " + token, ["read"])
-if res.ok {
-    caller = res.claims.sub
-}`
-    },
-    {
-        id: "mcp",
-        title: "Built-In MCP 2025-03-26",
-        desc: "Expose AI tools, resources, and prompt templates over Streamable HTTP (POST /mcp) or stdio (uplift mcp).",
-        file: "orders_mcp.up",
-        docHref: "/docs/openapi-mcp",
-        pgPreset: "",
-        output: `POST /mcp -> 200 OK (Mcp-Session-Id: sess_01j9uplift)
-{"jsonrpc":"2.0","id":1,"result":{"tools":[{"name":"lookup_order"}]}}`,
-        code: `import McpServer, McpToolSpec, McpResourceSpec from uplift.mcp.mcp
-
-srv = McpServer("orders-mcp", "1.0.0")
-srv.registerTool(McpToolSpec(
-    "lookup_order",
-    "Fetch order status by ID",
-    "{\\"type\\":\\"object\\",\\"properties\\":{\\"order_id\\":{\\"type\\":\\"string\\"}},\\"required\\":[\\"order_id\\"]}"
-))
-srv.registerResource(McpResourceSpec(
-    "orders://schema", "Order Schema", "Order JSON Schema", "application/json", "{\\"type\\":\\"object\\"}"
-))
-srv.serveStdio()`
-    },
-    {
-        id: "testing",
-        title: "Zero-Socket TestApp",
-        desc: "Test routes, HS256 JWT guards, and nested JSON paths in memory without binding a TCP port.",
-        file: "app_test.up",
-        docHref: "/docs/testing",
-        pgPreset: "",
-        output: `PASS in-process routes and JWT authentication (1.2 ms, 0 sockets)`,
-        code: `import mock
-import UpliftApp from uplift.app.app
-import JwtConfig, JwtService from uplift.security.jwt
-import TestApp from uplift.testing.testing
-
-test "in-process routes and JWT authentication" {
-    app = UpliftApp()
-    jwt = JwtService(JwtConfig("test-secret-32-bytes-minimum-ok!", "https://api.local", "uplift-api"))
-
-    with mock.fn("app.requests") as spy {
-        TestApp(app).withMock(spy).get("/api/secure").assertUnauthorized()
-        TestApp(app)
-            .withJwt(jwt, "user:ada", "read write")
-            .get("/api/secure")
-            .assertOk()
-            .assertJsonPathStr("sub", "user:ada")
-    }
 }`
     }
 ]
 
-const ARCHITECTURE_ACCORDION = [
+const FAQ_ITEMS = [
     {
-        id: "why-flat-rss",
+        id: "flat-rss",
         icon: "ri-cpu-line",
-        title: "How does uplift sustain 4.68 to 11.93 MB flat RSS with zero GC pauses?",
-        meta: "0 ms GC pauses",
-        body: "Each request turn executes inside a bounded lexical `{ ... }` scope in `up`. Parsed HTTP headers, query maps, and serialized JSON strings free deterministically at block exit with no tracing garbage collector and no stop-the-world latency spikes.",
+        title: "Why does memory stay flat at 4.68 MB?",
+        meta: "0 ms GC",
+        body: "Each request runs inside a lexical scope in `up`. Headers, query maps, and JSON strings free immediately when the block exits, with no tracing garbage collector.",
         bullets: [
-            "Zero-copy `StrSpan` slices request lines and headers directly from the socket read buffer",
-            "REST Keep-Alive holds `4.68 -> 4.68 -> 4.68 MB` RSS across 10,000 requests at C=64",
-            "WebSocket echo holds `6.44 MB` RSS at `115,281 msg/s` with `183.2 us` p99 latency"
+            "Zero-copy `StrSpan` slices request lines directly from the socket buffer",
+            "REST Keep-Alive holds `4.68 MB` RSS across 10,000 requests at C=64",
+            "WebSocket echo sustains `115,281 msg/s` at `6.44 MB` RSS"
         ],
         docHref: "/docs/workers-architecture",
-        docLabel: "Read Workers & Architecture"
+        docLabel: "Workers & Architecture"
     },
     {
-        id: "why-openapi",
+        id: "openapi-zero-cdn",
         icon: "ri-file-list-3-line",
-        title: "How does uplift generate OpenAPI 3.1.0 and /docs with zero runtime reflection?",
-        meta: "Zero CDN",
-        body: "`up` compiles `@route.group`, `@apiSummary`, `@apiParam`, `@apiSecurity`, and `@apiSchema` annotations into read-only compile-time metadata (`reflect.annotationsJson()`). Route calls lower to O(1) LLVM switch jump tables via `reflect.invokeId`, while `/openapi.json` and `/docs` build once at worker startup.",
+        title: "How are OpenAPI 3.1.0 and /docs generated?",
+        meta: "Compile-time",
+        body: "`@route.group`, `@apiSummary`, `@apiSecurity`, and `@apiSchema` compile to read-only metadata. Routes jump via O(1) LLVM switch tables while `/openapi.json` and `/docs` build once at startup.",
         bullets: [
-            "Emits JSON Schema 2020-12 specs under `components.schemas` and `components.securitySchemes`",
-            "Built-in `/docs` console adapts automatically to Light and Dark mode with one-click OAuth `Authorize`",
-            "Editable parameters, JSON request body editor, live Try-It-Out fetch, and copyable `cURL` commands"
+            "Emits JSON Schema 2020-12 specs with security schemes",
+            "Built-in `/docs` console adapts to Light and Dark themes with zero CDN",
+            "Includes live Try-It-Out fetch, OAuth Authorize, and cURL export"
         ],
         docHref: "/docs/openapi-mcp",
-        docLabel: "Explore OpenAPI 3.1.0 & MCP"
+        docLabel: "OpenAPI & MCP Guide"
     },
     {
-        id: "why-realtime",
-        icon: "ri-broadcast-line",
-        title: "Are WebSockets, SSE, Static Files, Auth, and MCP really built into one framework?",
-        meta: "Batteries included",
-        body: "Yes. Every subsystem ships natively inside `uplift` with zero external packages: RFC 6455 `WsHub` rooms & 7 cast modes, `SseBroker` topic pub/sub with `Last-Event-ID` replay, kernel `sendfile(2)` static/SPA serving, HS256 JWT + OAuth 2.0 PKCE, MCP `2025-03-26`, and zero-socket `TestApp`.",
-        bullets: [
-            "All resources implement `close()` for deterministic `with` and `out {}` cleanup",
-            "100% API documentation coverage across all 22 modules in the Reference Docs",
-            "7 self-contained runnable examples ready to execute with `up run`"
-        ],
-        docHref: "/reference",
-        docLabel: "Browse API Reference"
-    },
-    {
-        id: "why-tls",
+        id: "tls-prod",
         icon: "ri-shield-check-line",
-        title: "How should uplift be deployed in production with HTTPS / TLS?",
+        title: "How should uplift run in production?",
         meta: "Deployment",
-        body: "`uplift` focuses on maximum plaintext HTTP/1.1, SSE, WebSocket, and TCP throughput and does not terminate TLS directly. Run `uplift` behind a TLS-terminating reverse proxy such as nginx, Caddy, or Envoy (or inside a service mesh) whenever serving traffic outside localhost.",
+        body: "`uplift` focuses on raw HTTP/1.1, WebSocket, and SSE throughput. Terminate HTTPS/TLS in nginx, Caddy, or Envoy in front of `uplift`.",
         bullets: [
-            "Configure `UPLIFT_JWT_SECRET` from a 32-byte random secret in production",
-            "Enable `.useSecurityHeaders()`, `.maxBody(...)`, and `@rateLimit(...)` on public routes",
-            "Graceful `SIGINT` / `SIGTERM` handling drains in-flight requests cleanly via `eventfd` wakeups"
+            "Set a 32-byte `UPLIFT_JWT_SECRET` and enable `.useSecurityHeaders()`",
+            "Limit payloads with `.maxBody(...)` and `@rateLimit(...)`",
+            "`SIGINT` and `SIGTERM` drain active connections cleanly"
         ],
-        docHref: "/install",
-        docLabel: "View Install & Deployment Guide"
+        docHref: "/docs/deployment-cli",
+        docLabel: "CLI & Deployment Guide"
     }
 ]
 
 const INSTALL_CLI = "curl -fsSL https://raw.githubusercontent.com/KennethanCeyer/uplift/main/install.sh | sh"
 const INSTALL_PKG = "up pkg add uplift github.com/KennethanCeyer/uplift@v0.1.0"
 
+func buildLiveResponse(ep, paramVal, withToken, reqCount) {
+    const clean = (paramVal || ep.defaultParam).trim() || ep.defaultParam
+    if ep.id === "get_task" {
+        return {
+            status: "200 OK",
+            ok: true,
+            headers: "content-type: application/json | x-powered-by: uplift",
+            body: JSON.stringify({ id: clean, status: "open", workers: 4, req: reqCount }, null, 2)
+        }
+    }
+    if ep.id === "auth_me" {
+        if !withToken {
+            return {
+                status: "401 Unauthorized",
+                ok: false,
+                headers: "www-authenticate: Bearer realm=\"uplift\" | content-type: application/json",
+                body: JSON.stringify({ error: "unauthorized", requiredScope: clean }, null, 2)
+            }
+        }
+        return {
+            status: "200 OK",
+            ok: true,
+            headers: "content-type: application/json | x-auth: HS256",
+            body: JSON.stringify({ sub: "user:ada", scope: clean, verified: true }, null, 2)
+        }
+    }
+    if ep.id === "ws_room" {
+        return {
+            status: "101 Switching Protocols",
+            ok: true,
+            headers: "upgrade: websocket | sec-websocket-accept: s3pPLMBiTxaQ9kYGzzhZRbK+xOo=",
+            body: "[#lobby] roomcastOthers -> 3 peers\n{\"from\":\"ada\",\"text\":" + JSON.stringify(clean) + ",\"seq\":" + reqCount + "}"
+        }
+    }
+    return {
+        status: "200 OK (text/event-stream)",
+        ok: true,
+        headers: "content-type: text/event-stream | cache-control: no-cache",
+        body: "id: " + (40 + reqCount) + "\nevent: " + clean + ".updated\ndata: {\"orderId\":\"ord_" + (40 + reqCount) + "\",\"status\":\"shipped\"}"
+    }
+}
+
 export func HomePage({ navigate, openPlaygroundWith, theme }) {
     const [installMode, setInstallMode] = useState("cli")
     const [copiedInstall, setCopiedInstall] = useState(false)
-    const [heroTabId, setHeroTabId] = useState("rest")
-    const [heroRan, setHeroRan] = useState(true)
-    const [heroRunning, setHeroRunning] = useState(false)
-    const [activeShowcaseId, setActiveShowcaseId] = useState("routing")
-    const [showTourOutput, setShowTourOutput] = useState(true)
+    const [epId, setEpId] = useState("get_task")
+    const [paramVal, setParamVal] = useState("42")
+    const [withToken, setWithToken] = useState(true)
+    const [paneMode, setPaneMode] = useState("response")
+    const [reqCount, setReqCount] = useState(1)
+    const [sending, setSending] = useState(false)
     const [animReady, setAnimReady] = useState(false)
-    const [replayTick, setReplayTick] = useState(0)
 
     useEffect(() => {
         const t = setTimeout(() => setAnimReady(true), 80)
         return () => clearTimeout(t)
-    }, [replayTick])
+    }, [])
 
-    const replayMetrics = () => {
-        setAnimReady(false)
-        setTimeout(() => setReplayTick((n) => n + 1), 50)
+    let activeEp = ENDPOINTS[0]
+    for (let i = 0; i < ENDPOINTS.length; i = i + 1) {
+        if ENDPOINTS[i].id === epId {
+            activeEp = ENDPOINTS[i]
+            break
+        }
+    }
+
+    const selectEndpoint = (ep) => {
+        setEpId(ep.id)
+        setParamVal(ep.defaultParam)
+        setReqCount((n) => n + 1)
+    }
+
+    const fireRequest = () => {
+        setSending(true)
+        setPaneMode("response")
+        setTimeout(() => {
+            setSending(false)
+            setReqCount((n) => n + 1)
+        }, 120)
     }
 
     const activeCmd = installMode === "cli" ? INSTALL_CLI : INSTALL_PKG
-
-    let activeHero = HERO_TABS[0]
-    for (let i = 0; i < HERO_TABS.length; i = i + 1) {
-        if HERO_TABS[i].id === heroTabId {
-            activeHero = HERO_TABS[i]
-            break
-        }
-    }
-
-    let activeShowcase = SHOWCASE_TABS[0]
-    for (let i = 0; i < SHOWCASE_TABS.length; i = i + 1) {
-        if SHOWCASE_TABS[i].id === activeShowcaseId {
-            activeShowcase = SHOWCASE_TABS[i]
-            break
-        }
-    }
+    const resp = buildLiveResponse(activeEp, paramVal, withToken, reqCount)
 
     const copyInstall = () => {
         if typeof navigator !== "undefined" && navigator.clipboard {
@@ -378,14 +252,6 @@ export func HomePage({ navigate, openPlaygroundWith, theme }) {
         }
         setCopiedInstall(true)
         setTimeout(() => setCopiedInstall(false), 1600)
-    }
-
-    const runHeroPreview = () => {
-        setHeroRunning(true)
-        setTimeout(() => {
-            setHeroRunning(false)
-            setHeroRan(true)
-        }, 160)
     }
 
     const go = (e, path) => {
@@ -399,10 +265,10 @@ export func HomePage({ navigate, openPlaygroundWith, theme }) {
             <div className="container">
                 <div className="hero-grid">
                     <div>
-                        <p className="section-eyebrow">Native Web Framework for up</p>
-                        <h1 className="hero-title">The native web framework<br />for up.</h1>
+                        <p className="section-eyebrow">Web Framework for up</p>
+                        <h1 className="hero-title">Fast web servers.<br />Compiled native.</h1>
                         <p className="hero-desc">
-                            Build high-throughput REST APIs, WebSocket rooms, SSE streams, interactive OpenAPI 3.1.0 docs, OAuth 2.0, and MCP servers in one native binary with 4.68 to 11.93 MB flat RSS.
+                            Routes, WebSockets, SSE, OpenAPI, and auth in one binary. Zero GC pauses.
                         </p>
                         <div className="btn-row">
                             <a href="/docs/quickstart" className="btn-primary" onClick={(e) => go(e, "/docs/quickstart")}>
@@ -415,7 +281,7 @@ export func HomePage({ navigate, openPlaygroundWith, theme }) {
                             </a>
                             <a href="/reference" className="btn-secondary" onClick={(e) => go(e, "/reference")}>
                                 <i className="ri-code-s-slash-line" aria-hidden="true" />
-                                <span>API Reference</span>
+                                <span>Reference</span>
                             </a>
                         </div>
 
@@ -449,65 +315,102 @@ export func HomePage({ navigate, openPlaygroundWith, theme }) {
                         </div>
                     </div>
 
-                    <div className="hero-runner">
-                        <div className="hero-runner-head">
-                            <div className="tab-strip tab-strip-compact" role="tablist" aria-label="Web framework capabilities">
-                                {HERO_TABS.map((tab) => <button
-                                    key={tab.id}
-                                    type="button"
-                                    role="tab"
-                                    aria-selected={tab.id === heroTabId}
-                                    className={tab.id === heroTabId ? "tab-btn is-active" : "tab-btn"}
-                                    onClick={() => {
-                                        setHeroTabId(tab.id)
-                                        setHeroRan(true)
-                                    }}
-                                >
-                                    {tab.label}
-                                </button>)}
-                            </div>
-                            <button
+                    <div className="hero-workbench" aria-label="Interactive endpoint workbench">
+                        <div className="hero-wb-tabs" role="tablist" aria-label="Framework endpoints">
+                            {ENDPOINTS.map((ep) => <button
+                                key={ep.id}
                                 type="button"
-                                className="code-action-btn"
-                                onClick={() => openPlaygroundWith(activeHero.presetId, activeHero.id === "openapi" ? "openapi" : "pipeline")}
-                                title="Open in interactive Playground"
+                                role="tab"
+                                aria-selected={ep.id === epId}
+                                className={ep.id === epId ? "hero-wb-tab is-active" : "hero-wb-tab"}
+                                onClick={() => selectEndpoint(ep)}
                             >
-                                <i className="ri-external-link-line" aria-hidden="true" />
-                                <span>Playground</span>
+                                <span className="hero-wb-method">{ep.method}</span>
+                                <span>{ep.label}</span>
+                            </button>)}
+                        </div>
+
+                        <div className="hero-wb-urlbar">
+                            <span className="hero-wb-method-tag">{activeEp.method}</span>
+                            <span className="hero-wb-prefix">{activeEp.pathPrefix}</span>
+                            <input
+                                type="text"
+                                className="hero-wb-input"
+                                value={paramVal}
+                                onChange={(e) => setParamVal(e.target.value)}
+                                aria-label={"Edit " + activeEp.paramLabel + " parameter"}
+                            />
+                            {activeEp.id === "auth_me" && <button
+                                type="button"
+                                className={withToken ? "hero-wb-auth is-on" : "hero-wb-auth"}
+                                onClick={() => { setWithToken((v) => !v); setReqCount((n) => n + 1) }}
+                                title="Toggle Bearer JWT header"
+                            >
+                                <i className={withToken ? "ri-lock-unlock-line" : "ri-lock-line"} aria-hidden="true" />
+                                <span>{withToken ? "JWT" : "No JWT"}</span>
+                            </button>}
+                            <button type="button" className="hero-wb-send" onClick={fireRequest} disabled={sending}>
+                                <i className={sending ? "ri-loader-4-line" : "ri-send-plane-2-line"} aria-hidden="true" />
+                                <span>Send</span>
                             </button>
                         </div>
 
-                        <pre className="hero-runner-code"><code>{highlightCode(activeHero.code, "up")}</code></pre>
-
-                        <button type="button" className="pg-run-bar" onClick={runHeroPreview} disabled={heroRunning}>
-                            <span className="pg-run-bar-main">
-                                <i className={heroRunning ? "ri-loader-4-line" : "ri-play-fill"} aria-hidden="true" />
-                                <span>{heroRunning ? "Dispatching..." : activeHero.runLabel}</span>
+                        <div className="hero-wb-viewbar">
+                            <div className="hero-wb-modes" role="tablist" aria-label="Workbench view">
+                                <button
+                                    type="button"
+                                    role="tab"
+                                    aria-selected={paneMode === "response"}
+                                    className={paneMode === "response" ? "hero-wb-mode is-active" : "hero-wb-mode"}
+                                    onClick={() => setPaneMode("response")}
+                                >
+                                    Live Response
+                                </button>
+                                <button
+                                    type="button"
+                                    role="tab"
+                                    aria-selected={paneMode === "code"}
+                                    className={paneMode === "code" ? "hero-wb-mode is-active" : "hero-wb-mode"}
+                                    onClick={() => setPaneMode("code")}
+                                >
+                                    {activeEp.file}
+                                </button>
+                            </div>
+                            <span className={resp.ok ? "hero-wb-status tnum" : "hero-wb-status is-err tnum"}>
+                                {resp.status} ({activeEp.latency})
                             </span>
-                            <span className="pg-run-bar-kbd">{activeHero.file}</span>
-                        </button>
+                        </div>
 
-                        {heroRan && <pre className="hero-runner-out tnum"><code>{activeHero.output}</code></pre>}
+                        {paneMode === "response"
+                            ? <div className="hero-wb-resp">
+                                <div className="hero-wb-headers tnum">{resp.headers}</div>
+                                <pre className="hero-wb-pre tnum"><code>{resp.body}</code></pre>
+                                <div className="hero-wb-foot">
+                                    <span className="tnum">4 workers | 4.68 MB RSS | 0 ms GC</span>
+                                    <button
+                                        type="button"
+                                        className="code-action-btn"
+                                        onClick={() => openPlaygroundWith(activeEp.presetId, "pipeline")}
+                                    >
+                                        <span>Trace in Playground</span>
+                                        <i className="ri-arrow-right-line" aria-hidden="true" />
+                                    </button>
+                                </div>
+                            </div>
+                            : <pre className="hero-wb-code"><code>{highlightCode(activeEp.code, "up")}</code></pre>}
                     </div>
                 </div>
             </div>
         </section>
 
         <section className="container">
-            <div className="impact-head">
-                <span className="impact-caption">Measured Server Performance (4 Workers, 0 Errors)</span>
-                <button type="button" className="code-action-btn" onClick={replayMetrics}>
-                    <i className="ri-refresh-line" aria-hidden="true" />
-                    <span>Replay</span>
-                </button>
-            </div>
             <div className="impact-grid">
                 <div className="impact-card">
                     <div className="impact-top">
                         <span className="impact-num tnum">95,801</span>
                         <span className="impact-tag">req/s REST</span>
                     </div>
-                    <p className="impact-sub">10,000 Keep-Alive JSON requests (C=64) in 104.38 ms.</p>
+                    <p className="impact-sub">10k Keep-Alive JSON requests (C=64).</p>
                     <div className="mini-bars tnum">
                         <div className="mini-bar-row">
                             <span className="mini-bar-lbl is-up">uplift</span>
@@ -532,7 +435,7 @@ export func HomePage({ navigate, openPlaygroundWith, theme }) {
                         <span className="impact-num tnum">115,281</span>
                         <span className="impact-tag">msg/s WS</span>
                     </div>
-                    <p className="impact-sub">RFC 6455 WebSocket echo with 183.2 us p99 across 4 workers.</p>
+                    <p className="impact-sub">RFC 6455 echo, 183 us p99 on 4 workers.</p>
                     <div className="pulse-lanes" aria-hidden="true">
                         <span className={animReady ? "pulse-lane is-active" : "pulse-lane"} style={{ animationDelay: "0s" }} />
                         <span className={animReady ? "pulse-lane is-active" : "pulse-lane"} style={{ animationDelay: "0.35s" }} />
@@ -546,7 +449,7 @@ export func HomePage({ navigate, openPlaygroundWith, theme }) {
                         <span className="impact-num tnum">4.68 MB</span>
                         <span className="impact-tag">Flat RSS</span>
                     </div>
-                    <p className="impact-sub">Zero heap growth from startup through peak load to post-load.</p>
+                    <p className="impact-sub">Zero heap growth from boot to peak load.</p>
                     <div className="mini-bars tnum">
                         <div className="mini-bar-row">
                             <span className="mini-bar-lbl is-up">uplift</span>
@@ -571,131 +474,31 @@ export func HomePage({ navigate, openPlaygroundWith, theme }) {
                         <span className="impact-num tnum">0 ms</span>
                         <span className="impact-tag">GC Pauses</span>
                     </div>
-                    <p className="impact-sub">Lexical scope teardown frees every request buffer deterministically.</p>
+                    <p className="impact-sub">Lexical scope exit frees every request buffer.</p>
                     <svg viewBox="0 0 180 34" className="gc-spark" role="img" aria-label="Flat zero-millisecond latency line compared to GC spikes">
-                        <path d="M 0 26 L 34 26 L 44 6 L 54 26 L 96 26 L 108 4 L 120 26 L 154 26 L 164 11 L 174 26 L 180 26" fill="none" strokeWidth="1.25" className="gc-spark-other" />
+                        <path d="M 0 26 C 24 26, 30 26, 34 26 C 40 26, 40 6, 44 6 C 48 6, 48 26, 54 26 C 72 26, 90 26, 96 26 C 102 26, 104 4, 108 4 C 112 4, 114 26, 120 26 C 138 26, 148 26, 154 26 C 160 26, 160 11, 164 11 C 168 11, 168 26, 174 26 L 180 26" fill="none" strokeWidth="1.25" className="gc-spark-other" />
                         <line x1="0" y1="30" x2="180" y2="30" strokeWidth="2.2" className={animReady ? "gc-spark-up is-drawn" : "gc-spark-up"} />
                     </svg>
                 </div>
             </div>
         </section>
 
-        <section className="section section-muted">
-            <div className="container">
-                <div className="section-head-row">
-                    <div>
-                        <p className="section-eyebrow">Built-In OpenAPI 3.1.0 View</p>
-                        <h2 className="section-title">Interactive /docs explorer, zero CDN required.</h2>
-                        <p className="section-lead" style={{ marginBottom: "20px" }}>
-                            Enable <code>.useOpenApi("/openapi.json", "/docs")</code> to serve a live API console with route search, HS256 JWT Authorize, editable parameters, Try-It-Out execution, and JSON Schema 2020-12 inspection. Try it live below:
-                        </p>
-                    </div>
-                    <a href="/playground" className="btn-secondary" onClick={(e) => { e.preventDefault(); openPlaygroundWith("users_get", "openapi") }}>
-                        <i className="ri-fullscreen-line" aria-hidden="true" />
-                        <span>Full Explorer in Playground</span>
-                    </a>
-                </div>
-                <OpenApiPreview compact={true} />
-            </div>
-        </section>
+        <UpliftScrollShowcase />
 
         <RequestFlowVisualizer />
 
         <section className="section section-muted">
             <div className="container">
-                <p className="section-eyebrow">Code Tour & Examples</p>
-                <h2 className="section-title section-title-sp">One native web framework for REST, real-time, auth, and AI agents.</h2>
-                <div className="showcase-grid">
-                    <div className="showcase-tabs" role="tablist" aria-label="Framework code examples">
-                        {SHOWCASE_TABS.map((tab) => <button
-                            key={tab.id}
-                            type="button"
-                            role="tab"
-                            aria-selected={tab.id === activeShowcase.id}
-                            className={tab.id === activeShowcase.id ? "showcase-tab is-active" : "showcase-tab"}
-                            onClick={() => setActiveShowcaseId(tab.id)}
-                        >
-                            <span className="showcase-tab-title">{tab.title}</span>
-                            <span className="showcase-tab-desc">{tab.desc}</span>
-                        </button>)}
-                    </div>
-                    <div>
-                        <CodeBlock
-                            title={activeShowcase.file}
-                            lang="up"
-                            code={activeShowcase.code}
-                            actionLabel={activeShowcase.pgPreset !== "" ? "Try in Playground" : "Read Guide"}
-                            onAction={() => {
-                                if activeShowcase.pgPreset !== "" {
-                                    openPlaygroundWith(activeShowcase.pgPreset, "pipeline")
-                                } else {
-                                    navigate(activeShowcase.docHref)
-                                }
-                            }}
-                        />
-                        <div className="tour-output-card">
-                            <div className="tour-output-bar">
-                                <span className="code-title">
-                                    <i className="ri-terminal-line" aria-hidden="true" />
-                                    <span>Expected Response / Output</span>
-                                </span>
-                                <div className="code-actions">
-                                    <button
-                                        type="button"
-                                        className="code-action-btn"
-                                        onClick={() => setShowTourOutput((prev) => !prev)}
-                                    >
-                                        <i className={showTourOutput ? "ri-eye-off-line" : "ri-eye-line"} aria-hidden="true" />
-                                        <span>{showTourOutput ? "Hide" : "Show"}</span>
-                                    </button>
-                                    <a
-                                        href={activeShowcase.docHref}
-                                        className="code-action-btn"
-                                        onClick={(e) => go(e, activeShowcase.docHref)}
-                                    >
-                                        <span>Guide</span>
-                                        <i className="ri-arrow-right-line" aria-hidden="true" />
-                                    </a>
-                                </div>
-                            </div>
-                            {showTourOutput && <pre className="tour-output-pre tnum"><code>{activeShowcase.output}</code></pre>}
-                        </div>
-                    </div>
-                </div>
-            </div>
-        </section>
-
-        <section className="section">
-            <div className="container">
-                <p className="section-eyebrow">Live Server & Test Session</p>
-                <h2 className="section-title section-title-sp">Serve on four workers, test in memory.</h2>
-                <div className="termrec-shell">
-                    <TermrecCastPlayer
-                        cast={UPLIFT_SESSION_CAST}
-                        title="uplift serve and test"
-                        autoplay={true}
-                        loop={true}
-                        fontSize={13}
-                    />
-                    <p className="termrec-caption">
-                        Recorded with <a href="https://github.com/KennethanCeyer/termrec" target="_blank" rel="noopener noreferrer">termrec</a> (.cast)
-                    </p>
-                </div>
-            </div>
-        </section>
-
-        <section className="section section-muted">
-            <div className="container">
                 <p className="section-eyebrow">Benchmarks</p>
-                <h2 className="section-title section-title-sp">Fast under load, flat memory.</h2>
+                <h2 className="section-title section-title-sp">Fast under load. Flat memory.</h2>
                 <BenchmarkChart compact={false} />
                 <div className="btn-row" style={{ marginTop: "24px" }}>
                     <a href="/benchmarks" className="btn-secondary" onClick={(e) => go(e, "/benchmarks")}>
-                        <span>Explore full benchmark tables</span>
+                        <span>Full Benchmarks</span>
                         <i className="ri-arrow-right-line" aria-hidden="true" />
                     </a>
                     <a href="/playground" className="btn-secondary" onClick={(e) => go(e, "/playground")}>
-                        <span>Open Interactive Playground</span>
+                        <span>Interactive Playground</span>
                         <i className="ri-play-line" aria-hidden="true" />
                     </a>
                 </div>
@@ -704,27 +507,9 @@ export func HomePage({ navigate, openPlaygroundWith, theme }) {
 
         <section className="section">
             <div className="container">
-                <p className="section-eyebrow">Design & Architecture FAQ</p>
-                <h2 className="section-title">How uplift works under the hood.</h2>
-                <Accordion items={ARCHITECTURE_ACCORDION} defaultOpenIndex={0} navigate={navigate} />
-
-                <div className="feature-grid" style={{ marginTop: "48px" }}>
-                    <a href="/docs/quickstart" className="feature-item feature-card-link" onClick={(e) => go(e, "/docs/quickstart")}>
-                        <i className="ri-rocket-line feature-icon" aria-hidden="true" />
-                        <h3 className="feature-title">Quickstart & Guides</h3>
-                        <p className="feature-text">11 documentation chapters covering Quickstart, 7 runnable examples, routing, WebSockets, SSE, static files, auth, OpenAPI, MCP, and testing.</p>
-                    </a>
-                    <a href="/reference" className="feature-item feature-card-link" onClick={(e) => go(e, "/reference")}>
-                        <i className="ri-code-s-slash-line feature-icon" aria-hidden="true" />
-                        <h3 className="feature-title">API Reference</h3>
-                        <p className="feature-text">Searchable module and symbol reference for UpliftApp, Context, Router, WsHub, SseBroker, JwtService, OAuth2Provider, McpServer, and TestApp.</p>
-                    </a>
-                    <a href="/playground" className="feature-item feature-card-link" onClick={(e) => go(e, "/playground")}>
-                        <i className="ri-terminal-box-line feature-icon" aria-hidden="true" />
-                        <h3 className="feature-title">Interactive Playground</h3>
-                        <p className="feature-text">Trace requests step-by-step through the onion middleware/interceptor pipeline or try every endpoint inside the OpenAPI 3.1.0 explorer.</p>
-                    </a>
-                </div>
+                <p className="section-eyebrow">Architecture FAQ</p>
+                <h2 className="section-title">How uplift works.</h2>
+                <Accordion items={FAQ_ITEMS} defaultOpenIndex={0} navigate={navigate} />
             </div>
         </section>
     </div>

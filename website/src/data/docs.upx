@@ -300,6 +300,84 @@ func main() {
         ]
     },
     {
+        slug: "context",
+        group: "Core Framework",
+        title: "Context: Request & Response",
+        subtitle: "Read params, headers, JSON bodies, and send responses",
+        description: "Every `@get`, `@post`, `@middleware`, and `@interceptor` receives a `Context` with fluent helpers for reading inputs and writing HTTP, file, and SSE responses.",
+        editUrl: "https://github.com/KennethanCeyer/uplift/edit/main/docs/api/app_context.md",
+        sections: [
+            {
+                id: "reading-inputs",
+                heading: "Reading Params, Query, Headers, and JSON Bodies",
+                body: "Use `c.param()`, `c.query()`, `c.header()`, and `c.jsonBody()` to read parsed request data directly without boilerplate. All header lookups are case-insensitive.",
+                codeTitle: "handlers.up",
+                codeLang: "up",
+                simPreset: "users_get",
+                code: `import Context from uplift.app.context
+
+@route.group("/api/v1/tasks", tag = "tasks")
+class TasksRoutes {
+    @get("/:id")
+    func show(c: Context) -> nil {
+        id = c.param("id")
+        fmt = c.query("format", "compact")
+        reqId = c.headerOr("x-request-id", "none")
+        c.setHeader("X-Request-Id", reqId)
+         .json("{\\"id\\":\\"" + id + "\\",\\"format\\":\\"" + fmt + "\\"}")
+    }
+
+    @post("/")
+    func create(c: Context) -> nil {
+        payload = c.jsonBody()
+        title = payload.getStr("title", "")
+        if title == "" {
+            c.abort(400, "{\\"error\\":\\"title is required\\"}")
+            return
+        }
+        c.status(201).json("{\\"created\\":true,\\"title\\":\\"" + title + "\\"}")
+    }
+}`
+            },
+            {
+                id: "writing-responses",
+                heading: "Fluent Response Builders & Streaming",
+                body: "`Context` supports JSON, plain text, HTML, `204 No Content`, redirects, zero-copy `sendfile(2)` file streaming, and Server-Sent Events in one fluent chain.",
+                table: {
+                    headers: ["Method", "Behavior"],
+                    rows: [
+                        ["`c.status(code)`", "Sets HTTP response status code (chainable)"],
+                        ["`c.setHeader(k, v)`", "Appends an outbound response header"],
+                        ["`c.json(payload)`", "Sets `application/json; charset=utf-8` and writes body"],
+                        ["`c.text(payload)` / `c.html(payload)`", "Writes `text/plain` or `text/html` UTF-8 responses"],
+                        ["`c.noContent()`", "Sends `204 No Content` with empty body"],
+                        ["`c.redirect(loc, code)`", "Sends `301`/`302`/`307`/`308` redirect with `Location` header"],
+                        ["`c.sendFile(rootDir, relPath)`", "Serves a sanitized file via kernel `sendfile(2)` with ETag and Range"],
+                        ["`c.sse(topic, count)`", "Streams Server-Sent Events directly to `clientFd`"]
+                    ]
+                }
+            },
+            {
+                id: "locals-config",
+                heading: "Passing State with Locals & App Config",
+                body: "Share authenticated caller metadata from `@middleware` to handlers with `c.setLocal()` / `c.local()`, and read app-wide settings configured via `app.set(key, val)` using `c.config()`.",
+                codeTitle: "locals_config.up",
+                codeLang: "up",
+                code: `@middleware("tenant")
+func attachTenant(c: Context) -> nil {
+    tenant = c.headerOr("x-tenant-id", c.config("default_tenant", "public"))
+    c.setLocal("tenant", tenant)
+}
+
+@get("/api/whoami")
+@middleware("tenant")
+func whoami(c: Context) -> nil {
+    c.json("{\\"tenant\\":\\"" + c.local("tenant", "public") + "\\"}")
+}`
+            }
+        ]
+    },
+    {
         slug: "routing",
         group: "Core Framework",
         title: "Routing & @route.group",
@@ -501,6 +579,61 @@ rec = pipe.runAfter(ctx, len(ctx.res.body))
 # Inspect telemetry with upquery helpers
 slow = pipe.slowestRequests(5000, 10)
 errs = pipe.errorPaths()`
+            }
+        ]
+    },
+    {
+        slug: "error-handling",
+        group: "Core Framework",
+        title: "Error Handling & Validation",
+        subtitle: "c.abort(), c.setError(), @interceptor.onError, body limits",
+        description: "Return consistent JSON errors, enforce payload limits, and centralize failure recovery across route groups using `c.abort()` and `@interceptor` hooks.",
+        editUrl: "https://github.com/KennethanCeyer/uplift/edit/main/docs/guides/routing_and_middleware.md",
+        sections: [
+            {
+                id: "abort-vs-error",
+                heading: "Short-Circuiting with c.abort() vs c.setError()",
+                body: "Use `c.abort(status, jsonBody)` inside `@middleware` or handlers when you want to halt downstream execution immediately (for example `400`, `401`, or `403`). Use `c.setError(msg)` to signal an unexpected failure so outer `@interceptor.onError(c)` hooks can map it into a uniform error envelope.",
+                codeTitle: "errors.up",
+                codeLang: "up",
+                simPreset: "pay_error",
+                code: `@interceptor("envelope")
+class ErrorEnvelope {
+    func onError(c: Context) -> nil {
+        msg = c.error()
+        c.clearError()
+         .status(502)
+         .setHeader("X-Error-Recovered", "true")
+         .json("{\\"ok\\":false,\\"error\\":\\"" + msg + "\\"}")
+    }
+}
+
+@post("/api/pay")
+@intercept("envelope")
+func charge(c: Context) -> nil {
+    body = c.jsonBody()
+    if body.getInt("amount", 0) <= 0 {
+        c.abort(400, "{\\"ok\\":false,\\"error\\":\\"amount must be positive\\"}")
+        return
+    }
+    # Simulate upstream failure recovered by ErrorEnvelope.onError
+    c.setError("gateway_timeout")
+}`
+            },
+            {
+                id: "limits-and-guards",
+                heading: "Payload Limits, Security Headers & Rate Limits",
+                body: "Protect public endpoints from oversized bodies, brute-force bursts, and common browser attacks at the `UpliftApp` builder layer.",
+                table: {
+                    headers: ["Protection", "Configuration", "Failure Response"],
+                    rows: [
+                        ["Max Body Size", "`app.maxBody(1048576)` (1 MiB default)", "`413 Payload Too Large`"],
+                        ["Rate Limiting", "`app.useRateLimit(120, 60000)` or `@rateLimit(60)`", "`429 Too Many Requests`"],
+                        ["CORS Preflight", "`app.useCors(\"https://app.example.com\")`", "Automatic `204` on `OPTIONS`"],
+                        ["Security Headers", "`app.useSecurityHeaders()`", "HSTS, `nosniff`, `X-Frame-Options: DENY`"],
+                        ["Malformed Method / Path", "Built-in `Router` + `http_parser`", "`400`, `404`, or `405 Method Not Allowed`"]
+                    ]
+                }
             }
         ]
     },
@@ -1107,6 +1240,57 @@ test "stubbed upstream responses" {
                         ["TestRouterHarness", "Router & Middleware", "`.assertMatches`, `.assertNotFound`, `.assertMethodNotAllowed`, `.runMiddleware`"]
                     ]
                 }
+            }
+        ]
+    },
+    {
+        slug: "deployment-cli",
+        group: "Security, API & Testing",
+        title: "CLI & Production Deployment",
+        subtitle: "uplift CLI, TLS reverse proxies, env vars, and SIGTERM",
+        description: "Run `uplift` via its standalone CLI or compiled `-O3` native binary behind nginx or Caddy with graceful connection draining.",
+        editUrl: "https://github.com/KennethanCeyer/uplift/edit/main/docs/GETTING_STARTED.md",
+        sections: [
+            {
+                id: "cli-commands",
+                heading: "uplift CLI Subcommands",
+                body: "The standalone `uplift` binary includes subcommands for serving HTTP/WS/SSE traffic, running the stdio MCP server, inspecting routes, and exporting OpenAPI specs.",
+                table: {
+                    headers: ["Command", "Purpose"],
+                    rows: [
+                        ["`uplift serve --host 127.0.0.1 --port 8080 --workers 4`", "Launch multi-worker HTTP/WS/SSE/OpenAPI server"],
+                        ["`uplift serve --static ./dist`", "Serve static files with kernel `sendfile(2)` and ETag 304"],
+                        ["`uplift mcp`", "Run the built-in MCP 2025-03-26 server over stdio"],
+                        ["`uplift routes`", "Print compiled route table with methods and tags"],
+                        ["`uplift openapi`", "Emit the generated OpenAPI 3.1.0 JSON document to stdout"],
+                        ["`uplift version`", "Print version and runtime target information"]
+                    ]
+                }
+            },
+            {
+                id: "reverse-proxy-tls",
+                heading: "HTTPS / TLS Termination (Caddy & nginx)",
+                body: "`uplift` focuses on raw plaintext HTTP/1.1, WebSocket, and SSE throughput. Terminate public TLS in Caddy, nginx, or Envoy and proxy over loopback.",
+                codeTitle: "Caddyfile",
+                codeLang: "bash",
+                code: `api.example.com {
+    reverse_proxy 127.0.0.1:8080 {
+        flush_interval -1
+    }
+}`
+            },
+            {
+                id: "build-and-signals",
+                heading: "Production Binary & Graceful Shutdown",
+                body: "Compile your application with `-O3`, inject a 32-byte random `UPLIFT_JWT_SECRET`, and send `SIGTERM` during rolling deploys so `uplift` drains active sockets via `eventfd` without dropping in-flight requests.",
+                codeTitle: "shell",
+                codeLang: "bash",
+                code: `# Compile standalone native release binary
+up build main.up -O3 -o ./dist/api-server
+
+# Run with production JWT secret
+export UPLIFT_JWT_SECRET="$(openssl rand -hex 32)"
+./dist/api-server`
             }
         ]
     }

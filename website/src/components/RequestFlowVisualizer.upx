@@ -4,30 +4,30 @@ const STAGES = [
     {
         id: "dispatch",
         num: "01",
-        title: "Even 1/N SO_REUSEPORT dispatch",
-        note: "Acceptor fans incoming sockets round-robin into lock-free per-worker epoll queues.",
+        title: "Balanced worker dispatch",
+        note: "Acceptor fans sockets evenly across lock-free per-worker epoll queues.",
         code: "UpliftApp().workers(4).listen(\"127.0.0.1\", 8080)"
     },
     {
         id: "parse",
         num: "02",
-        title: "Zero-copy StrSpan parse & O(1) routing",
-        note: "Headers and :param segments slice directly into the read buffer and jump via LLVM switch.",
+        title: "Zero-copy parse & O(1) dispatch",
+        note: "Headers and :params slice straight into the socket buffer via StrSpan.",
         code: "@get(\"/api/v1/tasks/:id\") -> reflect.invokeId()"
     },
     {
         id: "onion",
         num: "03",
-        title: "Reverse-onion middleware & interceptors",
-        note: "@before and @middleware guard ingress; @intercept.after/error unwind inner-to-outer.",
+        title: "Onion middleware & recovery",
+        note: "@middleware guards ingress; @interceptor unwinds responses and errors.",
         code: "@middleware(\"auth\") @intercept(\"envelope\")"
     },
     {
         id: "teardown",
         num: "04",
-        title: "Vectored writev2 & 0 ms scope teardown",
-        note: "Headers and body flush in one syscall; lexical scope exit frees request buffers immediately.",
-        code: "res.writeToFd(fd)  # 4.68 MB flat RSS, 0 ms GC"
+        title: "Vectored flush & 0 ms teardown",
+        note: "Headers and body flush in one writev2 syscall; lexical scope frees memory.",
+        code: "res.writeToFd(fd)  # 4.68 MB flat RSS"
     }
 ]
 
@@ -35,6 +35,11 @@ func clamp01(v) {
     if v < 0 { return 0 }
     if v > 1 { return 1 }
     return v
+}
+
+func cubicPoint(t, p0, p1, p2, p3) {
+    const u = 1 - t
+    return u * u * u * p0 + 3 * u * u * t * p1 + 3 * u * t * t * p2 + t * t * t * p3
 }
 
 export func RequestFlowVisualizer() {
@@ -47,6 +52,7 @@ export func RequestFlowVisualizer() {
 
         const update = () => {
             rafId = 0
+            if window.innerWidth <= 1024 { return }
             const el = trackRef.current
             if !el { return }
             const rect = el.getBoundingClientRect()
@@ -67,7 +73,7 @@ export func RequestFlowVisualizer() {
 
         update()
         window.addEventListener("scroll", onScroll, { passive: true })
-        window.addEventListener("resize", onScroll)
+        window.addEventListener("resize", onScroll, { passive: true })
         return () => {
             if rafId { window.cancelAnimationFrame(rafId) }
             window.removeEventListener("scroll", onScroll)
@@ -82,6 +88,7 @@ export func RequestFlowVisualizer() {
         const targetP = idx * 0.25 + 0.12
         setProgress(targetP)
         if typeof window === "undefined" || !trackRef.current { return }
+        if window.innerWidth <= 1024 { return }
         const el = trackRef.current
         const scrollable = el.offsetHeight - window.innerHeight
         if scrollable > 40 {
@@ -92,7 +99,6 @@ export func RequestFlowVisualizer() {
 
     const activeStage = STAGES[stageIdx]
 
-    // Stage 01: worker load balancing
     const distT = stageIdx === 0 ? stageLocal : 1
     const workerConns = [
         Math.round(4 + distT * 12),
@@ -101,21 +107,18 @@ export func RequestFlowVisualizer() {
         Math.round(5 + distT * 11)
     ]
 
-    // Stage 02: StrSpan slice highlight progression
     const parseT = stageIdx < 1 ? 0 : (stageIdx === 1 ? stageLocal : 1)
     const activeTokenIdx = Math.min(3, Math.floor(parseT * 4))
 
-    // Stage 03: Onion ring progression
     const onionT = stageIdx < 2 ? 0 : (stageIdx === 2 ? stageLocal : 1)
     const onionActive = Math.min(5, Math.floor(onionT * 6))
 
-    // Stage 04: Teardown & flat RSS line
     const tearT = stageIdx < 3 ? 0 : stageLocal
 
     const parseSlices = [
         { label: "METHOD", slice: "GET", offset: "0..3" },
-        { label: "STATIC PREFIX", slice: "/api/v1/tasks/", offset: "4..18" },
-        { label: ":id PARAM", slice: "42", offset: "18..20" },
+        { label: "PREFIX", slice: "/api/v1/tasks/", offset: "4..18" },
+        { label: ":id", slice: "42", offset: "18..20" },
         { label: "QUERY", slice: "format=compact", offset: "21..35" }
     ]
 
@@ -131,7 +134,7 @@ export func RequestFlowVisualizer() {
     return <section className="section flow-scroll-section" ref={trackRef} aria-label="Request lifecycle visualization">
         <div className="container flow-sticky-shell">
             <div className="flow-head">
-                <p className="section-eyebrow">Inside the Web Runtime</p>
+                <p className="section-eyebrow">Runtime Pipeline</p>
                 <h2 className="section-title">95,801 req/s. Zero garbage collection.</h2>
             </div>
 
@@ -162,27 +165,35 @@ export func RequestFlowVisualizer() {
 
                     <div className="flow-visual">
                         {stageIdx === 0 && <div>
-                            <svg viewBox="0 0 520 220" className="flow-svg" role="img" aria-label="Four epoll worker loops receiving balanced connections">
-                                <rect x="10" y="76" width="112" height="66" rx="4" className="flow-svg-box" />
+                            <svg viewBox="0 0 520 220" className="flow-svg" role="img" aria-label="Four epoll worker loops receiving balanced connections via curved arrows">
+                                <defs>
+                                    <marker id="uplift-flow-arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+                                        <path d="M 1.5 1.5 L 8.5 5 L 1.5 8.5" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" />
+                                    </marker>
+                                </defs>
+                                <rect x="10" y="76" width="112" height="66" rx="6" className="flow-svg-box" />
                                 <text x="24" y="104" className="flow-svg-title">Acceptor</text>
                                 <text x="24" y="124" className="flow-svg-label">asyncio.fdq</text>
 
                                 {[0, 1, 2, 3].map((lane) => {
                                     const y = 20 + lane * 48
-                                    const barW = Math.round((workerConns[lane] / 16) * 200)
-                                    const dotX = 122 + ((distT * 1.6 + lane * 0.22) % 1) * 76
-                                    const dotY = 109 + (y + 12 - 109) * ((distT * 1.6 + lane * 0.22) % 1)
+                                    const endY = y + 12
+                                    const barW = Math.round((workerConns[lane] / 16) * 196)
+                                    const t = (distT * 1.45 + lane * 0.23) % 1
+                                    const dotX = cubicPoint(t, 122, 166, 162, 204)
+                                    const dotY = cubicPoint(t, 109, 109, endY, endY)
+                                    const curveD = "M 122 109 C 166 109, 162 " + endY + ", 204 " + endY
                                     return <g key={lane}>
-                                        <line x1="122" y1="109" x2="206" y2={y + 12} className="flow-svg-wire" />
-                                        <circle cx={dotX} cy={dotY} r="4" className="flow-svg-dot" />
-                                        <text x="214" y={y + 16} className="flow-svg-label">W{lane}</text>
-                                        <rect x="244" y={y} width="204" height="24" rx="3" className="flow-svg-track" />
-                                        <rect x="244" y={y} width={barW} height="24" rx="3" className="flow-svg-bar" />
-                                        <text x="458" y={y + 16} className="flow-svg-val">{workerConns[lane]} fds</text>
+                                        <path d={curveD} className="flow-svg-curve" markerEnd="url(#uplift-flow-arrow)" />
+                                        <circle cx={dotX} cy={dotY} r="3.5" className="flow-svg-dot" />
+                                        <text x="216" y={y + 16} className="flow-svg-label">W{lane}</text>
+                                        <rect x="246" y={y} width="200" height="24" rx="4" className="flow-svg-track" />
+                                        <rect x="246" y={y} width={barW} height="24" rx="4" className="flow-svg-bar" />
+                                        <text x="456" y={y + 16} className="flow-svg-val">{workerConns[lane]} fds</text>
                                     </g>
                                 })}
                             </svg>
-                            <div className="flow-caption tnum">Exact 1/4 connection split | Batched eventfd wakeups | Zero single-core WebSocket skew</div>
+                            <div className="flow-caption tnum">1/4 round-robin split | Batched eventfd wakeups | Zero single-core skew</div>
                         </div>}
 
                         {stageIdx === 1 && <div className="flow-parse-view">
@@ -199,7 +210,7 @@ export func RequestFlowVisualizer() {
                                     <code className="flow-slice-val">{sl.slice}</code>
                                 </div>)}
                             </div>
-                            <div className="flow-caption tnum">StrSpan readN() slices verified at compile time -> O(1) LLVM switch jump table</div>
+                            <div className="flow-caption tnum">StrSpan slices verified at compile time -> O(1) LLVM jump table</div>
                         </div>}
 
                         {stageIdx === 2 && <div className="flow-onion-view">
@@ -212,31 +223,38 @@ export func RequestFlowVisualizer() {
                                         <span className="flow-onion-num tnum">0{oIdx + 1}</span>
                                         <code className="flow-onion-name">{name}</code>
                                         <span className="flow-onion-dir tnum">
-                                            {oIdx < 3 ? "ingress ->" : oIdx === 3 ? "handler" : "<- unwind"}
+                                            {oIdx < 3 ? "ingress" : oIdx === 3 ? "handler" : "unwind"}
                                         </span>
                                     </div>
                                 })}
                             </div>
-                            <div className="flow-caption tnum">c.abort() short-circuits safely | c.fail() invokes @intercept.error in reverse onion order</div>
+                            <div className="flow-caption tnum">c.abort() short-circuits safely | c.fail() unwinds @interceptor.onError</div>
                         </div>}
 
                         {stageIdx === 3 && <div>
                             <svg viewBox="0 0 520 220" className="flow-svg" role="img" aria-label="Flat 4.68 MB RSS and 0 ms GC pause time compared against GC spikes">
+                                <defs>
+                                    <marker id="uplift-teardown-arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto">
+                                        <path d="M 1.5 1.5 L 8.5 5 L 1.5 8.5" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" />
+                                    </marker>
+                                </defs>
                                 <text x="14" y="24" className="flow-svg-label">Memory Profile Under 10,000 Keep-Alive Requests (C=64)</text>
-                                <rect x="14" y="40" width="236" height="58" rx="4" className="flow-svg-box" />
+                                <rect x="14" y="40" width="218" height="58" rx="6" className="flow-svg-box" />
                                 <text x="28" y="64" className="flow-svg-title">writev2Fd + sendfile(2)</text>
-                                <text x="28" y="84" className="flow-svg-label">1 vectored flush · 93.0 us p50</text>
+                                <text x="28" y="84" className="flow-svg-label">1 vectored flush, 93 us p50</text>
 
-                                <rect x="268" y="40" width="236" height="58" rx="4" className="flow-svg-box" />
-                                <text x="282" y="64" className="flow-svg-title">Lexical Scope Exit {"}"}</text>
-                                <text x="282" y="84" className="flow-svg-label">4.68 -> 4.68 -> 4.68 MB RSS</text>
+                                <path d="M 232 69 C 254 69, 256 69, 282 69" className="flow-svg-curve" markerEnd="url(#uplift-teardown-arrow)" />
 
-                                <line x1="14" y1="122" x2="504" y2="122" className="flow-svg-wire" />
-                                <path d="M 14 174 L 94 174 L 114 136 L 134 174 L 254 174 L 278 130 L 302 174 L 414 174 L 434 142 L 454 174 L 504 174" fill="none" className="flow-svg-gc" />
+                                <rect x="286" y="40" width="218" height="58" rx="6" className="flow-svg-box" />
+                                <text x="300" y="64" className="flow-svg-title">Lexical Scope Exit {"}"}</text>
+                                <text x="300" y="84" className="flow-svg-label">4.68 -> 4.68 -> 4.68 MB RSS</text>
+
+                                <line x1="14" y1="120" x2="504" y2="120" className="flow-svg-divider" />
+                                <path d="M 14 174 C 66 174, 88 174, 96 174 C 106 174, 108 136, 116 136 C 124 136, 126 174, 136 174 C 188 174, 244 174, 256 174 C 266 174, 268 130, 278 130 C 288 130, 290 174, 300 174 C 350 174, 404 174, 414 174 C 424 174, 426 142, 434 142 C 442 142, 444 174, 454 174 L 504 174" fill="none" className="flow-svg-gc-smooth" />
                                 <line x1="14" y1="184" x2={14 + Math.round(490 * Math.max(0.18, tearT))} y2="184" className="flow-svg-flat" />
-                                <text x="14" y="208" className="flow-svg-label">uplift scope teardown: 0 ms pause (solid) vs managed GC pauses (dashed)</text>
+                                <text x="14" y="208" className="flow-svg-label">uplift scope teardown: 0 ms pause (solid) vs managed GC pauses (muted curve)</text>
                             </svg>
-                            <div className="flow-caption tnum">0 KB heap growth across REST, File Serving, SSE, and WebSocket bursts</div>
+                            <div className="flow-caption tnum">0 KB heap growth across REST, static files, SSE, and WebSockets</div>
                         </div>}
                     </div>
                 </div>

@@ -1,11 +1,48 @@
+import { useState } from 'react'
 import { CodeBlock } from '../components/CodeBlock.upx'
+
+const INSTALL_TABS = [
+    {
+        id: "cli",
+        label: "CLI (curl)",
+        title: "shell",
+        lang: "bash",
+        code: `curl -fsSL https://raw.githubusercontent.com/KennethanCeyer/uplift/main/install.sh | sh
+uplift serve --host 127.0.0.1 --port 8080 --workers 4`
+    },
+    {
+        id: "wget",
+        label: "CLI (wget)",
+        title: "shell",
+        lang: "bash",
+        code: `wget -qO- https://raw.githubusercontent.com/KennethanCeyer/uplift/main/install.sh | sh
+uplift serve --host 127.0.0.1 --port 8080 --workers 4`
+    },
+    {
+        id: "pkg",
+        label: "up pkg",
+        title: "shell",
+        lang: "bash",
+        code: `up pkg add uplift github.com/KennethanCeyer/uplift@v0.1.0
+up pkg install`
+    },
+    {
+        id: "source",
+        label: "From Source",
+        title: "shell",
+        lang: "bash",
+        code: `git clone https://github.com/KennethanCeyer/uplift.git
+cd uplift
+up build -O3 -o ~/.local/bin/uplift src/main.up`
+    }
+]
 
 const FIRST_APP = `import UpliftApp from uplift.app.app
 import Context from uplift.app.context
 
-@get("/health")
-func health(c: Context) -> nil {
-    c.json("{\\"status\\":\\"ok\\"}")
+@get("/api/tasks/:id")
+func getTask(c: Context) -> nil {
+    c.json("{\\"id\\":\\"" + c.param("id") + "\\",\\"status\\":\\"open\\"}")
 }
 
 func main() {
@@ -17,85 +54,64 @@ func main() {
 }`
 
 export func InstallPage({ navigate }) {
+    const [tabId, setTabId] = useState("cli")
+
     const go = (e, path) => {
         e.preventDefault()
         navigate(path)
+    }
+
+    let current = INSTALL_TABS[0]
+    for (let i = 0; i < INSTALL_TABS.length; i = i + 1) {
+        if INSTALL_TABS[i].id === tabId {
+            current = INSTALL_TABS[i]
+            break
+        }
     }
 
     return <div className="section">
         <div className="container" style={{ maxWidth: "820px" }}>
             <p className="section-eyebrow">Install</p>
             <h1 className="section-title">Install uplift</h1>
-            <p className="section-lead">
-                Run the standalone uplift CLI binary in one command or add the uplift web framework to any up project via up pkg.
-            </p>
+            <p className="section-lead">Single native binary or up package. Zero runtime dependencies.</p>
 
-            <h2 style={{ fontSize: "20px", marginTop: "32px" }}>1. Install the uplift CLI (v0.1.0)</h2>
-            <p style={{ color: "var(--text-secondary)" }}>
-                Download the prebuilt native binary onto your <code>PATH</code> using <code>curl</code> or <code>wget</code>:
-            </p>
-            <CodeBlock
-                title="curl"
-                lang="bash"
-                code="curl -fsSL https://raw.githubusercontent.com/KennethanCeyer/uplift/main/install.sh | sh"
-            />
-            <CodeBlock
-                title="wget"
-                lang="bash"
-                code="wget -qO- https://raw.githubusercontent.com/KennethanCeyer/uplift/main/install.sh | sh"
-            />
-            <p style={{ color: "var(--text-secondary)", fontSize: "14px" }}>
-                Set <code>UPLIFT_VERSION</code> (for example <code>UPLIFT_VERSION=v0.1.0</code>) or <code>UPLIFT_INSTALL_DIR</code> to pin a release or pick a custom bin directory. Once installed, start a multi-worker server immediately:
-            </p>
-            <CodeBlock
-                title="shell"
-                lang="bash"
-                code={`uplift serve --host 127.0.0.1 --port 8080 --workers 4 --static ./public\n\n# Or launch the built-in stdio MCP server for local AI agents\nuplift mcp`}
-            />
+            <div className="install-tabs" role="tablist" aria-label="Install methods">
+                {INSTALL_TABS.map((t) => <button
+                    key={t.id}
+                    type="button"
+                    role="tab"
+                    aria-selected={tabId === t.id}
+                    className={tabId === t.id ? "install-tab is-active" : "install-tab"}
+                    onClick={() => setTabId(t.id)}
+                >
+                    {t.label}
+                </button>)}
+            </div>
+            <CodeBlock title={current.title} lang={current.lang} code={current.code} />
 
-            <h2 style={{ fontSize: "20px", marginTop: "40px" }}>2. Add uplift to an up Web App</h2>
-            <p style={{ color: "var(--text-secondary)" }}>
-                Inside your <code>up</code> project directory, add and resolve <code>uplift</code> with <code>up pkg</code>:
-            </p>
-            <CodeBlock
-                title="shell"
-                lang="bash"
-                code={`up pkg add uplift github.com/KennethanCeyer/uplift@v0.1.0\nup pkg install`}
-            />
-            <p style={{ color: "var(--text-secondary)", fontSize: "14px" }}>
-                This writes the dependency into <code>upkg.toml</code> and locks the exact revision in <code>up.lock</code>:
-            </p>
-            <CodeBlock
-                title="upkg.toml"
-                lang="toml"
-                code={`[dependencies]\nuplift = "github.com/KennethanCeyer/uplift@v0.1.0"`}
-            />
-
-            <h2 style={{ fontSize: "20px", marginTop: "40px" }}>3. Start Your First Server</h2>
-            <p style={{ color: "var(--text-secondary)" }}>
-                Create <code>main.up</code>, run it with <code>up run main.up</code>, and open <code>http://127.0.0.1:8080/docs</code> for the interactive OpenAPI 3.1.0 explorer:
-            </p>
+            <h2 style={{ fontSize: "20px", marginTop: "36px", marginBottom: "12px" }}>First Server</h2>
             <CodeBlock title="main.up" lang="up" code={FIRST_APP} />
             <CodeBlock
                 title="shell"
                 lang="bash"
-                code={`up run main.up\ncurl -s http://127.0.0.1:8080/health`}
+                code={`up run main.up
+curl -s http://127.0.0.1:8080/api/tasks/42`}
             />
 
             <div className="note-box">
-                <strong>TLS Deployment Note:</strong> <code>uplift</code> does not terminate TLS/HTTPS directly. Place <code>uplift</code> behind a TLS-terminating reverse proxy such as nginx, Caddy, or Envoy whenever serving traffic outside localhost.
+                <strong>HTTPS / TLS:</strong> Place <code>uplift</code> behind nginx, Caddy, or Envoy in production. See the <a href="/docs/deployment-cli" className="inline-link" onClick={(e) => go(e, "/docs/deployment-cli")}>CLI &amp; Deployment guide</a> for reverse proxy configs.
             </div>
 
-            <div className="btn-row" style={{ marginTop: "32px" }}>
+            <div className="btn-row" style={{ marginTop: "28px" }}>
                 <a href="/docs/quickstart" className="btn-primary" onClick={(e) => go(e, "/docs/quickstart")}>
-                    <span>Follow Quickstart Guide</span>
+                    <span>Quickstart</span>
                     <i className="ri-arrow-right-line" aria-hidden="true" />
                 </a>
                 <a href="/reference" className="btn-secondary" onClick={(e) => go(e, "/reference")}>
-                    <span>Browse API Reference</span>
+                    <span>API Reference</span>
                 </a>
                 <a href="/playground" className="btn-secondary" onClick={(e) => go(e, "/playground")}>
-                    <span>Open Playground</span>
+                    <span>Playground</span>
                 </a>
             </div>
         </div>

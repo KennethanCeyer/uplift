@@ -1,0 +1,461 @@
+import { useEffect, useRef, useState } from 'react'
+import { highlightCode } from './CodeBlock.upx'
+import { OpenApiPreview } from './OpenApiPreview.upx'
+
+const TOUR_CHAPTERS = [
+    {
+        id: "routes",
+        num: "01",
+        tab: "Routes & Guards",
+        title: "Declarative routes. O(1) dispatch.",
+        summary: "Group handlers with @route.group, guard with @middleware, and recover errors with @interceptor.",
+        kind: "code",
+        file: "tasks_api.up",
+        badge: "LLVM switch",
+        code: `@interceptor("envelope")
+class ResponseEnvelope {
+    func after(c: Context) -> nil {
+        if !c.written && c.statusCode() < 300 {
+            c.json("{\\"ok\\":true,\\"data\\":" + c.responseBody() + "}")
+        }
+    }
+    func onError(c: Context) -> nil {
+        c.clearError().status(502).json("{\\"ok\\":false,\\"error\\":\\"" + c.error() + "\\"}")
+    }
+}
+
+@route.group("/api/v1/tasks", tag = "tasks")
+@middleware("auth")
+@intercept("envelope")
+class TasksRoutes {
+    @get("/:id")
+    @apiSummary("Get task by ID")
+    func getOne(c: Context) -> nil {
+        c.json("{\\"id\\":\\"" + c.param("id") + "\\",\\"status\\":\\"open\\"}")
+    }
+}`,
+        callouts: [
+            {
+                id: "intercept",
+                side: "left",
+                topPct: 14,
+                lx: 198, ly: 96, ax: 248, ay: 86,
+                badge: "@interceptor",
+                title: "Onion Error Recovery",
+                desc: "Wraps responses in after() and catches handler failures in onError()."
+            },
+            {
+                id: "group",
+                side: "left",
+                topPct: 58,
+                lx: 198, ly: 320, ax: 248, ay: 304,
+                badge: "@route.group",
+                title: "Nested Prefixes",
+                desc: "Share path prefixes, auth guards, and rate limits across controllers."
+            },
+            {
+                id: "dispatch",
+                side: "right",
+                topPct: 34,
+                lx: 918, ly: 204, ax: 842, ay: 356,
+                badge: "O(1) invokeId",
+                title: "Zero Reflection Cost",
+                desc: "Annotations compile into a static LLVM jump table at build time."
+            }
+        ]
+    },
+    {
+        id: "openapi",
+        num: "02",
+        tab: "OpenAPI /docs",
+        title: "Interactive /docs built in.",
+        summary: "One .useOpenApi() call serves OpenAPI 3.1.0 JSON and a live Try-It-Out console with zero CDN.",
+        kind: "openapi",
+        file: "GET /docs",
+        badge: "OpenAPI 3.1.0",
+        callouts: [
+            {
+                id: "spec",
+                side: "left",
+                topPct: 16,
+                lx: 198, ly: 106, ax: 268, ay: 112,
+                badge: "JSON Schema 2020-12",
+                title: "Compiled Spec",
+                desc: "Emits /openapi.json directly from @apiSummary and @apiSchema."
+            },
+            {
+                id: "auth",
+                side: "right",
+                topPct: 16,
+                lx: 918, ly: 106, ax: 842, ay: 104,
+                badge: "HS256 + OAuth",
+                title: "Built-In Authorize",
+                desc: "Mint demo tokens or paste a Bearer JWT right inside the console."
+            },
+            {
+                id: "try",
+                side: "right",
+                topPct: 58,
+                lx: 918, ly: 324, ax: 842, ay: 312,
+                badge: "Zero CDN",
+                title: "Live Try-It-Out",
+                desc: "Edit params, fire live requests, and copy cURL without Swagger CDN."
+            }
+        ]
+    },
+    {
+        id: "realtime",
+        num: "03",
+        tab: "WebSockets & SSE",
+        title: "Rooms, casts, and topic streams.",
+        summary: "RFC 6455 WsHub and SseBroker ship natively with deterministic with / out {} cleanup.",
+        kind: "realtime",
+        file: "WS /chat + SSE /events",
+        badge: "115k msg/s",
+        callouts: [
+            {
+                id: "hub",
+                side: "left",
+                topPct: 18,
+                lx: 198, ly: 118, ax: 274, ay: 184,
+                badge: "WsHub",
+                title: "7 Cast Modes",
+                desc: "Unicast, roomcast, roomcastOthers, and broadcast from one frame."
+            },
+            {
+                id: "raii",
+                side: "left",
+                topPct: 60,
+                lx: 198, ly: 334, ax: 274, ay: 320,
+                badge: "with / out {}",
+                title: "Leak-Free Cleanup",
+                desc: "Disconnects remove room memberships automatically on scope exit."
+            },
+            {
+                id: "sse",
+                side: "right",
+                topPct: 32,
+                lx: 918, ly: 198, ax: 866, ay: 222,
+                badge: "Last-Event-ID",
+                title: "SSE Replay Buffer",
+                desc: "Reconnecting clients resume missed topic events with zero drops."
+            }
+        ]
+    },
+    {
+        id: "testing",
+        num: "04",
+        tab: "Zero-Socket Tests",
+        title: "Test routes and JWT in memory.",
+        summary: "Run full HTTP requests, auth scopes, and JSON assertions with TestApp without opening a port.",
+        kind: "code",
+        file: "app_test.up",
+        badge: "0 sockets",
+        code: `import mock
+import UpliftApp from uplift.app.app
+import JwtConfig, JwtService from uplift.security.jwt
+import TestApp from uplift.testing.testing
+
+test "in-process routes and JWT authentication" {
+    app = UpliftApp()
+    jwt = JwtService(JwtConfig("test-secret-32-bytes-minimum-ok!", "https://api.local", "uplift-api"))
+
+    with mock.fn("app.requests") as spy {
+        TestApp(app)
+            .withMock(spy)
+            .get("/api/me")
+            .assertUnauthorized()
+
+        TestApp(app)
+            .withJwt(jwt, "user:ada", "read write")
+            .get("/api/me")
+            .assertOk()
+            .assertJsonPathStr("sub", "user:ada")
+    }
+}`,
+        callouts: [
+            {
+                id: "mem",
+                side: "left",
+                topPct: 18,
+                lx: 198, ly: 118, ax: 268, ay: 132,
+                badge: "TestApp(app)",
+                title: "Zero Port Binding",
+                desc: "Dispatches straight through AppEngine in sub-millisecond tests."
+            },
+            {
+                id: "jwt",
+                side: "left",
+                topPct: 60,
+                lx: 198, ly: 330, ax: 268, ay: 300,
+                badge: ".withJwt()",
+                title: "Signed Test Tokens",
+                desc: "Mints real HS256 Bearer headers with custom subjects and scopes."
+            },
+            {
+                id: "assert",
+                side: "right",
+                topPct: 40,
+                lx: 918, ly: 232, ax: 842, ay: 348,
+                badge: "Fluent Asserts",
+                title: "JSON Path Checks",
+                desc: "Chain status, header, and nested JSON assertions cleanly."
+            }
+        ]
+    }
+]
+
+func clamp01(v) {
+    if v < 0 { return 0 }
+    if v > 1 { return 1 }
+    return v
+}
+
+func computeStagePose(progress, chapterCount) {
+    const seg = progress * chapterCount
+    const idx = Math.min(chapterCount - 1, Math.floor(seg))
+    const localT = clamp01(seg - idx)
+    const transitionWave = Math.sin(localT * Math.PI)
+    const popImpulse = Math.pow(Math.sin(Math.min(1, localT * 2.1) * Math.PI), 1.4) * (localT < 0.48 ? 1 : 0)
+    const dir = (idx % 2 === 0) ? 1 : -1
+
+    return {
+        rx: (1.8 + popImpulse * 3.2) * (1 - localT * 0.35),
+        ry: dir * (1.4 + popImpulse * 3.8) * (1 - localT * 0.45),
+        ty: 5 - transitionWave * 7 - popImpulse * 5,
+        tz: popImpulse * 18 + transitionWave * 6,
+        sc: 0.99 + popImpulse * 0.02 + transitionWave * 0.008
+    }
+}
+
+func curvedArrowPath(c) {
+    const midX = Math.round((c.lx + c.ax) / 2)
+    return "M " + c.lx + " " + c.ly + " C " + midX + " " + c.ly + ", " + midX + " " + c.ay + ", " + c.ax + " " + c.ay
+}
+
+func RealtimeStageWidget() {
+    const [pulseCount, setPulseCount] = useState(1)
+    const [mode, setMode] = useState("ws")
+
+    const events = mode === "ws"
+        ? [
+            "roomcastOthers(\"lobby\") -> 3 peers (110 us)",
+            "unicastEvent(\"ada\", \"ack\") -> 1 peer (42 us)",
+            "out {} -> left #lobby cleanly"
+        ]
+        : [
+            "id: " + (40 + pulseCount) + " | event: order.updated",
+            "data: {\"orderId\":\"ord_" + (40 + pulseCount) + "\",\"status\":\"shipped\"}",
+            "replay: Last-Event-ID caught up 2 clients"
+        ]
+
+    return <div className="ul-rt-widget">
+        <div className="ul-rt-bar">
+            <div className="ul-rt-tabs" role="tablist" aria-label="Realtime protocol">
+                <button type="button" role="tab" aria-selected={mode === "ws"} className={mode === "ws" ? "ul-rt-tab is-active" : "ul-rt-tab"} onClick={() => setMode("ws")}>
+                    WsHub Rooms
+                </button>
+                <button type="button" role="tab" aria-selected={mode === "sse"} className={mode === "sse" ? "ul-rt-tab is-active" : "ul-rt-tab"} onClick={() => setMode("sse")}>
+                    SseBroker Topics
+                </button>
+            </div>
+            <button type="button" className="code-action-btn" onClick={() => setPulseCount((n) => n + 1)}>
+                <i className="ri-send-plane-line" aria-hidden="true" />
+                <span>{mode === "ws" ? "Emit Frame" : "Publish Event"}</span>
+            </button>
+        </div>
+
+        <svg viewBox="0 0 560 190" className="ul-rt-svg" role="img" aria-label="Curved arrows fanning real-time events from hub to clients">
+            <defs>
+                <marker id="ul-rt-arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto">
+                    <path d="M 1.5 1.5 L 8.5 5 L 1.5 8.5" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" />
+                </marker>
+            </defs>
+            <rect x="18" y="62" width="146" height="66" rx="6" className="flow-svg-box" />
+            <text x="34" y="90" className="flow-svg-title">{mode === "ws" ? "WsHub" : "SseBroker"}</text>
+            <text x="34" y="110" className="flow-svg-label">{mode === "ws" ? "room: #lobby" : "topic: orders"}</text>
+
+            {[
+                { label: "peer: ada", meta: mode === "ws" ? "ws fd=14" : "id=" + (40 + pulseCount), y: 24 },
+                { label: "peer: lin", meta: mode === "ws" ? "ws fd=18" : "id=" + (40 + pulseCount), y: 80 },
+                { label: "peer: kai", meta: mode === "ws" ? "ws fd=21" : "replayed", y: 136 }
+            ].map((peer, idx) => {
+                const targetY = peer.y + 18
+                const pathD = "M 164 95 C 248 95, 260 " + targetY + ", 352 " + targetY
+                return <g key={peer.label + "-" + pulseCount}>
+                    <path d={pathD} className="ul-rt-curve" markerEnd="url(#ul-rt-arrow)" />
+                    <rect x="358" y={peer.y} width="184" height="36" rx="5" className="flow-svg-track" />
+                    <text x="372" y={peer.y + 22} className="flow-svg-val">{peer.label}</text>
+                    <text x="530" y={peer.y + 22} textAnchor="end" className="flow-svg-label">{peer.meta}</text>
+                </g>
+            })}
+        </svg>
+
+        <div className="ul-rt-log tnum">
+            {events.map((line, i) => <div key={i} className="ul-rt-log-line">{line}</div>)}
+        </div>
+    </div>
+}
+
+export func UpliftScrollShowcase() {
+    const trackRef = useRef(null)
+    const [progress, setProgress] = useState(0.05)
+    const [activeIdx, setActiveIdx] = useState(0)
+    const [reducedMotion, setReducedMotion] = useState(false)
+
+    useEffect(() => {
+        if typeof window === "undefined" { return }
+        const mq = window.matchMedia("(prefers-reduced-motion: reduce)")
+        setReducedMotion(mq.matches)
+
+        let rafId = 0
+        const update = () => {
+            rafId = 0
+            if window.innerWidth <= 1080 { return }
+            const el = trackRef.current
+            if !el { return }
+            const rect = el.getBoundingClientRect()
+            const scrollable = Math.max(1, rect.height - window.innerHeight)
+            const clamped = clamp01(-rect.top / scrollable)
+            setProgress(clamped)
+            const idx = Math.min(TOUR_CHAPTERS.length - 1, Math.floor(clamped * TOUR_CHAPTERS.length * 0.9999))
+            setActiveIdx(idx)
+        }
+
+        const onScroll = () => {
+            if rafId === 0 {
+                rafId = window.requestAnimationFrame(update)
+            }
+        }
+
+        update()
+        window.addEventListener("scroll", onScroll, { passive: true })
+        window.addEventListener("resize", onScroll, { passive: true })
+        return () => {
+            if rafId !== 0 { window.cancelAnimationFrame(rafId) }
+            window.removeEventListener("scroll", onScroll)
+            window.removeEventListener("resize", onScroll)
+        }
+    }, [])
+
+    const jumpTo = (idx) => {
+        setActiveIdx(idx)
+        if typeof window === "undefined" || !trackRef.current { return }
+        if window.innerWidth <= 1080 {
+            setProgress((idx + 0.3) / TOUR_CHAPTERS.length)
+            return
+        }
+        const rect = trackRef.current.getBoundingClientRect()
+        const top = rect.top + window.scrollY
+        const scrollable = Math.max(1, rect.height - window.innerHeight)
+        const targetP = (idx + 0.22) / TOUR_CHAPTERS.length
+        window.scrollTo({ top: top + Math.min(1, targetP) * scrollable, behavior: "smooth" })
+    }
+
+    const active = TOUR_CHAPTERS[activeIdx] || TOUR_CHAPTERS[0]
+    const pose = reducedMotion
+        ? { rx: 0, ry: 0, ty: 0, tz: 0, sc: 1 }
+        : computeStagePose(progress, TOUR_CHAPTERS.length)
+
+    const winTransform = "perspective(1500px) translate3d(0px, " + pose.ty.toFixed(1) + "px, " + pose.tz.toFixed(1) + "px) rotateX(" + pose.rx.toFixed(2) + "deg) rotateY(" + pose.ry.toFixed(2) + "deg) scale(" + pose.sc.toFixed(4) + ")"
+
+    const leftCallouts = active.callouts.filter((c) => c.side === "left")
+    const rightCallouts = active.callouts.filter((c) => c.side === "right")
+
+    return <section className="ul-tour-section" aria-label="Interactive framework walkthrough">
+        <div className="ul-tour-track" ref={trackRef}>
+            <div className="ul-tour-sticky">
+                <div className="container">
+                    <div className="ul-tour-top">
+                        <div>
+                            <p className="section-eyebrow tnum">{active.num} / 04</p>
+                            <h2 className="ul-tour-heading">{active.title}</h2>
+                            <p className="ul-tour-sub">{active.summary}</p>
+                        </div>
+
+                        <div className="ul-tour-nav" role="tablist" aria-label="Framework chapters">
+                            {TOUR_CHAPTERS.map((ch, idx) => <button
+                                key={ch.id}
+                                type="button"
+                                role="tab"
+                                aria-selected={idx === activeIdx}
+                                className={idx === activeIdx ? "ul-tour-tab is-active" : "ul-tour-tab"}
+                                onClick={() => jumpTo(idx)}
+                            >
+                                <span className="tnum">{ch.num}</span>
+                                <span>{ch.tab}</span>
+                            </button>)}
+                        </div>
+                    </div>
+
+                    <div className="ul-tour-rail" aria-hidden="true">
+                        <div className="ul-tour-rail-fill" style={{ width: Math.max(10, Math.round(progress * 100)) + "%" }} />
+                    </div>
+
+                    <div className="ul-tour-canvas">
+                        <div className="ul-callout-col ul-callout-left">
+                            {leftCallouts.map((c) => <div
+                                key={active.id + "-" + c.id}
+                                className="ul-callout-card"
+                                style={{ top: c.topPct + "%" }}
+                            >
+                                <span className="ul-callout-badge tnum">{c.badge}</span>
+                                <strong className="ul-callout-title">{c.title}</strong>
+                                <p className="ul-callout-desc">{c.desc}</p>
+                            </div>)}
+                        </div>
+
+                        <div className="ul-tour-center">
+                            <div className="ul-tour-window" style={{ transform: winTransform }}>
+                                <div className="ul-tour-win-bar">
+                                    <span className="ul-tour-win-cmd">
+                                        <i className="ri-code-s-slash-line" aria-hidden="true" />
+                                        <code>{active.file}</code>
+                                    </span>
+                                    <span className="ul-tour-win-mode tnum">{active.badge}</span>
+                                </div>
+                                <div className={active.kind === "openapi" ? "ul-tour-stage is-openapi" : "ul-tour-stage"}>
+                                    {active.kind === "code" && <pre className="ul-tour-code"><code>{highlightCode(active.code, "up")}</code></pre>}
+                                    {active.kind === "openapi" && <OpenApiPreview compact={true} />}
+                                    {active.kind === "realtime" && <RealtimeStageWidget />}
+                                </div>
+                            </div>
+                        </div>
+
+                        <div className="ul-callout-col ul-callout-right">
+                            {rightCallouts.map((c) => <div
+                                key={active.id + "-" + c.id}
+                                className="ul-callout-card"
+                                style={{ top: c.topPct + "%" }}
+                            >
+                                <span className="ul-callout-badge tnum">{c.badge}</span>
+                                <strong className="ul-callout-title">{c.title}</strong>
+                                <p className="ul-callout-desc">{c.desc}</p>
+                            </div>)}
+                        </div>
+
+                        <svg className="ul-leader-svg" viewBox="0 0 1120 460" preserveAspectRatio="none" aria-hidden="true">
+                            <defs>
+                                <marker id="ul-tour-arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto">
+                                    <path d="M 1.5 1.5 L 8.5 5 L 1.5 8.5" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" />
+                                </marker>
+                            </defs>
+                            {active.callouts.map((c) => <g key={active.id + "-" + c.id} className="ul-leader-group">
+                                <path d={curvedArrowPath(c)} className="ul-leader-line" markerEnd="url(#ul-tour-arrow)" />
+                                <circle cx={c.lx} cy={c.ly} r="2.4" className="ul-leader-start" />
+                            </g>)}
+                        </svg>
+                    </div>
+
+                    <div className="ul-mobile-callouts">
+                        {active.callouts.map((c) => <div key={active.id + "-m-" + c.id} className="ul-mobile-callout">
+                            <span className="ul-callout-badge tnum">{c.badge}</span>
+                            <strong className="ul-callout-title">{c.title}</strong>
+                            <p className="ul-callout-desc">{c.desc}</p>
+                        </div>)}
+                    </div>
+                </div>
+            </div>
+        </div>
+    </section>
+}

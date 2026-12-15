@@ -73,7 +73,7 @@ export func getRouteMeta(route) {
     }
     return {
         title: "uplift | Native Web Framework for up",
-        description: "The native web framework for up: 95,801 req/s REST, 115,281 msg/s WebSockets, 4.68 to 11.93 MB flat RSS, interactive OpenAPI 3.1.0, JWT/OAuth 2.0, built-in MCP, and zero-socket testing."
+        description: "Fast native web framework for up. Routes, WebSockets, SSE, OpenAPI 3.1.0, JWT/OAuth 2.0, and MCP in one zero-GC binary."
     }
 }
 

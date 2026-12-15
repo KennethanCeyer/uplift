@@ -126,6 +126,68 @@ func getUser(c: Context) -> nil {
         ]
     },
     {
+        slug: "mvc-mvc",
+        name: "uplift.mvc.mvc",
+        group: "Application & MVC",
+        source: "src/mvc/mvc.up",
+        summary: "Compile-time decorator registry parsing @route.group, @get/@post, @middleware, @interceptor, and @rateLimit annotations into MvcRouteSpec entries mounted into Router.",
+        symbols: [
+            {
+                kind: "class",
+                name: "MvcRegistry",
+                sig: "class MvcRegistry",
+                summary: "Collects reflection annotation records, resolves inherited route group prefixes/middlewares/interceptors, and mounts routes into Router.",
+                methods: [
+                    { sig: "registerFromReflect(baseHandlerId: int) -> int", desc: "Parses compile-time reflect.annotationsJson() and registers all annotated controllers." },
+                    { sig: "resolveGroupPrefix(clsName: str) -> str", desc: "Resolves nested parent @route.group URL prefixes." },
+                    { sig: "resolveGroupMiddlewares(clsName: str) -> List<str>", desc: "Collects inherited middleware names from parent groups." },
+                    { sig: "mountIntoRouter(router: Router) -> int", desc: "Registers every compiled MvcRouteSpec into a Router instance." },
+                    { sig: "findByHandlerId(handlerId: int) -> MvcRouteSpec?", desc: "Looks up route metadata by integer handler ID." },
+                    { sig: "summaryJson() -> str", desc: "Returns a JSON summary of all discovered routes and controllers." }
+                ]
+            },
+            {
+                kind: "class",
+                name: "MvcRouteSpec",
+                sig: "class MvcRouteSpec",
+                summary: "Compiled route entry holding controller name, action name, HTTP method, full path, handlerId, tag, middleware list, and interceptor chain."
+            },
+            {
+                kind: "class",
+                name: "AnnotationRecord",
+                sig: "class AnnotationRecord",
+                summary: "Structured decorator record providing argAt(), namedStr(), namedInt(), and namedBool() accessors."
+            }
+        ]
+    },
+    {
+        slug: "mvc-builtin-api",
+        name: "uplift.mvc.builtin_api",
+        group: "Application & MVC",
+        source: "src/mvc/builtin_api.up",
+        summary: "Built-in annotated DTO schemas and controllers powering the standalone uplift CLI server (/health, /api/routes, /api/users/:id, /api/echo).",
+        symbols: [
+            {
+                kind: "class",
+                name: "BuiltInSystemController",
+                sig: "class BuiltInSystemController",
+                summary: "System diagnostics controller exposing health() and listRoutes() endpoints for uplift serve."
+            },
+            {
+                kind: "class",
+                name: "BuiltInRestController",
+                sig: "class BuiltInRestController",
+                summary: "Sample REST controller exposing apiJson(), getUser(id), and echoBody(body) endpoints."
+            },
+            {
+                kind: "class",
+                name: "HealthDto / UserDto / ErrorDto",
+                sig: "@apiSchema class HealthDto, UserDto, EchoPayloadDto, TokenResponseDto, AuthPrincipalDto, ErrorDto",
+                summary: "Annotated DTO classes compiled into OpenAPI 3.1.0 components.schemas definitions."
+            }
+        ]
+    },
+    {
         slug: "mvc-openapi",
         name: "uplift.mvc.openapi",
         group: "Application & MVC",
@@ -240,6 +302,65 @@ if m.matched { print(m.params["id"]) }`
         ]
     },
     {
+        slug: "core-types",
+        name: "uplift.core.types",
+        group: "Routing & Core",
+        source: "src/core/types.up",
+        summary: "Core HTTP enums (HttpMethod, HttpStatus, TransportMode), ServerConfig validation, RouteMeta, RequestRecord, ServerStats, and MIME helpers.",
+        symbols: [
+            {
+                kind: "class",
+                name: "ServerConfig",
+                sig: "class ServerConfig",
+                summary: "Runtime server configuration holding host, port, workers, maxBodyBytes, keepAliveMs, and staticRoot.",
+                methods: [
+                    { sig: "init(host: str, port: int, workers: int)", desc: "Creates a server configuration with default limits." },
+                    { sig: "validate() -> str", desc: "Validates port, worker count, and limits; returns empty string when valid." },
+                    { sig: "describe() -> str", desc: "Returns a formatted one-line runtime summary." }
+                ]
+            },
+            {
+                kind: "class",
+                name: "RouteMeta / RequestRecord / ServerStats",
+                sig: "class RouteMeta, RequestRecord, ServerStats",
+                summary: "Immutable telemetry and routing metadata records used for upquery introspection and runtime diagnostics."
+            },
+            {
+                kind: "func",
+                name: "parseHttpMethod / statusReason / mimeTypeForPath",
+                sig: "func parseHttpMethod(verb: str) -> HttpMethod",
+                summary: "Maps HTTP verb strings, status reason phrases (200 OK, 404 Not Found, etc.), and file extensions to Content-Type headers."
+            }
+        ]
+    },
+    {
+        slug: "core-extensions",
+        name: "uplift.core.extensions",
+        group: "Routing & Core",
+        source: "src/core/extensions.up",
+        summary: "Zero-overhead up type receiver extensions on str, StrSpan, List<RouteMeta>, and List<RequestRecord> for path normalization, JSON escaping, and query filtering.",
+        symbols: [
+            {
+                kind: "func",
+                name: "str.normalizePath / str.jsonEscape",
+                sig: "func str.normalizePath() -> str | func str.jsonEscape() -> str",
+                summary: "Normalizes duplicate/trailing URL slashes and escapes JSON control characters safely."
+            },
+            {
+                kind: "func",
+                name: "StrSpan.trimAscii / StrSpan.eqIgnoreCase",
+                sig: "func StrSpan.trimAscii() -> str | func StrSpan.eqIgnoreCase(target: str) -> bool",
+                summary: "Zero-copy ASCII whitespace trimming and case-insensitive header matching over socket read slices."
+            },
+            {
+                kind: "func",
+                name: "List<RouteMeta>.byMethod / List<RequestRecord>.slowest",
+                sig: "func List<RouteMeta>.byMethod(method: str) -> List<RouteMeta>",
+                summary: "Collection query helpers for filtering routes by verb/tag and isolating slow or failed request records."
+            }
+        ]
+    },
+    {
         slug: "core-cancel",
         name: "uplift.core.cancel",
         group: "Routing & Core",
@@ -288,6 +409,38 @@ with newCancelContext() as root {
                 sig: "func newCancelContext() -> CancelContext",
                 summary: "Allocates a new root CancelContext backed by a Sendable lock-free atomic token.",
                 returns: "Owned root CancelContext ready for use in a with block."
+            }
+        ]
+    },
+    {
+        slug: "protocol-http-parser",
+        name: "uplift.protocol.http_parser",
+        group: "Protocols",
+        source: "src/protocol/http_parser.up",
+        summary: "Zero-copy HTTP/1.1 request parser, URL percent decoder, query string parser, and RFC 9112 chunked transfer decoder.",
+        symbols: [
+            {
+                kind: "class",
+                name: "HttpRequest",
+                sig: "class HttpRequest",
+                summary: "Parsed HTTP/1.1 request carrying method, path, rawQuery, headers, query params, route params, body, and keepAlive flag.",
+                methods: [
+                    { sig: "headerOr(name: str, fallback: str) -> str", desc: "Case-insensitive header lookup with default value." },
+                    { sig: "queryOr(name: str, fallback: str) -> str", desc: "Decoded query string parameter lookup." },
+                    { sig: "paramOr(name: str, fallback: str) -> str", desc: "Matched dynamic route parameter lookup." }
+                ]
+            },
+            {
+                kind: "class",
+                name: "ChunkedResult",
+                sig: "class ChunkedResult",
+                summary: "Decoded chunked transfer payload status reporting complete, valid, body, and consumedBytes."
+            },
+            {
+                kind: "func",
+                name: "urlDecode / parseQueryString",
+                sig: "func urlDecode(input: str) -> str | func parseQueryString(rawQuery: str) -> Map<str,str>",
+                summary: "Decodes RFC 3986 percent-encoded path/query segments into key-value maps."
             }
         ]
     },
@@ -452,6 +605,60 @@ with SseBroker(128) as broker {
         ]
     },
     {
+        slug: "runtime-event-loop",
+        name: "uplift.runtime.event_loop",
+        group: "Runtime",
+        source: "src/runtime/event_loop.up",
+        summary: "Multi-worker epoll/kqueue event loop, fast-path HTTP GET dispatcher, and lock-free asyncio.fdq queued worker core.",
+        symbols: [
+            {
+                kind: "func",
+                name: "runWorkerCore",
+                sig: "func runWorkerCore(workerId: int, listenFd: int, fdqHandle: int, wakeFd: int, ...) -> int",
+                summary: "Core per-worker non-blocking event loop processing accepted connections, keep-alive timeouts, and graceful eventfd wakeups."
+            },
+            {
+                kind: "func",
+                name: "runAsyncWorkerLoop / runQueuedWorkerLoop",
+                sig: "func runAsyncWorkerLoop(...) -> int | func runQueuedWorkerLoop(...) -> int",
+                summary: "Entry points for SO_REUSEPORT direct-accept workers and balanced acceptor-queued workers."
+            },
+            {
+                kind: "func",
+                name: "tryFastHttpGet",
+                sig: "func tryFastHttpGet(clientFd: int, raw: str, fileCache: StaticFileCache, staticRoot: str, cancelHandle: int) -> int",
+                summary: "Fast-path parser and vectored responder for common HTTP/1.1 GET requests without heap allocations."
+            }
+        ]
+    },
+    {
+        slug: "runtime-static-files",
+        name: "uplift.runtime.static_files",
+        group: "Runtime",
+        source: "src/runtime/static_files.up",
+        summary: "Worker-local static file cache (<256 KiB hot RAM), kernel sendfile(2) zero-copy streaming, path traversal sanitization, ETag 304, and Range 206.",
+        symbols: [
+            {
+                kind: "class",
+                name: "StaticFileCache",
+                sig: "class StaticFileCache",
+                summary: "Worker-local file descriptor and pre-formatted header cache eliminating repeated open/stat syscalls on hot assets.",
+                methods: [
+                    { sig: "init(rootDir: str, maxEntries: int)", desc: "Creates a bounded static file cache rooted at rootDir." },
+                    { sig: "getOrOpen(relPath: str) -> CachedStaticFile", desc: "Resolves, sanitizes, and caches file metadata, ETag, and pre-built headers." },
+                    { sig: "serveFastGet(clientFd: int, relPath: str, keepAlive: bool) -> int", desc: "Streams cached or zero-copy sendfile(2) payload directly to clientFd." },
+                    { sig: "closeAll()", desc: "Closes all cached file descriptors deterministically on worker shutdown." }
+                ]
+            },
+            {
+                kind: "func",
+                name: "sanitizeStaticPath / computeStaticEtag / serveStaticFileZeroCopy",
+                sig: "func serveStaticFileZeroCopy(clientFd: int, req: HttpRequest, rootDir: str, relPath: str) -> StaticServeResult",
+                summary: "Blocks .. directory traversal, computes weak ETags for 304 Not Modified, and serves full or byte-range 206 responses via sendfile(2)."
+            }
+        ]
+    },
+    {
         slug: "runtime-server",
         name: "uplift.runtime.server",
         group: "Runtime",
@@ -501,41 +708,67 @@ with newHttpServer("127.0.0.1", 8080, 4) as srv {
         ]
     },
     {
-        slug: "security-auth",
-        name: "uplift.security.jwt & oauth2",
+        slug: "security-jwt",
+        name: "uplift.security.jwt",
         group: "Security, MCP & Testing",
-        source: "src/security/jwt.up & security/oauth2.up",
-        summary: "Constant-time RFC 7519 HS256 JWT signing/verification and RFC 6749/7009/7636/7662/8414 OAuth 2.0 authorization server.",
+        source: "src/security/jwt.up",
+        summary: "Constant-time RFC 7519 HS256 JWT signing and verification using crypto.constEq, enforcing exp, nbf, iss, aud, scope checks, and alg: none rejection.",
         symbols: [
             {
                 kind: "class",
                 name: "JwtService",
                 sig: "class JwtService",
-                summary: "Signs and verifies HS256 JWT tokens using crypto.constEq, rejecting alg: none and enforcing exp, nbf, iss, aud, and jti revocation checks.",
+                summary: "Signs and verifies HS256 JWT tokens in constant time with strict issuer, audience, and expiration validation.",
                 methods: [
-                    { sig: "init(cfg: JwtConfig)", desc: "Initializes JWT signer/verifier from secret, issuer, audience, and TTL." },
+                    { sig: "init(config: JwtConfig)", desc: "Initializes signer/verifier from secret, issuer, and audience." },
                     { sig: "sign(claims: JwtClaims) -> str", desc: "Produces a compact signed HS256 JWT string." },
-                    { sig: "verify(token: str) -> JwtVerifyResult", desc: "Validates signature, algorithm pin, temporal bounds, and claims." }
+                    { sig: "signAt(claims: JwtClaims, nowSec: int) -> str", desc: "Signs a token using an explicit Unix timestamp for deterministic tests." },
+                    { sig: "verify(token: str) -> JwtVerifyResult", desc: "Validates signature, algorithm pin, temporal bounds, and claims." },
+                    { sig: "verifyAt(token: str, nowSec: int) -> JwtVerifyResult", desc: "Verifies token validity against an explicit Unix timestamp." }
                 ]
             },
             {
-                kind: "func",
-                name: "authenticateBearer",
-                sig: "func authenticateBearer(jwt: JwtService, authHeader: str, requiredScopes: list<str>) -> JwtVerifyResult",
-                summary: "Extracts a Bearer token from an Authorization header, verifies its HS256 signature and claims, and confirms every required scope is granted.",
-                returns: "JwtVerifyResult with ok flag, error string, and decoded JwtClaims."
+                kind: "class",
+                name: "JwtClaims / JwtConfig / JwtVerifyResult",
+                sig: "class JwtClaims | class JwtConfig | class JwtVerifyResult",
+                summary: "Typed claim carrier with hasScope(), hasAllScopes(), hasRole(), and toJson() helpers."
             },
+            {
+                kind: "func",
+                name: "extractBearerToken / authenticateBearer",
+                sig: "func authenticateBearer(jwt: JwtService, authHeader: str, requiredScopes: List<str>) -> JwtVerifyResult",
+                summary: "Extracts a Bearer token from Authorization, verifies its HS256 signature, and enforces required scopes."
+            }
+        ]
+    },
+    {
+        slug: "security-oauth2",
+        name: "uplift.security.oauth2",
+        group: "Security, MCP & Testing",
+        source: "src/security/oauth2.up",
+        summary: "RFC 6749/7009/7636/7662/8414 OAuth 2.0 authorization server with Client Credentials, Authorization Code + PKCE S256, refresh token rotation, introspection, and jti revocation.",
+        symbols: [
             {
                 kind: "class",
                 name: "OAuth2Provider",
                 sig: "class OAuth2Provider",
-                summary: "Full OAuth 2.0 server supporting Client Credentials, Authorization Code with PKCE S256, rotating refresh tokens, introspection, and jti revocation.",
+                summary: "Self-contained OAuth 2.0 authorization and token provider issuing HS256 JWTs backed by JwtService.",
                 methods: [
+                    { sig: "init(issuer: str, jwt: JwtService)", desc: "Creates an OAuth 2.0 provider anchored to issuer and JwtService." },
                     { sig: "registerClient(client: OAuthClient)", desc: "Registers a confidential or public PKCE OAuth 2.0 client." },
-                    { sig: "handleTokenRequest(body: str, authHeader: str) -> HttpResponse", desc: "Issues access/refresh tokens for supported grant types." },
-                    { sig: "handleIntrospect(token: str) -> HttpResponse", desc: "Returns RFC 7662 active status and claims." },
-                    { sig: "handleRevoke(token: str) -> HttpResponse", desc: "Revokes refresh tokens or active JWT jti entries immediately." }
+                    { sig: "authorize(clientId, redirectUri, scope, state, subject, codeChallenge, codeChallengeMethod) -> OAuthAuthorizeResult", desc: "Issues a single-use authorization code bound to a PKCE S256 challenge." },
+                    { sig: "exchangeToken(params: Map<str,str>, authHeader: str) -> OAuthTokenResponse", desc: "Exchanges client_credentials, authorization_code, or rotating refresh_token grants." },
+                    { sig: "verifyAccessToken(token: str, requiredScopes: List<str>) -> JwtVerifyResult", desc: "Verifies token signature, scopes, and checks active revocation list." },
+                    { sig: "introspect(token: str) -> str", desc: "Returns RFC 7662 JSON token active status and claim metadata." },
+                    { sig: "revoke(token: str) -> bool", desc: "Immediately revokes a refresh token or active JWT jti." },
+                    { sig: "discoveryMetadataJson() -> str", desc: "Emits RFC 8414 /.well-known/oauth-authorization-server metadata." }
                 ]
+            },
+            {
+                kind: "class",
+                name: "OAuthClient / OAuthTokenResponse / OAuthAuthorizeResult",
+                sig: "class OAuthClient(clientId: str, clientSecret: str, confidential: bool)",
+                summary: "Client registration descriptor with allowsGrant(), allowsRedirect(), and resolveScopes() helpers."
             }
         ]
     },
@@ -632,6 +865,21 @@ srv.serveStdio()`
                 name: "TestRouterHarness",
                 sig: "class TestRouterHarness",
                 summary: "Zero-socket harness asserting Router matches, 404/405 responses, and MiddlewarePipeline execution."
+            }
+        ]
+    },
+    {
+        slug: "main-cli",
+        name: "uplift.main",
+        group: "Security, MCP & Testing",
+        source: "src/main.up",
+        summary: "Standalone uplift CLI entrypoint exposing serve, mcp, routes, openapi, and version commands.",
+        symbols: [
+            {
+                kind: "func",
+                name: "printCliUsage / printRuntimeInfo",
+                sig: "func printCliUsage() | func printRuntimeInfo()",
+                summary: "Prints CLI command usage summary and compiled runtime diagnostics (worker defaults, target OS/arch, and OpenAPI version)."
             }
         ]
     }
