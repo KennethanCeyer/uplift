@@ -1,5 +1,6 @@
 ##! Unit and live end-to-end tests for uplift's `testing` module (`TestRequest`, `TestResponse`, `MockResponse`, `TestClient`, `TestApp`, `TestRouterHarness`) and its integration with up's fluent `Mock` handles.
 
+import io
 import mock
 import json
 import time
@@ -62,85 +63,91 @@ class SampleTestAppController {
 ## @returns `1` when all assertions pass.
 func driveTestingClientFlow(port: int, cancelHandle: int) -> int {
     out cancel.triggerReason(cancelHandle, "testing_done")
-    time.sleepMs(25)
-    with mock.fn("e2e.client") as spy {
-        cli = TestClient("127.0.0.1", port)
-            .withHeader("X-Test-Suite", "uplift-testing")
-            .withMock(spy)
+    try {
+        time.sleepMs(25)
+        with mock.fn("e2e.client") as spy {
+            cli = TestClient("127.0.0.1", port)
+                .withHeader("X-Test-Suite", "uplift-testing")
+                .withMock(spy)
 
-        cli.get("/health")
-            .assertOk()
-            .assertStatusIn(200, 299)
-            .assertContentType("application/json")
-            .assertHeaderExists("content-type")
-            .assertHeaderMissing("x-nonexistent")
-            .assertLatencyUnderMs(5000)
-            .assertJsonStr("status", "ok")
-            .assertJsonStr("server", "uplift")
-            .assertBodyNotContains("traceback")
+            cli.get("/health")
+                .assertOk()
+                .assertStatusIn(200, 299)
+                .assertContentType("application/json")
+                .assertHeaderExists("content-type")
+                .assertHeaderMissing("x-nonexistent")
+                .assertLatencyUnderMs(5000)
+                .assertJsonStr("status", "ok")
+                .assertJsonStr("server", "uplift")
+                .assertBodyNotContains("traceback")
 
-        cli.get("/api/users/42?format=compact")
-            .assertOk()
-            .assertJsonStr("id", "42")
-            .assertJsonStr("format", "compact")
-            .assertJsonBool("ok", true)
+            cli.get("/api/users/42?format=compact")
+                .assertOk()
+                .assertJsonStr("id", "42")
+                .assertJsonStr("format", "compact")
+                .assertJsonBool("ok", true)
 
-        cli.postJson("/api/echo", "{\"hi\":1}")
-            .assertOk()
-            .assertJsonInt("bytes", 8)
-            .assertBodyContains("hi")
+            cli.postJson("/api/echo", "{\"hi\":1}")
+                .assertOk()
+                .assertJsonInt("bytes", 8)
+                .assertBodyContains("hi")
 
-        cli.get("/openapi.json")
-            .assertOk()
-            .assertJsonStr("openapi", "3.1.0")
-            .assertJsonHas("components.securitySchemes.bearerAuth")
-            .assertJsonPathStr("components.securitySchemes.bearerAuth.scheme", "bearer")
+            cli.get("/openapi.json")
+                .assertOk()
+                .assertJsonStr("openapi", "3.1.0")
+                .assertJsonHas("components.securitySchemes.bearerAuth")
+                .assertJsonPathStr("components.securitySchemes.bearerAuth.scheme", "bearer")
 
-        # OAuth 2.0 client_credentials + authenticated /api/me
-        cli.get("/api/me").assertUnauthorized()
-        tok = cli.authenticateClientCredentials("uplift-demo", "uplift-secret", "read mcp")
-        assertTrue(len(tok) > 20)
-        cli.get("/api/me")
-            .assertOk()
-            .assertJsonPathStr("sub", "client:uplift-demo")
-            .assertJsonPathBool("authenticated", true)
+            # OAuth 2.0 client_credentials + authenticated /api/me
+            cli.get("/api/me").assertUnauthorized()
+            tok = cli.authenticateClientCredentials("uplift-demo", "uplift-secret", "read mcp")
+            assertTrue(len(tok) > 20)
+            cli.get("/api/me")
+                .assertOk()
+                .assertJsonPathStr("sub", "client:uplift-demo")
+                .assertJsonPathBool("authenticated", true)
 
-        # Streamable HTTP MCP helpers
-        cli.mcpCall(1, "tools/list", "")
-            .assertOk()
-            .assertJsonLen("result.tools", 4)
-            .assertJsonPathStr("result.tools.0.name", "uplift_health")
-        cli.mcpCallTool("uplift_echo", "{\"message\":\"testing-mcp\"}")
-            .assertOk()
-            .assertJsonPathBool("result.isError", false)
-            .assertBodyContains("testing-mcp")
-        cli.mcpReadResource("uplift://openapi.json")
-            .assertOk()
-            .assertJsonPathStr("result.contents.0.mimeType", "application/json")
+            # Streamable HTTP MCP helpers
+            cli.mcpCall(1, "tools/list", "")
+                .assertOk()
+                .assertJsonLen("result.tools", 4)
+                .assertJsonPathStr("result.tools.0.name", "uplift_health")
+            cli.mcpCallTool("uplift_echo", "{\"message\":\"testing-mcp\"}")
+                .assertOk()
+                .assertJsonPathBool("result.isError", false)
+                .assertBodyContains("testing-mcp")
+            cli.mcpReadResource("uplift://openapi.json")
+                .assertOk()
+                .assertJsonPathStr("result.contents.0.mimeType", "application/json")
 
-        cli.putJson("/api/missing", "{}").assertNotFound()
-        cli.patchJson("/api/missing", "{}").assertNotFound()
-        cli.delete("/health").assertStatus(405)
+            cli.putJson("/api/missing", "{}").assertNotFound()
+            cli.patchJson("/api/missing", "{}").assertNotFound()
+            cli.delete("/health").assertStatus(405)
 
-        frames = cli.readSseFrames("/events?count=3", 3)
-        assertEq(len(frames), 3)
-        assertTrue(frames[0].contains("id: 1"))
+            frames = cli.readSseFrames("/events?count=3", 3)
+            assertEq(len(frames), 3)
+            assertTrue(frames[0].contains("id: 1"))
 
-        echoed = cli.wsEcho("/ws", "masked-ws-test")
-        assertEq(echoed, "masked-ws-test")
+            echoed = cli.wsEcho("/ws", "masked-ws-test")
+            assertEq(echoed, "masked-ws-test")
 
-        # Fluent Mock verification
-        spy.expectCalled()
-           .expectCalledWith("GET /health")
-           .expectCalledWith("POST /oauth/token")
-           .expectCalledWith("POST /mcp")
-           .expectCalledWith("SSE /events?count=3")
-           .expectCalledWith("WS /ws")
-           .expectAtLeast(15)
+            # Fluent Mock verification
+            spy.expectCalled()
+               .expectCalledWith("GET /health")
+               .expectCalledWith("POST /oauth/token")
+               .expectCalledWith("POST /mcp")
+               .expectCalledWith("SSE /events?count=3")
+               .expectCalledWith("WS /ws")
+               .expectAtLeast(15)
+        }
+
+        cancel.triggerReason(cancelHandle, "testing_done")
+        return 1
+    } catch err {
+        io.eprintln("driveTestingClientFlow failed: " + err.message())
+        cancel.triggerReason(cancelHandle, "testing_err")
+        return -1
     }
-
-    cancel.triggerReason(cancelHandle, "testing_done")
-    return 1
 }
 
 test "test request builder, nested json path assertions, structured MockResponse, and TestRouterHarness" {

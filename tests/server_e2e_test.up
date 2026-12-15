@@ -1,5 +1,6 @@
 ##! Live multi-worker end-to-end tests covering HTTP/1.1 Keep-Alive, REST params, upquery route inspection, zero-copy static sendfile, side-coroutine SSE, WebSocket echo, raw TCP echo, and cooperative shutdown.
 
+import io
 import net
 import file
 import time
@@ -59,163 +60,175 @@ func readOneHttpResp(fd: int) -> str {
 ## @returns Count of passing end-to-end checks.
 func runHttpE2eClient(port: int, cancelHandle: int) -> int {
     out cancel.triggerReason(cancelHandle, "e2e_done")
-    time.sleepMs(30)
-    passed = 0
+    try {
+        time.sleepMs(30)
+        passed = 0
 
-    # 1. Keep-Alive multi-request exchange on a single TCP connection
-    fd = net.connect("127.0.0.1", port)
-    if fd >= 0 {
-        net.writeAllFd(fd, "GET /health HTTP/1.1\r\nHost: localhost\r\nConnection: keep-alive\r\n\r\n")
-        r1 = readOneHttpResp(fd)
-        if r1.contains("\"status\":\"ok\"") { passed += 1 }
+        # 1. Keep-Alive multi-request exchange on a single TCP connection
+        fd = net.connect("127.0.0.1", port)
+        if fd >= 0 {
+            net.setTimeout(fd, 5000, 5000)
+            net.writeAllFd(fd, "GET /health HTTP/1.1\r\nHost: localhost\r\nConnection: keep-alive\r\n\r\n")
+            r1 = readOneHttpResp(fd)
+            if r1.contains("\"status\":\"ok\"") { passed += 1 }
 
-        net.writeAllFd(fd, "GET /api/json HTTP/1.1\r\nHost: localhost\r\nConnection: keep-alive\r\n\r\n")
-        r2 = readOneHttpResp(fd)
-        if r2.contains("\"zeroCopy\":true") { passed += 1 }
+            net.writeAllFd(fd, "GET /api/json HTTP/1.1\r\nHost: localhost\r\nConnection: keep-alive\r\n\r\n")
+            r2 = readOneHttpResp(fd)
+            if r2.contains("\"zeroCopy\":true") { passed += 1 }
 
-        net.writeAllFd(fd, "GET /api/users/42?format=compact HTTP/1.1\r\nHost: localhost\r\nConnection: keep-alive\r\n\r\n")
-        r3 = readOneHttpResp(fd)
-        if r3.contains("\"id\":\"42\"") && r3.contains("\"format\":\"compact\"") { passed += 1 }
+            net.writeAllFd(fd, "GET /api/users/42?format=compact HTTP/1.1\r\nHost: localhost\r\nConnection: keep-alive\r\n\r\n")
+            r3 = readOneHttpResp(fd)
+            if r3.contains("\"id\":\"42\"") && r3.contains("\"format\":\"compact\"") { passed += 1 }
 
-        net.writeAllFd(fd, "POST /api/echo HTTP/1.1\r\nHost: localhost\r\nContent-Length: 9\r\nConnection: keep-alive\r\n\r\nhello-raw")
-        r4 = readOneHttpResp(fd)
-        if r4.contains("hello-raw") && r4.contains("\"bytes\":9") { passed += 1 }
+            net.writeAllFd(fd, "POST /api/echo HTTP/1.1\r\nHost: localhost\r\nContent-Length: 9\r\nConnection: keep-alive\r\n\r\nhello-raw")
+            r4 = readOneHttpResp(fd)
+            if r4.contains("hello-raw") && r4.contains("\"bytes\":9") { passed += 1 }
 
-        net.writeAllFd(fd, "GET /api/routes?method=GET HTTP/1.1\r\nHost: localhost\r\nConnection: keep-alive\r\n\r\n")
-        r5 = readOneHttpResp(fd)
-        if r5.contains("/api/users/:id") { passed += 1 }
+            net.writeAllFd(fd, "GET /api/routes?method=GET HTTP/1.1\r\nHost: localhost\r\nConnection: keep-alive\r\n\r\n")
+            r5 = readOneHttpResp(fd)
+            if r5.contains("/api/users/:id") { passed += 1 }
 
-        net.writeAllFd(fd, "GET /static/demo.txt HTTP/1.1\r\nHost: localhost\r\nConnection: keep-alive\r\n\r\n")
-        r6 = readOneHttpResp(fd)
-        if r6.contains("STATIC_E2E_OK") { passed += 1 }
+            net.writeAllFd(fd, "GET /static/demo.txt HTTP/1.1\r\nHost: localhost\r\nConnection: keep-alive\r\n\r\n")
+            r6 = readOneHttpResp(fd)
+            if r6.contains("STATIC_E2E_OK") { passed += 1 }
 
-        net.writeAllFd(fd, "GET /files/demo.txt HTTP/1.1\r\nHost: localhost\r\nConnection: keep-alive\r\n\r\n")
-        r7 = readOneHttpResp(fd)
-        if r7.contains("STATIC_E2E_OK") { passed += 1 }
+            net.writeAllFd(fd, "GET /files/demo.txt HTTP/1.1\r\nHost: localhost\r\nConnection: keep-alive\r\n\r\n")
+            r7 = readOneHttpResp(fd)
+            if r7.contains("STATIC_E2E_OK") { passed += 1 }
 
-        net.writeAllFd(fd, "DELETE /health HTTP/1.1\r\nHost: localhost\r\nConnection: keep-alive\r\n\r\n")
-        r8 = readOneHttpResp(fd)
-        if r8.contains("405 Method Not Allowed") { passed += 1 }
+            net.writeAllFd(fd, "DELETE /health HTTP/1.1\r\nHost: localhost\r\nConnection: keep-alive\r\n\r\n")
+            r8 = readOneHttpResp(fd)
+            if r8.contains("405 Method Not Allowed") { passed += 1 }
 
-        net.writeAllFd(fd, "GET /missing-page HTTP/1.1\r\nHost: localhost\r\nConnection: keep-alive\r\n\r\n")
-        r9 = readOneHttpResp(fd)
-        if r9.contains("404 Not Found") { passed += 1 }
+            net.writeAllFd(fd, "GET /missing-page HTTP/1.1\r\nHost: localhost\r\nConnection: keep-alive\r\n\r\n")
+            r9 = readOneHttpResp(fd)
+            if r9.contains("404 Not Found") { passed += 1 }
 
-        # Live OpenAPI 3.1.0 and HTML docs over TCP
-        net.writeAllFd(fd, "GET /openapi.json HTTP/1.1\r\nHost: localhost\r\nConnection: keep-alive\r\n\r\n")
-        rOa = readOneHttpResp(fd)
-        if rOa.contains("\"openapi\":\"3.1.0\"") { passed += 1 }
+            # Live OpenAPI 3.1.0 and HTML docs over TCP
+            net.writeAllFd(fd, "GET /openapi.json HTTP/1.1\r\nHost: localhost\r\nConnection: keep-alive\r\n\r\n")
+            rOa = readOneHttpResp(fd)
+            if rOa.contains("\"openapi\":\"3.1.0\"") { passed += 1 }
 
-        net.writeAllFd(fd, "GET /docs HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
-        rDocs = readOneHttpResp(fd)
-        if rDocs.contains("OpenAPI 3.1") { passed += 1 }
+            net.writeAllFd(fd, "GET /docs HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
+            rDocs = readOneHttpResp(fd)
+            if rDocs.contains("OpenAPI 3.1") { passed += 1 }
 
-        net.closeFd(fd)
-    }
-
-    # 1b. HTTP/1.1 pipelined requests on a dedicated connection
-    fdPipe = net.connect("127.0.0.1", port)
-    if fdPipe >= 0 {
-        net.writeAllFd(fdPipe, "GET /health HTTP/1.1\r\nHost: localhost\r\n\r\nGET /api/json HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
-        pBuf = StrBuf()
-        while true {
-            chP = net.readFd(fdPipe, 4096)
-            if len(chP) == 0 { break }
-            pBuf.append(chP)
+            net.closeFd(fd)
         }
-        pAll = pBuf.str()
-        if pAll.contains("\"status\":\"ok\"") && pAll.contains("\"zeroCopy\":true") { passed += 1 }
-        net.closeFd(fdPipe)
-    }
 
-    # 1c. Fragmented HTTP request split across 2 TCP writes on a dedicated connection
-    fdFrag = net.connect("127.0.0.1", port)
-    if fdFrag >= 0 {
-        net.writeAllFd(fdFrag, "GET /api/users/77 HTTP/1.1\r\n")
-        time.sleepMs(10)
-        net.writeAllFd(fdFrag, "Host: localhost\r\nConnection: close\r\n\r\n")
-        rFrag = readOneHttpResp(fdFrag)
-        if rFrag.contains("\"id\":\"77\"") { passed += 1 }
-        net.closeFd(fdFrag)
-    }
-
-    # 2. SSE streaming endpoint via side coroutine
-    fdSse = net.connect("127.0.0.1", port)
-    if fdSse >= 0 {
-        net.writeAllFd(fdSse, "GET /events?count=3 HTTP/1.1\r\nHost: localhost\r\nLast-Event-ID: 5\r\n\r\n")
-        sseBuf = StrBuf()
-        while true {
-            ch = net.readFd(fdSse, 4096)
-            if len(ch) == 0 { break }
-            sseBuf.append(ch)
+        # 1b. HTTP/1.1 pipelined requests on a dedicated connection
+        fdPipe = net.connect("127.0.0.1", port)
+        if fdPipe >= 0 {
+            net.setTimeout(fdPipe, 5000, 5000)
+            net.writeAllFd(fdPipe, "GET /health HTTP/1.1\r\nHost: localhost\r\n\r\nGET /api/json HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
+            pBuf = StrBuf()
+            while true {
+                chP = net.readFd(fdPipe, 4096)
+                if len(chP) == 0 { break }
+                pBuf.append(chP)
+            }
+            pAll = pBuf.str()
+            if pAll.contains("\"status\":\"ok\"") && pAll.contains("\"zeroCopy\":true") { passed += 1 }
+            net.closeFd(fdPipe)
         }
-        sseAll = sseBuf.str()
-        if sseAll.contains("text/event-stream") && sseAll.contains("id: 6") && sseAll.contains("id: 8") {
-            passed += 1
+
+        # 1c. Fragmented HTTP request split across 2 TCP writes on a dedicated connection
+        fdFrag = net.connect("127.0.0.1", port)
+        if fdFrag >= 0 {
+            net.setTimeout(fdFrag, 5000, 5000)
+            net.writeAllFd(fdFrag, "GET /api/users/77 HTTP/1.1\r\n")
+            time.sleepMs(10)
+            net.writeAllFd(fdFrag, "Host: localhost\r\nConnection: close\r\n\r\n")
+            rFrag = readOneHttpResp(fdFrag)
+            if rFrag.contains("\"id\":\"77\"") { passed += 1 }
+            net.closeFd(fdFrag)
         }
-        net.closeFd(fdSse)
-    }
 
-    # 3. RFC 6455 WebSocket upgrade + text echo + ping/pong + close
-    fdWs = net.connect("127.0.0.1", port)
-    if fdWs >= 0 {
-        net.writeAllFd(fdWs, "GET /ws HTTP/1.1\r\nHost: localhost\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n")
-        hsResp = net.readFd(fdWs, 4096)
-        if hsResp.contains("101 Switching Protocols") && hsResp.contains("s3pPLMBiTxaQ9kYGzzhZRbK+xOo=") {
-            passed += 1
+        # 2. SSE streaming endpoint via side coroutine
+        fdSse = net.connect("127.0.0.1", port)
+        if fdSse >= 0 {
+            net.setTimeout(fdSse, 5000, 5000)
+            net.writeAllFd(fdSse, "GET /events?count=3 HTTP/1.1\r\nHost: localhost\r\nLast-Event-ID: 5\r\n\r\n")
+            sseBuf = StrBuf()
+            while true {
+                ch = net.readFd(fdSse, 4096)
+                if len(ch) == 0 { break }
+                sseBuf.append(ch)
+            }
+            sseAll = sseBuf.str()
+            if sseAll.contains("text/event-stream") && sseAll.contains("id: 6") && sseAll.contains("id: 8") {
+                passed += 1
+            }
+            net.closeFd(fdSse)
         }
-        # Masked client WebSocket frame -> exercises fast single-frame WS echo path
-        mSb = StrBuf()
-        mSb.appendByte(byte(129))
-        mSb.appendByte(byte(132))
-        mSb.appendByte(byte(1))
-        mSb.appendByte(byte(2))
-        mSb.appendByte(byte(3))
-        mSb.appendByte(byte(4))
-        mSb.appendByte(byte(112 ^ 1))
-        mSb.appendByte(byte(105 ^ 2))
-        mSb.appendByte(byte(110 ^ 3))
-        mSb.appendByte(byte(103 ^ 4))
-        net.writeAllFd(fdWs, mSb.str())
-        mRaw = net.readFd(fdWs, 4096)
-        mDec = wsDecodeFrame(mRaw)
-        if mDec.complete && mDec.payload == "ping" { passed += 1 }
 
-        # Back-to-back unmasked WS frames in one write -> exercises multi-frame readBuf loop
-        twoWs = wsEncodeFrame(1, "ws-a", true) + wsEncodeFrame(1, "ws-b", true)
-        net.writeAllFd(fdWs, twoWs)
-        twoAll = ""
-        while !twoAll.contains("ws-b") {
-            chW = net.readFd(fdWs, 4096)
-            if len(chW) == 0 { break }
-            twoAll = twoAll + chW
+        # 3. RFC 6455 WebSocket upgrade + text echo + ping/pong + close
+        fdWs = net.connect("127.0.0.1", port)
+        if fdWs >= 0 {
+            net.setTimeout(fdWs, 5000, 5000)
+            net.writeAllFd(fdWs, "GET /ws HTTP/1.1\r\nHost: localhost\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n")
+            hsResp = net.readFd(fdWs, 4096)
+            if hsResp.contains("101 Switching Protocols") && hsResp.contains("s3pPLMBiTxaQ9kYGzzhZRbK+xOo=") {
+                passed += 1
+            }
+            # Masked client WebSocket frame -> exercises fast single-frame WS echo path
+            mSb = StrBuf()
+            mSb.appendByte(byte(129))
+            mSb.appendByte(byte(132))
+            mSb.appendByte(byte(1))
+            mSb.appendByte(byte(2))
+            mSb.appendByte(byte(3))
+            mSb.appendByte(byte(4))
+            mSb.appendByte(byte(112 ^ 1))
+            mSb.appendByte(byte(105 ^ 2))
+            mSb.appendByte(byte(110 ^ 3))
+            mSb.appendByte(byte(103 ^ 4))
+            net.writeAllFd(fdWs, mSb.str())
+            mRaw = net.readFd(fdWs, 4096)
+            mDec = wsDecodeFrame(mRaw)
+            if mDec.complete && mDec.payload == "ping" { passed += 1 }
+
+            # Back-to-back unmasked WS frames in one write -> exercises multi-frame readBuf loop
+            twoWs = wsEncodeFrame(1, "ws-a", true) + wsEncodeFrame(1, "ws-b", true)
+            net.writeAllFd(fdWs, twoWs)
+            twoAll = ""
+            while !twoAll.contains("ws-b") {
+                chW = net.readFd(fdWs, 4096)
+                if len(chW) == 0 { break }
+                twoAll = twoAll + chW
+            }
+            if twoAll.contains("ws-a") && twoAll.contains("ws-b") { passed += 1 }
+
+            net.writeAllFd(fdWs, wsEncodeFrame(1, "ws-echo-ok", true))
+            wsRaw = net.readFd(fdWs, 4096)
+            dec = wsDecodeFrame(wsRaw)
+            if dec.complete && dec.payload == "ws-echo-ok" { passed += 1 }
+            net.writeAllFd(fdWs, wsEncodeFrame(9, "ping", true))
+            pongRaw = net.readFd(fdWs, 4096)
+            decP = wsDecodeFrame(pongRaw)
+            if decP.complete && decP.opcode == 10 { passed += 1 }
+            net.writeAllFd(fdWs, wsEncodeFrame(8, "", true))
+            net.readFd(fdWs, 256)
+            net.closeFd(fdWs)
         }
-        if twoAll.contains("ws-a") && twoAll.contains("ws-b") { passed += 1 }
 
-        net.writeAllFd(fdWs, wsEncodeFrame(1, "ws-echo-ok", true))
-        wsRaw = net.readFd(fdWs, 4096)
-        dec = wsDecodeFrame(wsRaw)
-        if dec.complete && dec.payload == "ws-echo-ok" { passed += 1 }
-        net.writeAllFd(fdWs, wsEncodeFrame(9, "ping", true))
-        pongRaw = net.readFd(fdWs, 4096)
-        decP = wsDecodeFrame(pongRaw)
-        if decP.complete && decP.opcode == 10 { passed += 1 }
-        net.writeAllFd(fdWs, wsEncodeFrame(8, "", true))
-        net.readFd(fdWs, 256)
-        net.closeFd(fdWs)
+        # 4. Malformed HTTP request triggers 400 Bad Request cleanly
+        fdBad = net.connect("127.0.0.1", port)
+        if fdBad >= 0 {
+            net.setTimeout(fdBad, 5000, 5000)
+            net.writeAllFd(fdBad, "BROKEN_REQ\r\n\r\n")
+            rBad = net.readFd(fdBad, 1024)
+            if rBad.contains("400 Bad Request") { passed += 1 }
+            net.closeFd(fdBad)
+        }
+
+        cancel.triggerReason(cancelHandle, "e2e_done")
+        return passed
+    } catch err {
+        io.eprintln("runHttpE2eClient failed: " + err.message())
+        cancel.triggerReason(cancelHandle, "e2e_err")
+        return -1
     }
-
-    # 4. Malformed HTTP request triggers 400 Bad Request cleanly
-    fdBad = net.connect("127.0.0.1", port)
-    if fdBad >= 0 {
-        net.writeAllFd(fdBad, "BROKEN_REQ\r\n\r\n")
-        rBad = net.readFd(fdBad, 1024)
-        if rBad.contains("400 Bad Request") { passed += 1 }
-        net.closeFd(fdBad)
-    }
-
-    cancel.triggerReason(cancelHandle, "e2e_done")
-    return passed
 }
 
 ## Helper client testing the raw non-blocking TCP Echo server mode.
@@ -224,17 +237,24 @@ func runHttpE2eClient(port: int, cancelHandle: int) -> int {
 ## @returns `1` if echoed payload matched, `0` otherwise.
 func runTcpEchoClient(port: int, cancelHandle: int) -> int {
     out cancel.triggerReason(cancelHandle, "tcp_done")
-    time.sleepMs(25)
-    fd = net.connect("127.0.0.1", port)
-    ok = 0
-    if fd >= 0 {
-        net.writeAllFd(fd, "ECHO_SOCKET_12345")
-        got = net.readFd(fd, 1024)
-        if got == "ECHO_SOCKET_12345" { ok = 1 }
-        net.closeFd(fd)
+    try {
+        time.sleepMs(25)
+        fd = net.connect("127.0.0.1", port)
+        ok = 0
+        if fd >= 0 {
+            net.setTimeout(fd, 5000, 5000)
+            net.writeAllFd(fd, "ECHO_SOCKET_12345")
+            got = net.readFd(fd, 1024)
+            if got == "ECHO_SOCKET_12345" { ok = 1 }
+            net.closeFd(fd)
+        }
+        cancel.triggerReason(cancelHandle, "tcp_done")
+        return ok
+    } catch err {
+        io.eprintln("runTcpEchoClient failed: " + err.message())
+        cancel.triggerReason(cancelHandle, "tcp_err")
+        return -1
     }
-    cancel.triggerReason(cancelHandle, "tcp_done")
-    return ok
 }
 
 test "multi-worker http sse websocket and static sendfile e2e" {

@@ -779,6 +779,7 @@ class TestClient {
         if fd < 0 {
             return TestResponse(0, "connect_failed", Map<str, str>(), "", "", 0)
         }
+        net.setTimeout(fd, 5000, 5000)
         wire = merged.toWire(this.host + ":" + str(this.port))
         if net.writeAllFd(fd, wire) < 0 {
             net.closeFd(fd)
@@ -904,6 +905,7 @@ class TestClient {
         }
         fd = net.connect(this.host, this.port)
         if fd < 0 { return frames }
+        net.setTimeout(fd, 5000, 5000)
         req = TestRequest("GET", path).keepAlive(true)
         for i in range(len(this.defaultHeaderKeys)) {
             req.header(this.defaultHeaderKeys[i], this.defaultHeaderVals[i])
@@ -953,6 +955,7 @@ class TestClient {
         }
         fd = net.connect(this.host, this.port)
         if fd < 0 { return "" }
+        net.setTimeout(fd, 5000, 5000)
         hs = TestRequest("GET", path)
             .header("Upgrade", "websocket")
             .header("Connection", "Upgrade")

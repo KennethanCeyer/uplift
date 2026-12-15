@@ -1,5 +1,6 @@
 ##! Zero-copy static file server using kernel sendfile(2), MSG_MORE header coalescing, worker-local open-file caching, path traversal protection, ETag conditional caching, and HTTP Range support.
 
+import os
 import file
 import net
 import crypto
@@ -139,7 +140,7 @@ class StaticFileCache {
         if entry.hasBody {
             net.writev2Fd(clientFd, hdr, entry.cachedBody)
         } else {
-            net.sendFileRespFd(clientFd, hdr, entry.fd, 0, entry.fileSize)
+            sendStaticHeaderAndFile(clientFd, hdr, entry.fd, 0, entry.fileSize)
         }
         if !this.entries.has(relPath) {
             net.closeFd(entry.fd)
@@ -202,6 +203,27 @@ func computeStaticEtag(resolvedPath: str, fileSize: int) -> str {
         h = h & 2147483647
     }
     return "W/\"" + str(h) + "-" + str(fileSize) + "\""
+}
+
+## Sends HTTP response headers followed by file payload bytes from `ffd`, avoiding Linux-only `MSG_MORE` send flags on Windows.
+## @param clientFd Connected client TCP socket descriptor.
+## @param hdrStr Complete HTTP response header block ending in `\r\n\r\n`.
+## @param ffd Open read-only file descriptor.
+## @param sendOff Starting byte offset in `ffd`.
+## @param sendLen Number of file payload bytes to transmit.
+## @returns Payload bytes transmitted, or `-1` on header write error.
+func sendStaticHeaderAndFile(clientFd: int, hdrStr: str, ffd: int, sendOff: int, sendLen: int) -> int {
+    if os.platform() == "windows" {
+        if net.writeAllFd(clientFd, hdrStr) < 0 { return -1 }
+        sent = 0
+        while sent < sendLen {
+            sw = net.sendFileFd(clientFd, ffd, sendOff + sent, sendLen - sent)
+            if sw <= 0 { break }
+            sent += sw
+        }
+        return sent
+    }
+    return net.sendFileRespFd(clientFd, hdrStr, ffd, sendOff, sendLen)
 }
 
 ## Serves a static file directly from disk to `clientFd` using coalesced MSG_MORE + zero-copy `sendfile(2)` while preserving HTTP/1.1 Keep-Alive.
@@ -268,7 +290,7 @@ func serveStaticFileZeroCopy(clientFd: int, req: HttpRequest, rootDir: str, relP
         return StaticServeResult(statusCode, 0, true)
     }
 
-    sent = net.sendFileRespFd(clientFd, hdrStr, ffd, sendOff, sendLen)
+    sent = sendStaticHeaderAndFile(clientFd, hdrStr, ffd, sendOff, sendLen)
     net.closeFd(ffd)
     if sent < 0 { sent = 0 }
     return StaticServeResult(statusCode, sent, true)

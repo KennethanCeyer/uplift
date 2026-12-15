@@ -183,6 +183,24 @@ Computes a lightweight deterministic weak ETag for a static file path and byte l
 
 **Returns:** Quoted weak ETag string such as `W/"a1b2c3d4-1024"`.
 
+### `sendStaticHeaderAndFile`
+
+```up
+func sendStaticHeaderAndFile(clientFd: int, hdrStr: str, ffd: int, sendOff: int, sendLen: int) -> int
+```
+
+Sends HTTP response headers followed by file payload bytes from `ffd`, avoiding Linux-only `MSG_MORE` send flags on Windows.
+
+| Parameter | Description |
+| --- | --- |
+| `clientFd` | Connected client TCP socket descriptor. |
+| `hdrStr` | Complete HTTP response header block ending in `\r\n\r\n`. |
+| `ffd` | Open read-only file descriptor. |
+| `sendOff` | Starting byte offset in `ffd`. |
+| `sendLen` | Number of file payload bytes to transmit. |
+
+**Returns:** Payload bytes transmitted, or `-1` on header write error.
+
 ### `serveStaticFileZeroCopy`
 
 ```up

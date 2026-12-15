@@ -1,5 +1,6 @@
 # Live TCP E2E tests for JWT/OAuth 2.0 endpoints, protected /api/me, Streamable HTTP MCP, OpenAPI 3.1 securitySchemes, and interactive /docs explorer
 
+import io
 import json
 import net
 import time
@@ -12,6 +13,7 @@ import TokenRequestDto, TokenResponseDto, AuthPrincipalDto, McpRequestDto, Built
 func rawHttp(port: int, method: str, target: str, extraHeaders: str, body: str) -> str {
     fd = net.connect("127.0.0.1", port)
     if fd < 0 { return "" }
+    net.setTimeout(fd, 5000, 5000)
     req = method + " " + target + " HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n" + extraHeaders
     if len(body) > 0 {
         req = req + "Content-Length: " + str(len(body)) + "\r\n"
@@ -36,84 +38,90 @@ func httpBodyOf(raw: str) -> str {
 
 func runAuthMcpClient(port: int, cancelHandle: int) -> int {
     out cancel.triggerReason(cancelHandle, "test_done")
-    time.sleepMs(40)
-    passed = 0
+    try {
+        time.sleepMs(40)
+        passed = 0
 
-    # 1. OpenAPI 3.1.0 includes bearerAuth, oauth2 securitySchemes, /api/me security, /oauth/token, /mcp
-    oaRaw = rawHttp(port, "GET", "/openapi.json", "", "")
-    if oaRaw.startsWith("HTTP/1.1 200") {
-        oa = json.parse(httpBodyOf(oaRaw))
-        secSch = oa.get("components").get("securitySchemes")
-        if oa.get("openapi").asStr() == "3.1.0" && secSch.get("bearerAuth").get("scheme").asStr() == "bearer" && secSch.get("oauth2").get("type").asStr() == "oauth2" && oa.get("paths").has("/api/me") && oa.get("paths").has("/oauth/token") && oa.get("paths").has("/mcp") {
+        # 1. OpenAPI 3.1.0 includes bearerAuth, oauth2 securitySchemes, /api/me security, /oauth/token, /mcp
+        oaRaw = rawHttp(port, "GET", "/openapi.json", "", "")
+        if oaRaw.startsWith("HTTP/1.1 200") {
+            oa = json.parse(httpBodyOf(oaRaw))
+            secSch = oa.get("components").get("securitySchemes")
+            if oa.get("openapi").asStr() == "3.1.0" && secSch.get("bearerAuth").get("scheme").asStr() == "bearer" && secSch.get("oauth2").get("type").asStr() == "oauth2" && oa.get("paths").has("/api/me") && oa.get("paths").has("/oauth/token") && oa.get("paths").has("/mcp") {
+                passed += 1
+            }
+        }
+
+        # 2. Interactive /docs UI includes Authorize, Acquire Token, Send Request, Copy cURL
+        docsRaw = rawHttp(port, "GET", "/docs", "", "")
+        docsBody = httpBodyOf(docsRaw)
+        if docsRaw.startsWith("HTTP/1.1 200") && docsBody.contains("Acquire Token") && docsBody.contains("Send Request") && docsBody.contains("Copy cURL") {
             passed += 1
         }
-    }
 
-    # 2. Interactive /docs UI includes Authorize, Acquire Token, Send Request, Copy cURL
-    docsRaw = rawHttp(port, "GET", "/docs", "", "")
-    docsBody = httpBodyOf(docsRaw)
-    if docsRaw.startsWith("HTTP/1.1 200") && docsBody.contains("Acquire Token") && docsBody.contains("Send Request") && docsBody.contains("Copy cURL") {
-        passed += 1
-    }
-
-    # 3. OAuth 2.0 Discovery metadata (RFC 8414)
-    discRaw = rawHttp(port, "GET", "/.well-known/oauth-authorization-server", "", "")
-    if discRaw.startsWith("HTTP/1.1 200") && httpBodyOf(discRaw).contains("/oauth/token") {
-        passed += 1
-    }
-
-    # 4. Protected /api/me rejects unauthenticated call with 401 + WWW-Authenticate
-    meUnauth = rawHttp(port, "GET", "/api/me", "", "")
-    if meUnauth.startsWith("HTTP/1.1 401") && meUnauth.contains("WWW-Authenticate: Bearer") {
-        passed += 1
-    }
-
-    # 5. Acquire HS256 JWT via POST /oauth/token (client_credentials) and access /api/me
-    tokRaw = rawHttp(port, "POST", "/oauth/token", "Content-Type: application/x-www-form-urlencoded\r\n", "grant_type=client_credentials&client_id=uplift-demo&client_secret=uplift-secret&scope=read+mcp")
-    jwtTok = ""
-    if tokRaw.startsWith("HTTP/1.1 200") {
-        jwtTok = json.parse(httpBodyOf(tokRaw)).get("access_token").asStr()
-        if len(jwtTok) > 40 { passed += 1 }
-    }
-
-    meOk = rawHttp(port, "GET", "/api/me", "Authorization: Bearer " + jwtTok + "\r\n", "")
-    if meOk.startsWith("HTTP/1.1 200") {
-        meDoc = json.parse(httpBodyOf(meOk))
-        if meDoc.get("authenticated").asBool() && meDoc.get("sub").asStr() == "client:uplift-demo" {
+        # 3. OAuth 2.0 Discovery metadata (RFC 8414)
+        discRaw = rawHttp(port, "GET", "/.well-known/oauth-authorization-server", "", "")
+        if discRaw.startsWith("HTTP/1.1 200") && httpBodyOf(discRaw).contains("/oauth/token") {
             passed += 1
         }
-    }
 
-    # 6. Introspect -> active: true, then Revoke -> /api/me returns 401
-    intrRaw = rawHttp(port, "POST", "/oauth/introspect", "Content-Type: application/x-www-form-urlencoded\r\n", "token=" + jwtTok)
-    revRaw = rawHttp(port, "POST", "/oauth/revoke", "Content-Type: application/x-www-form-urlencoded\r\n", "token=" + jwtTok)
-    meRevoked = rawHttp(port, "GET", "/api/me", "Authorization: Bearer " + jwtTok + "\r\n", "")
-    if json.parse(httpBodyOf(intrRaw)).get("active").asBool() && json.parse(httpBodyOf(revRaw)).get("revoked").asBool() && meRevoked.startsWith("HTTP/1.1 401") {
-        passed += 1
-    }
-
-    # 7. Authorization Code + PKCE S256 live round-trip over HTTP
-    ver = "uplift-pkce-verifier-0123456789abcdef"
-    chal = pkceComputeS256(ver)
-    authRaw = rawHttp(port, "GET", "/oauth/authorize?client_id=uplift-spa&redirect_uri=http://127.0.0.1:8080/docs&scope=read&state=st9&code_challenge=" + chal + "&code_challenge_method=S256", "", "")
-    if authRaw.startsWith("HTTP/1.1 200") {
-        code = json.parse(httpBodyOf(authRaw)).get("code").asStr()
-        exRaw = rawHttp(port, "POST", "/oauth/token", "Content-Type: application/x-www-form-urlencoded\r\n", "grant_type=authorization_code&client_id=uplift-spa&code=" + code + "&redirect_uri=http://127.0.0.1:8080/docs&code_verifier=" + ver)
-        if exRaw.startsWith("HTTP/1.1 200") && json.parse(httpBodyOf(exRaw)).get("refresh_token").asStr().startsWith("rt_") {
+        # 4. Protected /api/me rejects unauthenticated call with 401 + WWW-Authenticate
+        meUnauth = rawHttp(port, "GET", "/api/me", "", "")
+        if meUnauth.startsWith("HTTP/1.1 401") && meUnauth.contains("WWW-Authenticate: Bearer") {
             passed += 1
         }
-    }
 
-    # 8. Streamable HTTP MCP endpoint POST /mcp (initialize, tools/call, resources/read)
-    mcpInit = rawHttp(port, "POST", "/mcp", "Content-Type: application/json\r\n", """{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}""")
-    mcpEcho = rawHttp(port, "POST", "/mcp", "Content-Type: application/json\r\n", """{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"uplift_echo","arguments":{"message":"live-mcp"}}}""")
-    mcpRes = rawHttp(port, "POST", "/mcp", "Content-Type: application/json\r\n", """{"jsonrpc":"2.0","id":3,"method":"resources/read","params":{"uri":"uplift://openapi.json"}}""")
-    if mcpInit.startsWith("HTTP/1.1 200") && mcpInit.contains("Mcp-Session-Id: mcp-") && httpBodyOf(mcpEcho).contains("live-mcp") && httpBodyOf(mcpRes).contains("bearerAuth") {
-        passed += 1
-    }
+        # 5. Acquire HS256 JWT via POST /oauth/token (client_credentials) and access /api/me
+        tokRaw = rawHttp(port, "POST", "/oauth/token", "Content-Type: application/x-www-form-urlencoded\r\n", "grant_type=client_credentials&client_id=uplift-demo&client_secret=uplift-secret&scope=read+mcp")
+        jwtTok = ""
+        if tokRaw.startsWith("HTTP/1.1 200") {
+            jwtTok = json.parse(httpBodyOf(tokRaw)).get("access_token").asStr()
+            if len(jwtTok) > 40 { passed += 1 }
+        }
 
-    cancel.triggerReason(cancelHandle, "test_done")
-    return passed
+        meOk = rawHttp(port, "GET", "/api/me", "Authorization: Bearer " + jwtTok + "\r\n", "")
+        if meOk.startsWith("HTTP/1.1 200") {
+            meDoc = json.parse(httpBodyOf(meOk))
+            if meDoc.get("authenticated").asBool() && meDoc.get("sub").asStr() == "client:uplift-demo" {
+                passed += 1
+            }
+        }
+
+        # 6. Introspect -> active: true, then Revoke -> /api/me returns 401
+        intrRaw = rawHttp(port, "POST", "/oauth/introspect", "Content-Type: application/x-www-form-urlencoded\r\n", "token=" + jwtTok)
+        revRaw = rawHttp(port, "POST", "/oauth/revoke", "Content-Type: application/x-www-form-urlencoded\r\n", "token=" + jwtTok)
+        meRevoked = rawHttp(port, "GET", "/api/me", "Authorization: Bearer " + jwtTok + "\r\n", "")
+        if json.parse(httpBodyOf(intrRaw)).get("active").asBool() && json.parse(httpBodyOf(revRaw)).get("revoked").asBool() && meRevoked.startsWith("HTTP/1.1 401") {
+            passed += 1
+        }
+
+        # 7. Authorization Code + PKCE S256 live round-trip over HTTP
+        ver = "uplift-pkce-verifier-0123456789abcdef"
+        chal = pkceComputeS256(ver)
+        authRaw = rawHttp(port, "GET", "/oauth/authorize?client_id=uplift-spa&redirect_uri=http://127.0.0.1:8080/docs&scope=read&state=st9&code_challenge=" + chal + "&code_challenge_method=S256", "", "")
+        if authRaw.startsWith("HTTP/1.1 200") {
+            code = json.parse(httpBodyOf(authRaw)).get("code").asStr()
+            exRaw = rawHttp(port, "POST", "/oauth/token", "Content-Type: application/x-www-form-urlencoded\r\n", "grant_type=authorization_code&client_id=uplift-spa&code=" + code + "&redirect_uri=http://127.0.0.1:8080/docs&code_verifier=" + ver)
+            if exRaw.startsWith("HTTP/1.1 200") && json.parse(httpBodyOf(exRaw)).get("refresh_token").asStr().startsWith("rt_") {
+                passed += 1
+            }
+        }
+
+        # 8. Streamable HTTP MCP endpoint POST /mcp (initialize, tools/call, resources/read)
+        mcpInit = rawHttp(port, "POST", "/mcp", "Content-Type: application/json\r\n", """{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}""")
+        mcpEcho = rawHttp(port, "POST", "/mcp", "Content-Type: application/json\r\n", """{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"uplift_echo","arguments":{"message":"live-mcp"}}}""")
+        mcpRes = rawHttp(port, "POST", "/mcp", "Content-Type: application/json\r\n", """{"jsonrpc":"2.0","id":3,"method":"resources/read","params":{"uri":"uplift://openapi.json"}}""")
+        if mcpInit.startsWith("HTTP/1.1 200") && mcpInit.contains("Mcp-Session-Id: mcp-") && httpBodyOf(mcpEcho).contains("live-mcp") && httpBodyOf(mcpRes).contains("bearerAuth") {
+            passed += 1
+        }
+
+        cancel.triggerReason(cancelHandle, "test_done")
+        return passed
+    } catch err {
+        io.eprintln("runAuthMcpClient failed: " + err.message())
+        cancel.triggerReason(cancelHandle, "auth_err")
+        return -1
+    }
 }
 
 test "live UpliftServer E2E: OAuth 2.0, JWT Bearer /api/me, PKCE, revoke, Streamable HTTP /mcp, and interactive /docs" {

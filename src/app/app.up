@@ -17,7 +17,7 @@ import H2Session, h2IsPreface, h2IsPartialPreface, h2DecodeFrame, h2EncodeSettin
 import h3AltSvcHeader, h3DecodeRequestStream, h3EncodeResponseStream from protocol.http3
 import Router from routing.router
 import RateLimiter from middleware.middleware
-import sanitizeStaticPath, computeStaticEtag, serveStaticFileZeroCopy from runtime.static_files
+import sanitizeStaticPath, computeStaticEtag, serveStaticFileZeroCopy, sendStaticHeaderAndFile from runtime.static_files
 import MvcRegistry, MvcRouteSpec, normalizeMvcPath from mvc.mvc
 import OpenApiGenerator from mvc.openapi
 import Context from app.context
@@ -153,7 +153,7 @@ func appTryServeSpaFromRoot(clientFd: int, req: HttpRequest, rootDir: str, secur
         net.closeFd(ffd)
         return true
     }
-    net.sendFileRespFd(clientFd, hdrStr, ffd, 0, fsize)
+    sendStaticHeaderAndFile(clientFd, hdrStr, ffd, 0, fsize)
     net.closeFd(ffd)
     return true
 }

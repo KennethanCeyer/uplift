@@ -1,5 +1,6 @@
 ##! Unit and live multi-worker integration tests for `UpliftApp`, `Context`, nested `@routeGroup`, `@middlewareDef`, `@before`/`@after`, and fluent `AppGroup`.
 
+import io
 import mock
 import json
 import file
@@ -120,86 +121,92 @@ func fluentItemShow(c: Context) -> nil {
 ## @returns `1` when all live assertions succeed.
 func driveAppLiveClient(port: int, cancelHandle: int) -> int {
     out cancel.triggerReason(cancelHandle, "app_e2e_done")
-    time.sleepMs(25)
-    cli = TestClient("127.0.0.1", port)
+    try {
+        time.sleepMs(25)
+        cli = TestClient("127.0.0.1", port)
 
-    # Public route + security & CORS headers
-    cli.get("/public/health")
-        .assertOk()
-        .assertHeader("X-Trace", "ok")
-        .assertHeader("X-Frame-Options", "DENY")
-        .assertHeader("Access-Control-Allow-Origin", "*")
-        .assertJsonStr("status", "ok")
-        .assertJsonStr("env", "prod")
+        # Public route + security & CORS headers
+        cli.get("/public/health")
+            .assertOk()
+            .assertHeader("X-Trace", "ok")
+            .assertHeader("X-Frame-Options", "DENY")
+            .assertHeader("Access-Control-Allow-Origin", "*")
+            .assertJsonStr("status", "ok")
+            .assertJsonStr("env", "prod")
 
-    # CORS OPTIONS preflight
-    cli.send(TestRequest("OPTIONS", "/api/v1/users")).assertStatus(204)
+        # CORS OPTIONS preflight
+        cli.send(TestRequest("OPTIONS", "/api/v1/users")).assertStatus(204)
 
-    # Nested @routeGroup inherits parent @middleware("require-token")
-    cli.get("/api/v1/users").assertStatus(401).assertJsonStr("error", "unauthorized")
+        # Nested @routeGroup inherits parent @middleware("require-token")
+        cli.get("/api/v1/users").assertStatus(401).assertJsonStr("error", "unauthorized")
 
-    authCli = TestClient("127.0.0.1", port).withHeader("X-Token", "top-secret")
-    authCli.get("/api/v1/users")
-        .assertOk()
-        .assertHeader("X-Group-Audit", "applied")
-        .assertJsonStr("caller", "top-secret")
+        authCli = TestClient("127.0.0.1", port).withHeader("X-Token", "top-secret")
+        authCli.get("/api/v1/users")
+            .assertOk()
+            .assertHeader("X-Group-Audit", "applied")
+            .assertJsonStr("caller", "top-secret")
 
-    authCli.get("/api/v1/users/99?fmt=short")
-        .assertOk()
-        .assertJsonStr("id", "99")
-        .assertJsonStr("q", "short")
+        authCli.get("/api/v1/users/99?fmt=short")
+            .assertOk()
+            .assertJsonStr("id", "99")
+            .assertJsonStr("q", "short")
 
-    authCli.get("/api/v1/ping").assertOk().assertBody("pong:top-secret")
+        authCli.get("/api/v1/ping").assertOk().assertBody("pong:top-secret")
 
-    # Method-level @rateLimit(2) overrides parent @rateLimit(100) across 2 workers (pigeonhole: <= 5 hits 429)
-    authCli.postJson("/api/v1/users", "{\"name\":\"a\"}").assertStatus(201).assertJsonStr("created", "a")
-    saw429 = false
-    for ri in range(5) {
-        rp = authCli.postJson("/api/v1/users", "{\"name\":\"b\"}")
-        if rp.statusCode == 429 {
-            saw429 = true
-            break
+        # Method-level @rateLimit(2) overrides parent @rateLimit(100) across 2 workers (pigeonhole: <= 5 hits 429)
+        authCli.postJson("/api/v1/users", "{\"name\":\"a\"}").assertStatus(201).assertJsonStr("created", "a")
+        saw429 = false
+        for ri in range(5) {
+            rp = authCli.postJson("/api/v1/users", "{\"name\":\"b\"}")
+            if rp.statusCode == 429 {
+                saw429 = true
+                break
+            }
+            assertEq(rp.statusCode, 201)
         }
-        assertEq(rp.statusCode, 201)
+        assertTrue(saw429)
+
+        # Fluent nested AppGroup route
+        authCli.get("/v2/items/77?x=1")
+            .assertOk()
+            .assertJsonStr("fluentId", "77")
+            .assertJsonStr("rawQ", "x=1")
+
+        # Live OpenAPI 3.1.0 & /docs
+        authCli.get("/openapi.json")
+            .assertOk()
+            .assertJsonStr("openapi", "3.1.0")
+            .assertBodyContains("/api/v1/users/{id}")
+        authCli.get("/docs").assertOk().assertBodyContains("/openapi.json")
+
+        # Static prefix + SPA fallback + ETag 304
+        authCli.get("/static/hello.txt").assertOk().assertBody("STATIC_APP_OK")
+        spaRes = authCli.get("/dashboard/view").assertOk().assertBodyContains("APP_SPA_INDEX")
+        etag = spaRes.headerOr("etag", "")
+        assertTrue(etag != "")
+        authCli.send(TestRequest("GET", "/dashboard/view").header("If-None-Match", etag)).assertStatus(304)
+
+        # SSE via Context.sse()
+        frames = cli.readSseFrames("/public/stream", 2)
+        assertEq(len(frames), 2)
+
+        # 405 & 404
+        authCli.delete("/public/health").assertStatus(405)
+        authCli.get("/api/v1/unknown").assertStatus(404)
+
+        # Context helpers (redirect, html, empty, raw)
+        cli.get("/public/helpers?kind=html").assertOk().assertBody("<h1>ok</h1>")
+        cli.get("/public/helpers?kind=redirect").assertStatus(302).assertHeader("Location", "/public/health")
+        cli.get("/public/helpers?kind=empty").assertStatus(204)
+        cli.get("/public/helpers?kind=raw").assertOk().assertBody("RAW")
+
+        cancel.triggerReason(cancelHandle, "app_e2e_done")
+        return 1
+    } catch err {
+        io.eprintln("driveAppLiveClient failed: " + err.message())
+        cancel.triggerReason(cancelHandle, "app_e2e_err")
+        return -1
     }
-    assertTrue(saw429)
-
-    # Fluent nested AppGroup route
-    authCli.get("/v2/items/77?x=1")
-        .assertOk()
-        .assertJsonStr("fluentId", "77")
-        .assertJsonStr("rawQ", "x=1")
-
-    # Live OpenAPI 3.1.0 & /docs
-    authCli.get("/openapi.json")
-        .assertOk()
-        .assertJsonStr("openapi", "3.1.0")
-        .assertBodyContains("/api/v1/users/{id}")
-    authCli.get("/docs").assertOk().assertBodyContains("/openapi.json")
-
-    # Static prefix + SPA fallback + ETag 304
-    authCli.get("/static/hello.txt").assertOk().assertBody("STATIC_APP_OK")
-    spaRes = authCli.get("/dashboard/view").assertOk().assertBodyContains("APP_SPA_INDEX")
-    etag = spaRes.headerOr("etag", "")
-    assertTrue(etag != "")
-    authCli.send(TestRequest("GET", "/dashboard/view").header("If-None-Match", etag)).assertStatus(304)
-
-    # SSE via Context.sse()
-    frames = cli.readSseFrames("/public/stream", 2)
-    assertEq(len(frames), 2)
-
-    # 405 & 404
-    authCli.delete("/public/health").assertStatus(405)
-    authCli.get("/api/v1/unknown").assertStatus(404)
-
-    # Context helpers (redirect, html, empty, raw)
-    cli.get("/public/helpers?kind=html").assertOk().assertBody("<h1>ok</h1>")
-    cli.get("/public/helpers?kind=redirect").assertStatus(302).assertHeader("Location", "/public/health")
-    cli.get("/public/helpers?kind=empty").assertStatus(204)
-    cli.get("/public/helpers?kind=raw").assertOk().assertBody("RAW")
-
-    cancel.triggerReason(cancelHandle, "app_e2e_done")
-    return 1
 }
 
 test "in-process UpliftApp nested @routeGroup middleware inheritance and fluent AppGroup" {

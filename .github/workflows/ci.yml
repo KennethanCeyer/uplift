@@ -192,8 +192,14 @@ jobs:
           failed=""
           for f in tests/*_test.up; do
             echo "=== Running $f ==="
-            if ! up test "$f"; then
-              failed="$failed $f"
+            if command -v timeout >/dev/null 2>&1; then
+              if ! timeout 60 up test "$f"; then
+                failed="$failed $f"
+              fi
+            else
+              if ! up test "$f"; then
+                failed="$failed $f"
+              fi
             fi
           done
           if [ -n "$failed" ]; then
@@ -207,10 +213,21 @@ jobs:
         run: |
           $ErrorActionPreference = "Continue"
           $Failed = @()
+          $UpExe = (Get-Command up.exe).Source
           Get-ChildItem tests\*_test.up | Sort-Object Name | ForEach-Object {
             Write-Host "=== Running $($_.Name) ==="
-            & up.exe test --no-cache $_.FullName
-            if ($LASTEXITCODE -ne 0) {
+            $OutLog = Join-Path $env:RUNNER_TEMP "$($_.BaseName).out.log"
+            $ErrLog = Join-Path $env:RUNNER_TEMP "$($_.BaseName).err.log"
+            $Proc = Start-Process -FilePath $UpExe -ArgumentList @("test", "--no-cache", $_.FullName) -NoNewWindow -PassThru -RedirectStandardOutput $OutLog -RedirectStandardError $ErrLog
+            $Exited = $Proc.WaitForExit(90000)
+            if (-not $Exited) {
+              Write-Host "TIMEOUT (>90s): $($_.Name)"
+              try { $Proc.Kill($true) } catch {}
+              $Proc.WaitForExit(5000) | Out-Null
+            }
+            if (Test-Path $OutLog) { Get-Content -Path $OutLog | ForEach-Object { Write-Host $_ }; Remove-Item $OutLog -Force -ErrorAction SilentlyContinue }
+            if (Test-Path $ErrLog) { Get-Content -Path $ErrLog | ForEach-Object { Write-Host $_ }; Remove-Item $ErrLog -Force -ErrorAction SilentlyContinue }
+            if (-not $Exited -or $Proc.ExitCode -ne 0) {
               $Failed += $_.Name
             }
           }
