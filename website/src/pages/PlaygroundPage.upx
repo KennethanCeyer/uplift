@@ -154,9 +154,69 @@ export func PlaygroundPage({ initialPresetId, initialTab }) {
     }
 
     const onKeyDown = (e) => {
+        if e.isComposing || e.keyCode === 229 { return }
         if (e.ctrlKey || e.metaKey) && e.key === "Enter" {
             e.preventDefault()
             handleRun()
+            return
+        }
+        const tabUnit = "  "
+        const ta = e.target
+        if e.key === "Enter" && !e.altKey {
+            e.preventDefault()
+            const pos = ta.selectionStart
+            const endPos = ta.selectionEnd
+            const lineStart = body.lastIndexOf("\n", pos - 1) + 1
+            const lineBefore = body.slice(lineStart, pos)
+            let indent = ""
+            for (let i = 0; i < lineBefore.length; i = i + 1) {
+                const ch = lineBefore[i]
+                if ch === " " || ch === "\t" { indent = indent + ch }
+                else { break }
+            }
+            const trimmedBefore = lineBefore.trimEnd()
+            const nextChar = body.slice(endPos, endPos + 1)
+            const opensPair = (trimmedBefore.endsWith("{") && nextChar === "}")
+                || (trimmedBefore.endsWith("[") && nextChar === "]")
+            const opensBlock = trimmedBefore.endsWith("{") || trimmedBefore.endsWith("[")
+            let insertion = "\n" + indent
+            let nextCaret = pos + 1 + indent.length
+            if opensPair {
+                insertion = "\n" + indent + tabUnit + "\n" + indent
+                nextCaret = pos + 1 + indent.length + tabUnit.length
+            } else if opensBlock {
+                insertion = "\n" + indent + tabUnit
+                nextCaret = pos + 1 + indent.length + tabUnit.length
+            }
+            setBody(body.slice(0, pos) + insertion + body.slice(endPos))
+            setTimeout(() => { ta.setSelectionRange(nextCaret, nextCaret) }, 0)
+            return
+        }
+        if (e.key === "}" || e.key === "]") && !e.ctrlKey && !e.metaKey && !e.altKey {
+            const pos = ta.selectionStart
+            const endPos = ta.selectionEnd
+            if pos === endPos {
+                const lineStart = body.lastIndexOf("\n", pos - 1) + 1
+                const lineBefore = body.slice(lineStart, pos)
+                if lineBefore.length >= tabUnit.length && lineBefore.trim() === "" {
+                    e.preventDefault()
+                    const dedented = lineBefore.endsWith("\t")
+                        ? lineBefore.slice(0, lineBefore.length - 1)
+                        : lineBefore.slice(0, lineBefore.length - tabUnit.length)
+                    const nextCaret = lineStart + dedented.length + 1
+                    setBody(body.slice(0, lineStart) + dedented + e.key + body.slice(endPos))
+                    setTimeout(() => { ta.setSelectionRange(nextCaret, nextCaret) }, 0)
+                    return
+                }
+            }
+        }
+        if e.key === "Tab" {
+            e.preventDefault()
+            const pos = ta.selectionStart
+            const endPos = ta.selectionEnd
+            const nextCaret = pos + tabUnit.length
+            setBody(body.slice(0, pos) + tabUnit + body.slice(endPos))
+            setTimeout(() => { ta.setSelectionRange(nextCaret, nextCaret) }, 0)
         }
     }
 

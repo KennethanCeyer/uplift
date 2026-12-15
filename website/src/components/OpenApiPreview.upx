@@ -613,6 +613,52 @@ export func OpenApiPreview({ compact }) {
                             className="oapi-body-input"
                             value={activeBody}
                             spellCheck={false}
+                            onKeyDown={(e) => {
+                                if e.isComposing || e.keyCode === 229 { return }
+                                const ta = e.target
+                                const tabUnit = "  "
+                                const applyVal = (nextVal, nextCaret) => {
+                                    setBodyMap((prev) => {
+                                        const copy = Object.assign({}, prev)
+                                        copy[activeEp.id] = nextVal
+                                        return copy
+                                    })
+                                    setTimeout(() => { ta.setSelectionRange(nextCaret, nextCaret) }, 0)
+                                }
+                                if e.key === "Enter" && !e.ctrlKey && !e.metaKey && !e.altKey {
+                                    e.preventDefault()
+                                    const pos = ta.selectionStart
+                                    const endPos = ta.selectionEnd
+                                    const lineStart = activeBody.lastIndexOf("\n", pos - 1) + 1
+                                    const lineBefore = activeBody.slice(lineStart, pos)
+                                    let indent = ""
+                                    for (let i = 0; i < lineBefore.length; i = i + 1) {
+                                        const ch = lineBefore[i]
+                                        if ch === " " || ch === "\t" { indent = indent + ch }
+                                        else { break }
+                                    }
+                                    const trimmedBefore = lineBefore.trimEnd()
+                                    const nextChar = activeBody.slice(endPos, endPos + 1)
+                                    const opensPair = (trimmedBefore.endsWith("{") && nextChar === "}")
+                                        || (trimmedBefore.endsWith("[") && nextChar === "]")
+                                    const opensBlock = trimmedBefore.endsWith("{") || trimmedBefore.endsWith("[")
+                                    let insertion = "\n" + indent
+                                    let nextCaret = pos + 1 + indent.length
+                                    if opensPair {
+                                        insertion = "\n" + indent + tabUnit + "\n" + indent
+                                        nextCaret = pos + 1 + indent.length + tabUnit.length
+                                    } else if opensBlock {
+                                        insertion = "\n" + indent + tabUnit
+                                        nextCaret = pos + 1 + indent.length + tabUnit.length
+                                    }
+                                    applyVal(activeBody.slice(0, pos) + insertion + activeBody.slice(endPos), nextCaret)
+                                } else if e.key === "Tab" {
+                                    e.preventDefault()
+                                    const pos = ta.selectionStart
+                                    const endPos = ta.selectionEnd
+                                    applyVal(activeBody.slice(0, pos) + tabUnit + activeBody.slice(endPos), pos + tabUnit.length)
+                                }
+                            }}
                             onChange={(e) => {
                                 const val = e.target.value
                                 setBodyMap((prev) => {
