@@ -590,7 +590,8 @@ func runAppWorkerLoop(listenFd: int, cfgJson: str, cancelHandle: int, reqCountHa
                             cur = remH2
                         }
                     } else if h2IsPartialPreface(cur) {
-                        # Await remaining bytes of 24-byte HTTP/2 preface
+                        bufs[tagFd] = cur
+                        continue
                     } else if h2IsPreface(cur) {
                         sess = H2Session()
                         h2Sessions[tagFd] = sess

@@ -30,7 +30,7 @@ func procTreeRssBytes(rootPid: int) -> int {
     entries = file.listDir("/proc")
     ppidOf = Map<int, int>()
     rssOf = Map<int, int>()
-    pids = list<int>()
+    pids = List<int>()
 
     for i in range(len(entries)) {
         nm = entries[i]
@@ -314,7 +314,7 @@ func markWorkerDone(activeAtom: int, endNsAtom: int) -> nil {
 func httpKeepAliveAsyncWorker(host: str, port: int, reqPath: str, minBytes: int, slotCount: int, nextAtom: int, totalReqs: int, activeAtom: int, endNsAtom: int) -> str {
     reqWire = "GET " + reqPath + " HTTP/1.1\r\nHost: " + host + ":" + str(port) + "\r\nConnection: keep-alive\r\n\r\n"
     loopId = asyncio.loopNew()
-    slots = list<ClientSlot>()
+    slots = List<ClientSlot>()
     okCnt = 0
     errCnt = 0
     bytesTot = 0
@@ -482,7 +482,7 @@ func httpKeepAliveAsyncWorker(host: str, port: int, reqPath: str, minBytes: int,
 func httpSseAsyncWorker(host: str, port: int, reqPath: str, minBytes: int, slotCount: int, nextAtom: int, totalReqs: int, activeAtom: int, endNsAtom: int) -> str {
     reqWire = "GET " + reqPath + " HTTP/1.1\r\nHost: " + host + ":" + str(port) + "\r\nConnection: close\r\n\r\n"
     loopId = asyncio.loopNew()
-    slots = list<ClientSlot>()
+    slots = List<ClientSlot>()
     okCnt = 0
     errCnt = 0
     bytesTot = 0
@@ -638,7 +638,7 @@ func wsEchoAsyncWorker(host: str, port: int, wsPath: str, slotCount: int, msgsPe
     hs = "GET " + wsPath + " HTTP/1.1\r\nHost: " + host + ":" + str(port) + "\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n"
 
     loopId = asyncio.loopNew()
-    slots = list<ClientSlot>()
+    slots = List<ClientSlot>()
     okCnt = 0
     errCnt = 0
     bytesTot = 0
@@ -768,7 +768,7 @@ func tcpEchoAsyncWorker(host: str, port: int, slotCount: int, msgsPerConn: int, 
     payload = "uplift-socket-benchmark-payload-0123456789abcdef0123456789abcdef"
     need = len(payload)
     loopId = asyncio.loopNew()
-    slots = list<ClientSlot>()
+    slots = List<ClientSlot>()
     okCnt = 0
     errCnt = 0
     bytesTot = 0
@@ -874,7 +874,7 @@ func tcpEchoAsyncWorker(host: str, port: int, slotCount: int, msgsPerConn: int, 
 ## @returns Encoded summary `"ok|err|bytes|lat1,lat2,..."`.
 func tcpReturnAsyncWorker(host: str, port: int, slotCount: int, msgsPerConn: int, activeAtom: int, endNsAtom: int) -> str {
     loopId = asyncio.loopNew()
-    slots = list<ClientSlot>()
+    slots = List<ClientSlot>()
     okCnt = 0
     errCnt = 0
     bytesTot = 0
@@ -967,7 +967,7 @@ func tcpReturnAsyncWorker(host: str, port: int, slotCount: int, msgsPerConn: int
 ## @param sortedNs Sorted nanosecond latency samples.
 ## @param pctNum Percentile numerator out of 100 (e.g. `50`, `95`, `99`).
 ## @returns Latency in microseconds.
-func percentileUs(sortedNs: list<int>, pctNum: int) -> float {
+func percentileUs(sortedNs: List<int>, pctNum: int) -> float {
     n = len(sortedNs)
     if n == 0 { return 0.0 }
     idx = ((n - 1) * pctNum) / 100
@@ -1033,7 +1033,7 @@ func main() {
     activeAtom = atomic.new(numThreads)
     tStart = time.nowNs()
     endNsAtom = atomic.new(tStart)
-    flows = list<upflow<str>>()
+    flows = List<UpFlow<str>>()
 
     for ti in range(numThreads) {
         sc = baseSlots
@@ -1067,7 +1067,7 @@ func main() {
     totalOk = 0
     totalErr = 0
     totalBytes = 0
-    allLats = list<int>()
+    allLats = List<int>()
     sumNs = 0
 
     for fi in range(len(flows)) {
