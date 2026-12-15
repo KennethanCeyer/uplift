@@ -44,15 +44,32 @@ func cubicPoint(t, p0, p1, p2, p3) {
 
 export func RequestFlowVisualizer() {
     const trackRef = useRef(null)
+    const lockTargetRef = useRef(null)
+    const lockTimerRef = useRef(null)
     const [progress, setProgress] = useState(0.1)
 
     useEffect(() => {
         if typeof window === "undefined" { return }
         let rafId = 0
 
+        const clearNavLock = () => {
+            lockTargetRef.current = null
+            if lockTimerRef.current != null {
+                clearTimeout(lockTimerRef.current)
+                lockTimerRef.current = null
+            }
+        }
+
         const update = () => {
             rafId = 0
             if window.innerWidth <= 1024 { return }
+            if lockTargetRef.current != null {
+                if Math.abs(window.scrollY - lockTargetRef.current) <= 8 {
+                    clearNavLock()
+                } else {
+                    return
+                }
+            }
             const el = trackRef.current
             if !el { return }
             const rect = el.getBoundingClientRect()
@@ -74,10 +91,15 @@ export func RequestFlowVisualizer() {
         update()
         window.addEventListener("scroll", onScroll, { passive: true })
         window.addEventListener("resize", onScroll, { passive: true })
+        window.addEventListener("wheel", clearNavLock, { passive: true })
+        window.addEventListener("touchstart", clearNavLock, { passive: true })
         return () => {
+            clearNavLock()
             if rafId { window.cancelAnimationFrame(rafId) }
             window.removeEventListener("scroll", onScroll)
             window.removeEventListener("resize", onScroll)
+            window.removeEventListener("wheel", clearNavLock)
+            window.removeEventListener("touchstart", clearNavLock)
         }
     }, [])
 
@@ -92,7 +114,13 @@ export func RequestFlowVisualizer() {
         const el = trackRef.current
         const scrollable = el.offsetHeight - window.innerHeight
         if scrollable > 40 {
-            const top = window.scrollY + el.getBoundingClientRect().top + scrollable * targetP
+            const top = Math.max(0, window.scrollY + el.getBoundingClientRect().top + scrollable * targetP)
+            lockTargetRef.current = top
+            if lockTimerRef.current != null { clearTimeout(lockTimerRef.current) }
+            lockTimerRef.current = setTimeout(() => {
+                lockTargetRef.current = null
+                lockTimerRef.current = null
+            }, 750)
             window.scrollTo({ top: top, behavior: "smooth" })
         }
     }

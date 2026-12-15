@@ -299,6 +299,8 @@ func RealtimeStageWidget() {
 
 export func UpliftScrollShowcase() {
     const trackRef = useRef(null)
+    const lockTargetRef = useRef(null)
+    const lockTimerRef = useRef(null)
     const [progress, setProgress] = useState(0.05)
     const [activeIdx, setActiveIdx] = useState(0)
     const [reducedMotion, setReducedMotion] = useState(false)
@@ -309,9 +311,24 @@ export func UpliftScrollShowcase() {
         setReducedMotion(mq.matches)
 
         let rafId = 0
+        const clearNavLock = () => {
+            lockTargetRef.current = null
+            if lockTimerRef.current != null {
+                clearTimeout(lockTimerRef.current)
+                lockTimerRef.current = null
+            }
+        }
+
         const update = () => {
             rafId = 0
             if window.innerWidth <= 1080 { return }
+            if lockTargetRef.current != null {
+                if Math.abs(window.scrollY - lockTargetRef.current) <= 8 {
+                    clearNavLock()
+                } else {
+                    return
+                }
+            }
             const el = trackRef.current
             if !el { return }
             const rect = el.getBoundingClientRect()
@@ -331,25 +348,35 @@ export func UpliftScrollShowcase() {
         update()
         window.addEventListener("scroll", onScroll, { passive: true })
         window.addEventListener("resize", onScroll, { passive: true })
+        window.addEventListener("wheel", clearNavLock, { passive: true })
+        window.addEventListener("touchstart", clearNavLock, { passive: true })
         return () => {
+            clearNavLock()
             if rafId !== 0 { window.cancelAnimationFrame(rafId) }
             window.removeEventListener("scroll", onScroll)
             window.removeEventListener("resize", onScroll)
+            window.removeEventListener("wheel", clearNavLock)
+            window.removeEventListener("touchstart", clearNavLock)
         }
     }, [])
 
     const jumpTo = (idx) => {
+        const targetP = (idx + 0.22) / TOUR_CHAPTERS.length
         setActiveIdx(idx)
+        setProgress(targetP)
         if typeof window === "undefined" || !trackRef.current { return }
-        if window.innerWidth <= 1080 {
-            setProgress((idx + 0.3) / TOUR_CHAPTERS.length)
-            return
-        }
+        if window.innerWidth <= 1080 { return }
         const rect = trackRef.current.getBoundingClientRect()
         const top = rect.top + window.scrollY
         const scrollable = Math.max(1, rect.height - window.innerHeight)
-        const targetP = (idx + 0.22) / TOUR_CHAPTERS.length
-        window.scrollTo({ top: top + Math.min(1, targetP) * scrollable, behavior: "smooth" })
+        const targetY = Math.max(0, top + Math.min(1, targetP) * scrollable)
+        lockTargetRef.current = targetY
+        if lockTimerRef.current != null { clearTimeout(lockTimerRef.current) }
+        lockTimerRef.current = setTimeout(() => {
+            lockTargetRef.current = null
+            lockTimerRef.current = null
+        }, 750)
+        window.scrollTo({ top: targetY, behavior: "smooth" })
     }
 
     const active = TOUR_CHAPTERS[activeIdx] || TOUR_CHAPTERS[0]
