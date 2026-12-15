@@ -188,16 +188,32 @@ jobs:
         if: runner.os != 'Windows'
         shell: bash
         run: |
-          set -euo pipefail
+          set -uo pipefail
+          failed=""
           for f in tests/*_test.up; do
             echo "=== Running $f ==="
-            up test "$f"
+            if ! up test "$f"; then
+              failed="$failed $f"
+            fi
           done
+          if [ -n "$failed" ]; then
+            echo "Failed test files:$failed"
+            exit 1
+          fi
 
       - name: Run test suite (Windows)
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
-          $ErrorActionPreference = "Stop"
-          & up.exe test --no-cache tests/
-          if ($LASTEXITCODE -ne 0) { throw "uplift test suite failed on Windows (exit $LASTEXITCODE)" }
+          $ErrorActionPreference = "Continue"
+          $Failed = @()
+          Get-ChildItem tests\*_test.up | Sort-Object Name | ForEach-Object {
+            Write-Host "=== Running $($_.Name) ==="
+            & up.exe test --no-cache $_.FullName
+            if ($LASTEXITCODE -ne 0) {
+              $Failed += $_.Name
+            }
+          }
+          if ($Failed.Count -gt 0) {
+            throw "Failed test files: $($Failed -join ', ')"
+          }

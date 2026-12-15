@@ -12,6 +12,7 @@ import sanitizeStaticPath, computeStaticEtag, serveStaticFileZeroCopy, StaticFil
 import parseHttpRequest from protocol.http_parser
 
 func readUntilAll(fd: int, needles: List<str>) -> str {
+    net.setTimeout(fd, 2000, 2000)
     buf = ""
     for attempt in range(32) {
         allFound = true
