@@ -256,6 +256,21 @@ test "static file zero-copy sendfile etag 304 range 206 416 and traversal guard"
     net.closeFd(s2)
     net.closeFd(c2)
 
+    # Same-size content replacement must produce a different ETag and return 200 OK instead of stale 304
+    file.writeAll(tmpRoot + "/hello.txt", "FEDCBA9876543210")
+    etagUpdated = computeStaticEtag(tmpRoot + "/hello.txt", 16)
+    assertTrue(etagUpdated != etag)
+    c2b = net.connect("127.0.0.1", port)
+    s2b = net.accept(lfd)
+    reqStale = parseHttpRequest("GET /hello.txt HTTP/1.1\r\nIf-None-Match: " + etag + "\r\n\r\n", 1024)
+    rStale = serveStaticFileZeroCopy(s2b, reqStale, tmpRoot, "/hello.txt")
+    assertEq(rStale.statusCode, 200)
+    gotStale = readUntilAll(c2b, ["FEDCBA9876543210"])
+    assertTrue(gotStale.contains("FEDCBA9876543210"))
+    net.closeFd(s2b)
+    net.closeFd(c2b)
+    file.writeAll(tmpRoot + "/hello.txt", "0123456789ABCDEF")
+
     # 206 Partial Content Range
     c3 = net.connect("127.0.0.1", port)
     s3 = net.accept(lfd)
