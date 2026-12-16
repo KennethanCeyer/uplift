@@ -567,7 +567,7 @@ class ResponseEnvelope {
                         ["@after", "Global last", "Records latency telemetry and flushes HTTP wire frames via `writev2Fd`."]
                     ]
                 },
-                note: "You can step through every stage interactively, including 401 short-circuits, 429 rate-limit cutoffs, and 502 error recovery—inside the **Playground**."
+                note: "You can step through every stage interactively, including 401 short-circuits, 429 rate-limit cutoffs, and 502 error recovery, inside the **Playground**."
             },
             {
                 id: "middleware-telemetry",
