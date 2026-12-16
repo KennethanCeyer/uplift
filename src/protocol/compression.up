@@ -98,7 +98,7 @@ class DeflateBitWriter {
 ## Computes the standard IEEE 802.3 CRC-32 checksum used by RFC 1952 Gzip.
 ## @param data Input payload bytes.
 ## @returns Unsigned 32-bit CRC-32 checksum.
-func crc32(data: str) -> int {
+func httpCrc32(data: str) -> int {
     crc = 4294967295
     n = len(data)
     sp = data.readN(0, n)
@@ -119,7 +119,7 @@ func crc32(data: str) -> int {
 ## Computes the RFC 1950 Adler-32 checksum used by Zlib / HTTP `deflate`.
 ## @param data Input payload bytes.
 ## @returns Unsigned 32-bit Adler-32 checksum.
-func adler32(data: str) -> int {
+func httpAdler32(data: str) -> int {
     s1 = 1
     s2 = 0
     n = len(data)
@@ -197,7 +197,7 @@ func deflateIntoWriter(data: str, bw: DeflateBitWriter) -> nil {
 ## Compresses `data` into a raw RFC 1951 Deflate stream using LZ77 matching and Fixed Huffman coding.
 ## @param data Uncompressed input string/bytes.
 ## @returns Raw RFC 1951 Deflate byte string.
-func deflateRaw(data: str) -> str {
+func httpDeflateRaw(data: str) -> str {
     bw = DeflateBitWriter()
     deflateIntoWriter(data, bw)
     return bw.finish()
@@ -206,7 +206,7 @@ func deflateRaw(data: str) -> str {
 ## Compresses `data` into an RFC 1952 Gzip payload (`Content-Encoding: gzip`).
 ## @param data Uncompressed input payload.
 ## @returns Gzip-compressed byte string with header, Deflate stream, CRC-32, and ISIZE trailer.
-func gzipCompress(data: str) -> str {
+func httpGzipCompress(data: str) -> str {
     bw = DeflateBitWriter()
     # RFC 1952 10-byte header: ID1=0x1f, ID2=0x8b, CM=8, FLG=0, MTIME=0, XFL=0, OS=3 (Unix)
     bw.buf.appendByte(byte(31))
@@ -222,7 +222,7 @@ func gzipCompress(data: str) -> str {
 
     deflateIntoWriter(data, bw)
 
-    c = crc32(data)
+    c = httpCrc32(data)
     bw.buf.appendByte(byte(c & 255))
     bw.buf.appendByte(byte((c >> 8) & 255))
     bw.buf.appendByte(byte((c >> 16) & 255))
@@ -239,13 +239,13 @@ func gzipCompress(data: str) -> str {
 ## Compresses `data` into an RFC 1950 Zlib payload (`Content-Encoding: deflate`).
 ## @param data Uncompressed input payload.
 ## @returns Zlib-compressed byte string with 2-byte header, Deflate stream, and big-endian Adler-32 trailer.
-func zlibCompress(data: str) -> str {
+func httpZlibCompress(data: str) -> str {
     bw = DeflateBitWriter()
     # CMF=0x78 (deflate, 32K window), FLG=0x9c (default compression, FCHECK valid)
     bw.buf.appendByte(byte(120))
     bw.buf.appendByte(byte(156))
     deflateIntoWriter(data, bw)
-    ad = adler32(data)
+    ad = httpAdler32(data)
     bw.buf.appendByte(byte((ad >> 24) & 255))
     bw.buf.appendByte(byte((ad >> 16) & 255))
     bw.buf.appendByte(byte((ad >> 8) & 255))
@@ -340,9 +340,9 @@ func compressHttpResponse(req: HttpRequest, res: HttpResponse, minBytes: int) ->
     if enc == "" { return false }
     compressed = ""
     if enc == "gzip" {
-        compressed = gzipCompress(res.body)
+        compressed = httpGzipCompress(res.body)
     } else {
-        compressed = zlibCompress(res.body)
+        compressed = httpZlibCompress(res.body)
     }
     if len(compressed) >= len(res.body) { return false }
     res.body = compressed

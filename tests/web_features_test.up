@@ -5,7 +5,7 @@ import file
 import os
 import HttpRequest, parseHttpRequest from protocol.http_parser
 import HttpResponse from protocol.http_codec
-import crc32, adler32, deflateRaw, gzipCompress, zlibCompress, parseEncodingQValue, selectContentEncoding, isCompressibleContentType, compressHttpResponse from protocol.compression
+import httpCrc32, httpAdler32, httpDeflateRaw, httpGzipCompress, httpZlibCompress, parseEncodingQValue, selectContentEncoding, isCompressibleContentType, compressHttpResponse from protocol.compression
 import CookieOptions, MultipartForm, MultipartPart, BasicCredentials, parseCookieHeader, formatSetCookie, signCookieValue, verifySignedCookieValue, parseFormUrlEncoded, extractMultipartBoundary, extractDispositionParam, parseMultipartForm, decodeBasicAuth, acceptsMediaType from protocol.form
 import CorsConfig, SecurityHeadersConfig, corsForOrigin, parseCorsConfigJson, parseSecurityHeadersConfigJson, applyCors, applySecurityHeaders, generateCsrfToken, isCsrfSafeMethod, verifyCsrfRequest, resolveClientIp, resolveScheme, resolveHost, buildHttpsRedirectUrl from middleware.web_security
 import MiddlewarePipeline, MiddlewareContext from middleware.middleware
@@ -80,27 +80,27 @@ class WebFeatureTestRoutes {
 }
 
 test "compression: crc32, adler32, gzip, zlib, deflate negotiation and HttpResponse compression" {
-    assertEq(crc32("123456789"), 3421780262)
-    assertEq(adler32("Wikipedia"), 300286872)
+    assertEq(httpCrc32("123456789"), 3421780262)
+    assertEq(httpAdler32("Wikipedia"), 300286872)
 
     sample = "{\"msg\":\"hello uplift compression hello uplift compression hello uplift compression hello uplift compression\",\"items\":[1,2,3,4,5,6,7,8,9,10]}"
-    rawDef = deflateRaw(sample)
+    rawDef = httpDeflateRaw(sample)
     assertGt(len(rawDef), 0)
     assertLt(len(rawDef), len(sample))
 
-    gz = gzipCompress(sample)
+    gz = httpGzipCompress(sample)
     assertEq(gz.byteAt(0), 31)
     assertEq(gz.byteAt(1), 139)
     assertEq(gz.byteAt(2), 8)
     assertLt(len(gz), len(sample))
 
-    zl = zlibCompress(sample)
+    zl = httpZlibCompress(sample)
     assertEq(zl.byteAt(0), 120)
     assertEq(zl.byteAt(1), 156)
     assertLt(len(zl), len(sample))
 
     # Empty payload edge case
-    gzEmpty = gzipCompress("")
+    gzEmpty = httpGzipCompress("")
     assertGt(len(gzEmpty), 18)
 
     # Quality values and Accept-Encoding negotiation

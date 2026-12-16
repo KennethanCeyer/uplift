@@ -93,10 +93,10 @@ Flushes any partial byte padded with zero bits and returns the encoded byte stri
 
 ## Functions
 
-### `crc32`
+### `httpCrc32`
 
 ```up
-func crc32(data: str) -> int
+func httpCrc32(data: str) -> int
 ```
 
 Computes the standard IEEE 802.3 CRC-32 checksum used by RFC 1952 Gzip.
@@ -107,10 +107,10 @@ Computes the standard IEEE 802.3 CRC-32 checksum used by RFC 1952 Gzip.
 
 **Returns:** Unsigned 32-bit CRC-32 checksum.
 
-### `adler32`
+### `httpAdler32`
 
 ```up
-func adler32(data: str) -> int
+func httpAdler32(data: str) -> int
 ```
 
 Computes the RFC 1950 Adler-32 checksum used by Zlib / HTTP `deflate`.
@@ -134,10 +134,10 @@ Encodes `data` into `bw` as a raw RFC 1951 Deflate block using LZ77 matching and
 | `data` | Uncompressed input string/bytes. |
 | `bw` | Target `DeflateBitWriter` receiving the encoded bitstream. |
 
-### `deflateRaw`
+### `httpDeflateRaw`
 
 ```up
-func deflateRaw(data: str) -> str
+func httpDeflateRaw(data: str) -> str
 ```
 
 Compresses `data` into a raw RFC 1951 Deflate stream using LZ77 matching and Fixed Huffman coding.
@@ -148,10 +148,10 @@ Compresses `data` into a raw RFC 1951 Deflate stream using LZ77 matching and Fix
 
 **Returns:** Raw RFC 1951 Deflate byte string.
 
-### `gzipCompress`
+### `httpGzipCompress`
 
 ```up
-func gzipCompress(data: str) -> str
+func httpGzipCompress(data: str) -> str
 ```
 
 Compresses `data` into an RFC 1952 Gzip payload (`Content-Encoding: gzip`).
@@ -162,10 +162,10 @@ Compresses `data` into an RFC 1952 Gzip payload (`Content-Encoding: gzip`).
 
 **Returns:** Gzip-compressed byte string with header, Deflate stream, CRC-32, and ISIZE trailer.
 
-### `zlibCompress`
+### `httpZlibCompress`
 
 ```up
-func zlibCompress(data: str) -> str
+func httpZlibCompress(data: str) -> str
 ```
 
 Compresses `data` into an RFC 1950 Zlib payload (`Content-Encoding: deflate`).
