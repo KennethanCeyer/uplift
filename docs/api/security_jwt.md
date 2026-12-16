@@ -269,6 +269,35 @@ Decodes an unpadded or padded URL-safe Base64 string back to raw bytes.
 
 **Returns:** Decoded byte string.
 
+### `jwtHexNibble`
+
+```up
+func jwtHexNibble(b: int) -> int
+```
+
+Converts an ASCII hex digit byte into its integer value (0..15).
+
+| Parameter | Description |
+| --- | --- |
+| `b` | ASCII byte code. |
+
+**Returns:** Integer 0..15, or 0 for non-hex characters.
+
+### `base64UrlEncodeHex`
+
+```up
+func base64UrlEncodeHex(hexStr: str) -> str
+```
+
+Binary-safe unpadded Base64url encoding directly from a lowercase/uppercase hex string.
+Preserves embedded `0x00` bytes without C-string NUL truncation (RFC 4648 Section 5).
+
+| Parameter | Description |
+| --- | --- |
+| `hexStr` | Even-length hexadecimal byte string. |
+
+**Returns:** Unpadded Base64url string.
+
 ### `jwtClaimsFromJson`
 
 ```up

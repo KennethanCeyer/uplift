@@ -1,0 +1,352 @@
+##! Pure-up RFC 1951 (Deflate), RFC 1952 (Gzip), and RFC 1950 (Zlib) HTTP response compression with Accept-Encoding content negotiation.
+
+import HttpRequest from protocol.http_parser
+import HttpResponse from protocol.http_codec
+
+## Bit-level LSB-first writer for RFC 1951 Deflate bitstreams.
+class DeflateBitWriter {
+    buf: StrBuf
+    bitBuf: int
+    bitCount: int
+
+    ## Initializes an empty Deflate bitstream writer.
+    func init() {
+        this.buf = StrBuf()
+        this.bitBuf = 0
+        this.bitCount = 0
+    }
+
+    ## Writes the lowest `numBits` bits of `val` in LSB-first order.
+    ## @param val Unsigned integer value whose low bits are emitted.
+    ## @param numBits Number of bits to write (`0..24`).
+    func writeBits(val: int, numBits: int) -> nil {
+        this.bitBuf = this.bitBuf | ((val & ((1 << numBits) - 1)) << this.bitCount)
+        this.bitCount += numBits
+        while this.bitCount >= 8 {
+            this.buf.appendByte(byte(this.bitBuf & 255))
+            this.bitBuf = this.bitBuf >> 8
+            this.bitCount -= 8
+        }
+    }
+
+    ## Writes `numBits` bits of `code` in MSB-first order (used for Huffman codes).
+    ## @param code Huffman code integer.
+    ## @param numBits Bit width of the Huffman code.
+    func writeHuffmanBits(code: int, numBits: int) -> nil {
+        rev = 0
+        v = code
+        for _ in range(numBits) {
+            rev = (rev << 1) | (v & 1)
+            v = v >> 1
+        }
+        this.writeBits(rev, numBits)
+    }
+
+    ## Emits a fixed Huffman literal or length symbol (`0..285`) per RFC 1951 section 3.2.6.
+    ## @param sym Symbol code in `0..285`.
+    func writeFixedLitLen(sym: int) -> nil {
+        if sym <= 143 {
+            this.writeHuffmanBits(48 + sym, 8)
+        } else if sym <= 255 {
+            this.writeHuffmanBits(400 + (sym - 144), 9)
+        } else if sym <= 279 {
+            this.writeHuffmanBits(sym - 256, 7)
+        } else {
+            this.writeHuffmanBits(192 + (sym - 280), 8)
+        }
+    }
+
+    ## Emits an LZ77 match length (`3..258`) and backward distance (`1..32768`) using fixed Huffman codes.
+    ## @param matchLen Match length in bytes (`3..258`).
+    ## @param dist Backward distance in bytes (`1..32768`).
+    func writeFixedMatch(matchLen: int, dist: int) -> nil {
+        lenBases = [3, 4, 5, 6, 7, 8, 9, 10, 11, 13, 15, 17, 19, 23, 27, 31, 35, 43, 51, 59, 67, 83, 99, 115, 131, 163, 195, 227, 258]
+        lenExtra = [0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 2, 2, 3, 3, 3, 3, 4, 4, 4, 4, 5, 5, 5, 5, 0]
+        li = 0
+        while li + 1 < 29 && matchLen >= lenBases[li + 1] {
+            li += 1
+        }
+        this.writeFixedLitLen(257 + li)
+        if lenExtra[li] > 0 {
+            this.writeBits(matchLen - lenBases[li], lenExtra[li])
+        }
+
+        distBases = [1, 2, 3, 4, 5, 7, 9, 13, 17, 25, 33, 49, 65, 97, 129, 193, 257, 385, 513, 769, 1025, 1537, 2049, 3073, 4097, 6145, 8193, 12289, 16385, 24577]
+        distExtra = [0, 0, 0, 0, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 6, 6, 7, 7, 8, 8, 9, 9, 10, 10, 11, 11, 12, 12, 13, 13]
+        di = 0
+        while di + 1 < 30 && dist >= distBases[di + 1] {
+            di += 1
+        }
+        this.writeHuffmanBits(di, 5)
+        if distExtra[di] > 0 {
+            this.writeBits(dist - distBases[di], distExtra[di])
+        }
+    }
+
+    ## Flushes any partial byte padded with zero bits and returns the encoded byte string.
+    ## @returns Encoded raw Deflate byte string.
+    func finish() -> str {
+        if this.bitCount > 0 {
+            this.buf.appendByte(byte(this.bitBuf & 255))
+            this.bitBuf = 0
+            this.bitCount = 0
+        }
+        return this.buf.str()
+    }
+}
+
+## Computes the standard IEEE 802.3 CRC-32 checksum used by RFC 1952 Gzip.
+## @param data Input payload bytes.
+## @returns Unsigned 32-bit CRC-32 checksum.
+func crc32(data: str) -> int {
+    crc = 4294967295
+    n = len(data)
+    sp = data.readN(0, n)
+    for i in range(n) {
+        c = (crc ^ sp.byteAt(i)) & 255
+        for _ in range(8) {
+            if (c & 1) != 0 {
+                c = (c >> 1) ^ 3988292384
+            } else {
+                c = c >> 1
+            }
+        }
+        crc = ((crc >> 8) & 16777215) ^ c
+    }
+    return (crc ^ 4294967295) & 4294967295
+}
+
+## Computes the RFC 1950 Adler-32 checksum used by Zlib / HTTP `deflate`.
+## @param data Input payload bytes.
+## @returns Unsigned 32-bit Adler-32 checksum.
+func adler32(data: str) -> int {
+    s1 = 1
+    s2 = 0
+    n = len(data)
+    sp = data.readN(0, n)
+    for i in range(n) {
+        s1 = (s1 + sp.byteAt(i)) % 65521
+        s2 = (s2 + s1) % 65521
+    }
+    return ((s2 & 65535) << 16) | (s1 & 65535)
+}
+
+## Encodes `data` into `bw` as a raw RFC 1951 Deflate block using LZ77 matching and Fixed Huffman coding.
+## @param data Uncompressed input string/bytes.
+## @param bw Target `DeflateBitWriter` receiving the encoded bitstream.
+func deflateIntoWriter(data: str, bw: DeflateBitWriter) -> nil {
+    # BFINAL=1, BTYPE=01 (fixed Huffman)
+    bw.writeBits(1, 1)
+    bw.writeBits(1, 2)
+
+    n = len(data)
+    sp = data.readN(0, n)
+    head = Map<int, int>()
+
+    pos = 0
+    while pos < n {
+        bestLen = 0
+        bestDist = 0
+        if pos + 2 < n {
+            h = ((sp.byteAt(pos) << 16) | (sp.byteAt(pos + 1) << 8) | sp.byteAt(pos + 2))
+            if head.has(h) {
+                cand = head[h]
+                dist = pos - cand
+                if dist > 0 && dist <= 32768 {
+                    maxL = n - pos
+                    if maxL > 258 { maxL = 258 }
+                    ml = 0
+                    while ml < maxL && sp.byteAt(cand + ml) == sp.byteAt(pos + ml) {
+                        ml += 1
+                    }
+                    if ml >= 3 {
+                        bestLen = ml
+                        bestDist = dist
+                    }
+                }
+            }
+            head[h] = pos
+        }
+
+        if bestLen >= 3 {
+            bw.writeFixedMatch(bestLen, bestDist)
+            # Index interior positions for better match density on short spans
+            endIdx = pos + bestLen
+            step = pos + 1
+            while step < endIdx && step + 2 < n {
+                h2 = ((sp.byteAt(step) << 16) | (sp.byteAt(step + 1) << 8) | sp.byteAt(step + 2))
+                head[h2] = step
+                step += 1
+            }
+            pos = endIdx
+        } else {
+            bw.writeFixedLitLen(sp.byteAt(pos))
+            pos += 1
+        }
+    }
+
+    # End-of-block symbol 256
+    bw.writeFixedLitLen(256)
+    if bw.bitCount > 0 {
+        bw.buf.appendByte(byte(bw.bitBuf & 255))
+        bw.bitBuf = 0
+        bw.bitCount = 0
+    }
+}
+
+## Compresses `data` into a raw RFC 1951 Deflate stream using LZ77 matching and Fixed Huffman coding.
+## @param data Uncompressed input string/bytes.
+## @returns Raw RFC 1951 Deflate byte string.
+func deflateRaw(data: str) -> str {
+    bw = DeflateBitWriter()
+    deflateIntoWriter(data, bw)
+    return bw.finish()
+}
+
+## Compresses `data` into an RFC 1952 Gzip payload (`Content-Encoding: gzip`).
+## @param data Uncompressed input payload.
+## @returns Gzip-compressed byte string with header, Deflate stream, CRC-32, and ISIZE trailer.
+func gzipCompress(data: str) -> str {
+    bw = DeflateBitWriter()
+    # RFC 1952 10-byte header: ID1=0x1f, ID2=0x8b, CM=8, FLG=0, MTIME=0, XFL=0, OS=3 (Unix)
+    bw.buf.appendByte(byte(31))
+    bw.buf.appendByte(byte(139))
+    bw.buf.appendByte(byte(8))
+    bw.buf.appendByte(byte(0))
+    bw.buf.appendByte(byte(0))
+    bw.buf.appendByte(byte(0))
+    bw.buf.appendByte(byte(0))
+    bw.buf.appendByte(byte(0))
+    bw.buf.appendByte(byte(0))
+    bw.buf.appendByte(byte(3))
+
+    deflateIntoWriter(data, bw)
+
+    c = crc32(data)
+    bw.buf.appendByte(byte(c & 255))
+    bw.buf.appendByte(byte((c >> 8) & 255))
+    bw.buf.appendByte(byte((c >> 16) & 255))
+    bw.buf.appendByte(byte((c >> 24) & 255))
+
+    sz = len(data) & 4294967295
+    bw.buf.appendByte(byte(sz & 255))
+    bw.buf.appendByte(byte((sz >> 8) & 255))
+    bw.buf.appendByte(byte((sz >> 16) & 255))
+    bw.buf.appendByte(byte((sz >> 24) & 255))
+    return bw.buf.str()
+}
+
+## Compresses `data` into an RFC 1950 Zlib payload (`Content-Encoding: deflate`).
+## @param data Uncompressed input payload.
+## @returns Zlib-compressed byte string with 2-byte header, Deflate stream, and big-endian Adler-32 trailer.
+func zlibCompress(data: str) -> str {
+    bw = DeflateBitWriter()
+    # CMF=0x78 (deflate, 32K window), FLG=0x9c (default compression, FCHECK valid)
+    bw.buf.appendByte(byte(120))
+    bw.buf.appendByte(byte(156))
+    deflateIntoWriter(data, bw)
+    ad = adler32(data)
+    bw.buf.appendByte(byte((ad >> 24) & 255))
+    bw.buf.appendByte(byte((ad >> 16) & 255))
+    bw.buf.appendByte(byte((ad >> 8) & 255))
+    bw.buf.appendByte(byte(ad & 255))
+    return bw.buf.str()
+}
+
+## Parses an HTTP `Accept-Encoding` quality value (scaled 0..1000) for one directive token.
+## @param token Single comma-separated directive such as `gzip;q=0.8`.
+## @returns Quality weight `0..1000` (defaults to `1000` when `;q=` is absent).
+func parseEncodingQValue(token: str) -> int {
+    semi = token.indexOf(";")
+    if semi < 0 { return 1000 }
+    rest = token.readN(semi + 1, len(token) - semi - 1).toStr().toLower().trim()
+    qIdx = rest.indexOf("q=")
+    if qIdx < 0 { return 1000 }
+    qStr = rest.readN(qIdx + 2, len(rest) - qIdx - 2).toStr().trim()
+    if qStr == "" { return 1000 }
+    if qStr.startsWith("1") { return 1000 }
+    if qStr == "0" || qStr == "0.0" || qStr == "0.00" || qStr == "0.000" { return 0 }
+    dot = qStr.indexOf(".")
+    if dot < 0 { return 0 }
+    frac = qStr.readN(dot + 1, len(qStr) - dot - 1).toStr()
+    if len(frac) == 1 { return frac.toInt() * 100 }
+    if len(frac) == 2 { return frac.toInt() * 10 }
+    return frac.readN(0, 3).toStr().toInt()
+}
+
+## Selects the preferred supported HTTP compression algorithm (`gzip` or `deflate`) from `Accept-Encoding`.
+## @param acceptEncoding Value of the request `Accept-Encoding` header.
+## @returns `"gzip"`, `"deflate"`, or `""` when compression is unsupported or rejected.
+func selectContentEncoding(acceptEncoding: str) -> str {
+    if acceptEncoding.trim() == "" { return "" }
+    gzipQ = -1
+    deflateQ = -1
+    starQ = -1
+    parts = acceptEncoding.split(",")
+    for i in range(len(parts)) {
+        tok = parts[i].trim().toLower()
+        if tok == "" { continue }
+        semi = tok.indexOf(";")
+        name = tok
+        if semi >= 0 { name = tok.readN(0, semi).toStr().trim() }
+        qv = parseEncodingQValue(tok)
+        if name == "gzip" || name == "x-gzip" {
+            gzipQ = qv
+        } else if name == "deflate" {
+            deflateQ = qv
+        } else if name == "*" {
+            starQ = qv
+        }
+    }
+    effGzip = gzipQ
+    if effGzip < 0 { effGzip = starQ }
+    effDeflate = deflateQ
+    if effDeflate < 0 { effDeflate = starQ }
+    if effGzip > 0 && effGzip >= effDeflate { return "gzip" }
+    if effDeflate > 0 { return "deflate" }
+    return ""
+}
+
+## Reports whether a response `Content-Type` benefits from HTTP compression (skips already-compressed binary formats).
+## @param contentType Response `Content-Type` header string.
+## @returns True if compressible text/JSON/SVG/JS/XML/WASM media type.
+func isCompressibleContentType(contentType: str) -> bool {
+    ct = contentType.toLower().trim()
+    semi = ct.indexOf(";")
+    if semi >= 0 { ct = ct.readN(0, semi).toStr().trim() }
+    if ct.startsWith("text/") { return true }
+    if ct == "application/json" || ct == "application/problem+json" || ct == "application/manifest+json" { return true }
+    if ct == "application/javascript" || ct == "application/xml" || ct == "application/xhtml+xml" { return true }
+    if ct == "image/svg+xml" || ct == "application/wasm" { return true }
+    return false
+}
+
+## Conditionally compresses `res.body` using `gzip` or `deflate` when permitted by `req` and smaller than the raw body.
+## @param req Parsed HTTP request carrying `Accept-Encoding`.
+## @param res Outbound `HttpResponse` to compress in place.
+## @param minBytes Minimum payload size threshold in bytes (e.g. `256` or `1024`).
+## @returns True if the response body was compressed and headers were updated.
+func compressHttpResponse(req: HttpRequest, res: HttpResponse, minBytes: int) -> bool {
+    if res.staticFilePath != "" || res.isHeadOnly { return false }
+    if res.statusCode == 204 || res.statusCode == 304 { return false }
+    threshold = minBytes
+    if threshold <= 0 { threshold = 256 }
+    if len(res.body) < threshold { return false }
+    if !isCompressibleContentType(res.contentTypeVal) { return false }
+    for i in range(len(res.headerKeys)) {
+        if res.headerKeys[i].toLower() == "content-encoding" { return false }
+    }
+    enc = selectContentEncoding(req.headerOr("accept-encoding", ""))
+    if enc == "" { return false }
+    compressed = ""
+    if enc == "gzip" {
+        compressed = gzipCompress(res.body)
+    } else {
+        compressed = zlibCompress(res.body)
+    }
+    if len(compressed) >= len(res.body) { return false }
+    res.body = compressed
+    res.header("Content-Encoding", enc)
+    res.header("Vary", "Accept-Encoding")
+    return true
+}

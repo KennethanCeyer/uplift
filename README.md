@@ -19,7 +19,7 @@
   <img src="./docs/assets/demo_light.svg#gh-light-mode-only" width="820" alt="uplift terminal demo" />
 </p>
 
-`uplift` gives web developers REST routing, middleware, interactive [OpenAPI 3.1.0](https://github.com/OAI/OpenAPI-Specification) docs, WebSocket rooms and casts, Server-Sent Events (SSE) streams, static file serving, HS256 JWT and OAuth 2.0 auth, a built-in [Model Context Protocol (MCP)](https://modelcontextprotocol.io/) server, and a zero-socket test harness in a single native binary with around 5 to 12 MB of memory and no garbage collector pauses.
+`uplift` gives web developers native TLS 1.2/1.3 HTTPS with ALPN (`h2` & `http/1.1`), RFC-compliant CORS & CSRF protection, pure-`up` gzip/deflate compression, cookies & signed cookies, `multipart/form-data` uploads, REST routing, middleware, interactive [OpenAPI 3.1.0](https://github.com/OAI/OpenAPI-Specification) docs, WebSocket rooms and casts, Server-Sent Events (SSE) streams, static/SPA file serving, HS256 JWT and OAuth 2.0 auth, a built-in [Model Context Protocol (MCP)](https://modelcontextprotocol.io/) server, and a zero-socket test harness in a single native binary with around 5 to 12 MB of memory and no garbage collector pauses.
 
 ## Install
 
@@ -184,19 +184,22 @@ See [Auth: JWT & OAuth 2.0](./docs/guides/auth_and_oauth.md) and [MCP Server](./
 
 | Guide | What you will build |
 | --- | --- |
-| [Getting Started](./docs/GETTING_STARTED.md) | Install `uplift` and launch your first JSON, WebSocket, and SSE app |
+| [Getting Started](./docs/GETTING_STARTED.md) | Install `uplift` and launch your first HTTPS, JSON, WebSocket, and SSE app |
+| [HTTPS, Native TLS 1.2/1.3 & Reverse Proxies](./docs/guides/https_and_tls.md) | Native TLS 1.2/1.3, ALPN `h2`/`http/1.1`, mTLS, HTTP->HTTPS `308` redirect, and nginx/Caddy proxy setup |
+| [CORS, Security Headers, CSRF & Rate Limiting](./docs/guides/cors_and_security.md) | Multi-origin & wildcard subdomain CORS, credentials, CSP/HSTS/COOP, double-submit CSRF, and rate limiting |
+| [Cookies, Forms, Uploads & Compression](./docs/guides/forms_cookies_compression.md) | Signed cookies, URL-encoded forms, `multipart/form-data` uploads, gzip/deflate compression, RFC 9457 errors, and `/healthz` |
 | [MVC, Interceptors & OpenAPI 3.1](./docs/guides/mvc_and_openapi.md) | Declarative `@route.group`, unified `@middleware`, `@interceptor`/`@intercept`, `/openapi.json`, and `/docs` |
 | [WebSockets, SSE, and Sockets](./docs/guides/sse_and_sockets.md) | Cast modes, `join`/`leave` rooms, structured payloads, `recv`/`epoll` loops, and SSE topics |
-| [Routing & Middleware](./docs/guides/routing_and_middleware.md) | Dynamic route parameters, CORS, rate limiting, and middleware pipelines |
+| [Routing & Middleware](./docs/guides/routing_and_middleware.md) | Full request pipeline, dynamic route parameters, CORS, rate limiting, and middleware pipelines |
 | [Auth: JWT & OAuth 2.0](./docs/guides/auth_and_oauth.md) | HS256 JWT, Client Credentials, PKCE `S256`, refresh rotation, introspection, and revocation |
 | [MCP Server](./docs/guides/mcp.md) | Native MCP `2025-03-26` over Streamable HTTP (`POST /mcp`) and stdio (`uplift mcp`) |
-| [Static Files](./docs/guides/zero_copy_files.md) | Kernel `sendfile(2)`, ETag `304`, Range `206`, and path traversal protection |
+| [Static Files & SPA Hosting](./docs/guides/zero_copy_files.md) | Kernel `sendfile(2)`, SPA fallback failover, ETag `304`, Range `206`, and path traversal protection |
 | [Cancellation & Shutdown](./docs/guides/cancellation.md) | Scoped `with` timeouts, `out {}` request tracking, disconnect probes, and graceful drain |
 | [Workers & Scaling](./docs/guides/async_and_workers.md) | Multi-worker `upflow` tuning, round-robin dispatch, and telemetry |
 | [Testing & Mocking](./docs/guides/testing.md) | Zero-socket `TestApp`, live `TestClient`, `MockResponse`, and `up` `Mock` handles |
-| [Examples](./examples/README.md) | Runnable REST, static file, SSE, WebSocket hub, cancellation, and MVC programs |
+| [Examples (12 Runnable Programs)](./examples/README.md) | Runnable HTTPS, CORS/CSRF, uploads/compression, JWT/OAuth2, REST, static, SSE, WebSocket, and production microservice examples |
 | [API Reference (Single File)](./docs/REFERENCE.md) | Complete reference for every `uplift` module and symbol |
-| [API Reference (Per Module)](./docs/api/INDEX.md) | Module-by-module reference index (`app`, `protocol`, `security`, `mcp`, `testing`) |
+| [API Reference (Per Module)](./docs/api/INDEX.md) | Module-by-module reference index (`app`, `protocol`, `middleware`, `security`, `mcp`, `testing`) |
 | [`up` Language & Stdlib Reference](https://github.com/KennethanCeyer/up/blob/main/docs/REFERENCE.md) | Reference for `up` built-ins, `with`, `out`, `up pkg`, `mock`, and `asyncio` |
 
 ## Benchmarks
@@ -292,10 +295,9 @@ Full methodology, architecture notes, and reproduction steps are in [docs/BENCHM
 
 ## Security and Deployment Notes
 
-> [!WARNING]
-> `uplift` does not terminate TLS/HTTPS directly. Place `uplift` behind a TLS-terminating reverse proxy such as nginx, Caddy, or Envoy (or inside a private mesh) whenever serving traffic outside localhost.
+`uplift` supports native TLS 1.2/1.3 HTTPS termination directly via `.useTls(cert, key)` / `.useTlsConfig(...)` (or `uplift serve --tls-cert ... --tls-key ...`) with ALPN `h2` & `http/1.1` and optional mTLS. You can also deploy `uplift` behind a TLS-terminating reverse proxy such as nginx, Caddy, or Envoy by enabling `.useTrustProxy(true)` (see [HTTPS & TLS](./docs/guides/https_and_tls.md)).
 
-Configure request body size limits, CORS origins, rate limits, and `staticRoot` directories according to your deployment requirements.
+Configure request body size limits (`maxBody`), explicit CORS allowlists (`CorsConfig`), security headers (`SecurityHeadersConfig`), CSRF protection (`useCsrf`), rate limits (`useRateLimit`), and `staticRoot` directories according to your deployment requirements.
 
 ## Code signing policy
 

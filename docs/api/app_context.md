@@ -169,6 +169,218 @@ Parses the request body as a `Json` value tree.
 
 **Returns:** Parsed `Json` value.
 
+#### `cookies`
+
+```up
+func cookies() -> Map<str,str>
+```
+
+Parses all incoming request cookies from the `Cookie` header.
+
+**Returns:** Map of cookie names to values.
+
+#### `cookie`
+
+```up
+func cookie(name: str, fallback: str) -> str
+```
+
+Returns the value of incoming request cookie `name`, or `fallback` when absent.
+
+| Parameter | Description |
+| --- | --- |
+| `name` | Cookie name. |
+| `fallback` | Default value when cookie is missing. |
+
+**Returns:** Cookie value or `fallback`.
+
+#### `setCookie`
+
+```up
+func setCookie(name: str, val: str, opts: CookieOptions) -> Context
+```
+
+Sets an outbound `Set-Cookie` header using structured `CookieOptions`.
+
+| Parameter | Description |
+| --- | --- |
+| `name` | Cookie name. |
+| `val` | Cookie value. |
+| `opts` | Cookie attribute options (`Path`, `HttpOnly`, `Secure`, `SameSite`, `Max-Age`). |
+
+**Returns:** This `Context` for fluent chaining.
+
+#### `clearCookie`
+
+```up
+func clearCookie(name: str, path: str) -> Context
+```
+
+Expires an outbound cookie immediately (`Max-Age=0`).
+
+| Parameter | Description |
+| --- | --- |
+| `name` | Cookie name to clear. |
+| `path` | Cookie path scope (defaults to `/` when empty). |
+
+**Returns:** This `Context` for fluent chaining.
+
+#### `setSignedCookie`
+
+```up
+func setSignedCookie(name: str, val: str, secret: str, opts: CookieOptions) -> Context
+```
+
+Sets an HMAC-SHA256 signed `Set-Cookie` header so tampering is detected on subsequent requests.
+
+| Parameter | Description |
+| --- | --- |
+| `name` | Cookie name. |
+| `val` | Plain cookie value. |
+| `secret` | Server signing secret. |
+| `opts` | Cookie attribute options. |
+
+**Returns:** This `Context` for fluent chaining.
+
+#### `signedCookie`
+
+```up
+func signedCookie(name: str, secret: str, fallback: str) -> str
+```
+
+Reads and verifies an HMAC-SHA256 signed incoming cookie, returning `fallback` when absent or tampered.
+
+| Parameter | Description |
+| --- | --- |
+| `name` | Cookie name. |
+| `secret` | Server signing secret. |
+| `fallback` | Default value on missing or invalid signature. |
+
+**Returns:** Verified plain cookie value or `fallback`.
+
+#### `formValues`
+
+```up
+func formValues() -> Map<str,str>
+```
+
+Parses an `application/x-www-form-urlencoded` request body into a decoded field map.
+
+**Returns:** Map of form field keys to decoded values.
+
+#### `formValue`
+
+```up
+func formValue(key: str, fallback: str) -> str
+```
+
+Returns a single URL-encoded form field value, or `fallback` when absent.
+
+| Parameter | Description |
+| --- | --- |
+| `key` | Form field name. |
+| `fallback` | Default string value. |
+
+**Returns:** Decoded form value or `fallback`.
+
+#### `multipart`
+
+```up
+func multipart() -> MultipartForm
+```
+
+Parses an RFC 7578 `multipart/form-data` request body into fields and uploaded files.
+
+**Returns:** Parsed `MultipartForm`.
+
+#### `formFile`
+
+```up
+func formFile(name: str) -> MultipartPart?
+```
+
+Returns the first uploaded file part matching `name` from a `multipart/form-data` request, or `nil`.
+
+| Parameter | Description |
+| --- | --- |
+| `name` | Form input field name. |
+
+**Returns:** Matching `MultipartPart`, or `nil`.
+
+#### `bearerToken`
+
+```up
+func bearerToken() -> str
+```
+
+Extracts the Bearer token from `Authorization: Bearer <token>`, or returns `""` when absent.
+
+**Returns:** Bearer token string.
+
+#### `basicAuth`
+
+```up
+func basicAuth() -> BasicCredentials
+```
+
+Parses HTTP Basic authentication credentials from the `Authorization` header.
+
+**Returns:** Decoded `BasicCredentials` (`valid == true` on valid Basic auth).
+
+#### `clientIp`
+
+```up
+func clientIp() -> str
+```
+
+Resolves the originating client IP address, honoring `X-Forwarded-For` / `X-Real-IP` when `useTrustProxy(true)` is active.
+
+**Returns:** Client IP address string.
+
+#### `scheme`
+
+```up
+func scheme() -> str
+```
+
+Resolves the effective request URL scheme (`"https"` or `"http"`) from TLS state and optional trusted proxy headers.
+
+**Returns:** `"https"` or `"http"`.
+
+#### `host`
+
+```up
+func host() -> str
+```
+
+Resolves the effective request authority host, honoring `X-Forwarded-Host` when `useTrustProxy(true)` is active.
+
+**Returns:** Host authority string.
+
+#### `isSecure`
+
+```up
+func isSecure() -> bool
+```
+
+Reports whether this request arrived over HTTPS (either native TLS termination or trusted proxy `X-Forwarded-Proto: https`).
+
+**Returns:** True if the effective scheme is `"https"`.
+
+#### `accepts`
+
+```up
+func accepts(mediaType: str) -> bool
+```
+
+Reports whether the client's `Accept` header permits `mediaType`.
+
+| Parameter | Description |
+| --- | --- |
+| `mediaType` | Target MIME type such as `application/json` or `text/html`. |
+
+**Returns:** True if accepted.
+
 #### `config`
 
 ```up
@@ -243,6 +455,20 @@ Appends a custom HTTP response header.
 
 **Returns:** This `Context` for fluent chaining.
 
+#### `cacheControl`
+
+```up
+func cacheControl(directive: str) -> Context
+```
+
+Sets the `Cache-Control` response header directive (for example `public, max-age=3600` or `no-store`).
+
+| Parameter | Description |
+| --- | --- |
+| `directive` | Cache-Control directive string. |
+
+**Returns:** This `Context` for fluent chaining.
+
 #### `json`
 
 ```up
@@ -254,6 +480,92 @@ Sets an `application/json` response payload.
 | Parameter | Description |
 | --- | --- |
 | `payload` | Serialized JSON string. |
+
+**Returns:** This `Context` for fluent chaining.
+
+#### `created`
+
+```up
+func created(payload: str) -> Context
+```
+
+Sets a `201 Created` JSON response payload.
+
+| Parameter | Description |
+| --- | --- |
+| `payload` | Serialized JSON string. |
+
+**Returns:** This `Context` for fluent chaining.
+
+#### `problem`
+
+```up
+func problem(statusCode: int, title: str, detail: str) -> Context
+```
+
+Sets an RFC 9457 Problem Details (`application/problem+json`) structured error response.
+
+| Parameter | Description |
+| --- | --- |
+| `statusCode` | HTTP error status code. |
+| `title` | Short human-readable summary of the problem type. |
+| `detail` | Specific explanation for this occurrence. |
+
+**Returns:** This `Context` for fluent chaining.
+
+#### `badRequest`
+
+```up
+func badRequest(detail: str) -> Context
+```
+
+Sets a `400 Bad Request` RFC 9457 problem response.
+
+| Parameter | Description |
+| --- | --- |
+| `detail` | Error detail explanation. |
+
+**Returns:** This `Context` for fluent chaining.
+
+#### `unauthorized`
+
+```up
+func unauthorized(detail: str) -> Context
+```
+
+Sets a `401 Unauthorized` RFC 9457 problem response.
+
+| Parameter | Description |
+| --- | --- |
+| `detail` | Error detail explanation. |
+
+**Returns:** This `Context` for fluent chaining.
+
+#### `forbidden`
+
+```up
+func forbidden(detail: str) -> Context
+```
+
+Sets a `403 Forbidden` RFC 9457 problem response.
+
+| Parameter | Description |
+| --- | --- |
+| `detail` | Error detail explanation. |
+
+**Returns:** This `Context` for fluent chaining.
+
+#### `notFound`
+
+```up
+func notFound(detail: str) -> Context
+```
+
+Sets a `404 Not Found` RFC 9457 problem response.
+
+| Parameter | Description |
+| --- | --- |
+| `detail` | Error detail explanation. |
 
 **Returns:** This `Context` for fluent chaining.
 
@@ -321,6 +633,21 @@ Configures a zero-copy file download response backed by `sendfile(2)`.
 | Parameter | Description |
 | --- | --- |
 | `filePath` | Readable filesystem path. |
+
+**Returns:** This `Context` for fluent chaining.
+
+#### `download`
+
+```up
+func download(filePath: str, filename: str) -> Context
+```
+
+Configures a browser attachment download with `Content-Disposition: attachment; filename="..."`.
+
+| Parameter | Description |
+| --- | --- |
+| `filePath` | Readable filesystem path. |
+| `filename` | Suggested download filename presented by the browser. |
 
 **Returns:** This `Context` for fluent chaining.
 

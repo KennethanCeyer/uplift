@@ -2,7 +2,7 @@
 
 Source: `src/middleware/middleware.up`
 
-Composable HTTP middleware pipeline providing request IDs, CORS, security headers, rate limiting, body size limits, cooperative cancellation checks, and upquery request telemetry.
+Composable HTTP middleware pipeline providing request IDs, RFC-compliant CORS, customizable security headers, CSRF protection, gzip/deflate compression, rate limiting, body size limits, cooperative cancellation checks, and upquery request telemetry.
 
 ## Classes
 
@@ -115,7 +115,7 @@ Aborts further middleware and route execution with an explicit HTTP status and J
 class MiddlewarePipeline
 ```
 
-Composable HTTP middleware pipeline enforcing security, CORS, rate limits, cancellation, and structured telemetry.
+Composable HTTP middleware pipeline enforcing security, CORS, CSRF, compression, rate limits, cancellation, and structured telemetry.
 
 #### Fields
 
@@ -123,8 +123,16 @@ Composable HTTP middleware pipeline enforcing security, CORS, rate limits, cance
 | --- | --- |
 | `enableCors` | `enableCors: bool` |
 | `corsOrigin` | `corsOrigin: str` |
+| `corsConfig` | `corsConfig: CorsConfig` |
 | `enableSecurityHeaders` | `enableSecurityHeaders: bool` |
+| `secConfig` | `secConfig: SecurityHeadersConfig` |
 | `enableRequestId` | `enableRequestId: bool` |
+| `enableCsrf` | `enableCsrf: bool` |
+| `csrfCookieName` | `csrfCookieName: str` |
+| `csrfHeaderName` | `csrfHeaderName: str` |
+| `enableCompression` | `enableCompression: bool` |
+| `compressMinBytes` | `compressMinBytes: int` |
+| `trustProxy` | `trustProxy: bool` |
 | `maxBodyBytes` | `maxBodyBytes: int` |
 | `enableRateLimit` | `enableRateLimit: bool` |
 | `limiter` | `limiter: RateLimiter` |
@@ -151,6 +159,77 @@ Enables CORS headers and automatic `OPTIONS` preflight handling for `origin`.
 | Parameter | Description |
 | --- | --- |
 | `origin` | Allowed origin such as `*` or `https://app.example.com`. |
+
+**Returns:** This MiddlewarePipeline for fluent configuration.
+
+#### `withCorsConfig`
+
+```up
+func withCorsConfig(cfg: CorsConfig) -> MiddlewarePipeline
+```
+
+Enables full RFC-compliant CORS using an explicit `CorsConfig` allowlist, credentials, exposed headers, and preflight cache.
+
+| Parameter | Description |
+| --- | --- |
+| `cfg` | Configured `CorsConfig` instance. |
+
+**Returns:** This MiddlewarePipeline for fluent configuration.
+
+#### `withSecurityHeadersConfig`
+
+```up
+func withSecurityHeadersConfig(cfg: SecurityHeadersConfig) -> MiddlewarePipeline
+```
+
+Configures customizable security response headers (HSTS, CSP, X-Frame-Options, COOP/CORP, Referrer-Policy).
+
+| Parameter | Description |
+| --- | --- |
+| `cfg` | Configured `SecurityHeadersConfig` instance. |
+
+**Returns:** This MiddlewarePipeline for fluent configuration.
+
+#### `withCsrf`
+
+```up
+func withCsrf(cookieName: str, headerName: str) -> MiddlewarePipeline
+```
+
+Enables double-submit cookie CSRF protection for state-changing HTTP methods (`POST`, `PUT`, `PATCH`, `DELETE`).
+
+| Parameter | Description |
+| --- | --- |
+| `cookieName` | CSRF cookie name (defaults to `uplift_csrf`). |
+| `headerName` | CSRF request header name (defaults to `x-csrf-token`). |
+
+**Returns:** This MiddlewarePipeline for fluent configuration.
+
+#### `withCompression`
+
+```up
+func withCompression(minBytes: int) -> MiddlewarePipeline
+```
+
+Enables automatic `gzip` / `deflate` response compression for compressible responses >= `minBytes`.
+
+| Parameter | Description |
+| --- | --- |
+| `minBytes` | Minimum response body byte length threshold. |
+
+**Returns:** This MiddlewarePipeline for fluent configuration.
+
+#### `withTrustProxy`
+
+```up
+func withTrustProxy(enabled: bool) -> MiddlewarePipeline
+```
+
+Enables trusting reverse-proxy headers (`X-Forwarded-For`, `X-Real-IP`) when resolving client keys for rate limiting.
+
+| Parameter | Description |
+| --- | --- |
+| `enabled` | True when deployed behind a trusted proxy. |
 
 **Returns:** This MiddlewarePipeline for fluent configuration.
 
@@ -189,7 +268,7 @@ Configures the maximum accepted request payload size in bytes.
 func runBefore(ctx: MiddlewareContext) -> bool
 ```
 
-Executes all pre-handler middleware checks (request ID, cancellation, CORS preflight, body limit, rate limit).
+Executes all pre-handler middleware checks (request ID, security headers, CORS preflight, CSRF, cancellation, body limit, rate limit).
 
 | Parameter | Description |
 | --- | --- |
@@ -203,7 +282,7 @@ Executes all pre-handler middleware checks (request ID, cancellation, CORS prefl
 func runAfter(ctx: MiddlewareContext, bytesSent: int) -> RequestRecord
 ```
 
-Records structured request completion telemetry and latency in microseconds.
+Applies optional response compression and records structured request completion telemetry and latency in microseconds.
 
 | Parameter | Description |
 | --- | --- |

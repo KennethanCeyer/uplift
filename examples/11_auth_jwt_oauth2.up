@@ -1,0 +1,77 @@
+##! Example 11: Complete HS256 JWT and OAuth 2.0 (Client Credentials, Authorization Code + PKCE S256, Refresh Rotation, Introspection, Revocation) protecting UpliftApp routes.
+##! Run: UP_PATH=src up run examples/11_auth_jwt_oauth2.up
+
+import JwtConfig, JwtService, authenticateBearer from security.jwt
+import createDefaultOAuth2Provider, pkceComputeS256 from security.oauth2
+import Context from app.context
+import UpliftApp from app.app
+import TestApp, TestRequest from testing.testing
+
+@middleware("jwt-auth")
+func requireJwtBearer(c: Context) -> nil {
+    secret = c.config("jwtSecret", "uplift-example-jwt-secret")
+    jwt = JwtService(JwtConfig(secret, "https://auth.uplift.dev", "uplift-api"))
+    vr = authenticateBearer(jwt, c.header("authorization"), ["read"])
+    if !vr.ok {
+        c.setHeader("WWW-Authenticate", "Bearer realm=\"api\"")
+        c.unauthorized(vr.error)
+        c.aborted = true
+        return
+    }
+    c.setLocal("sub", vr.claims.sub)
+    c.setLocal("scope", vr.claims.scope)
+}
+
+@route.group("/api/v1/private", tag = "private")
+@middleware("jwt-auth")
+class PrivateAccountRoutes {
+    @get("/me")
+    func me(c: Context) -> nil {
+        c.json("{\"sub\":\"" + c.local("sub", "") + "\",\"scope\":\"" + c.local("scope", "") + "\",\"authenticated\":true}")
+    }
+}
+
+func main() {
+    secret = "uplift-example-jwt-secret"
+    oauth = createDefaultOAuth2Provider("https://auth.uplift.dev", secret)
+
+    # 1. OAuth 2.0 Client Credentials flow
+    ccParams = Map<str, str>()
+    ccParams["grant_type"] = "client_credentials"
+    ccParams["client_id"] = "uplift-demo"
+    ccParams["client_secret"] = "uplift-secret"
+    ccParams["scope"] = "read write"
+    ccTok = oauth.exchangeToken(ccParams, "")
+    print("Client Credentials status:", ccTok.statusCode, "token_type:", ccTok.tokenType, "scope:", ccTok.scope)
+
+    # 2. Call protected UpliftApp route with the issued HS256 JWT
+    app = UpliftApp().set("jwtSecret", secret)
+    tapp = TestApp(app)
+
+    unauth = tapp.get("/api/v1/private/me")
+    print("Without token -> status:", unauth.statusCode, unauth.body)
+
+    authed = tapp.send(TestRequest("GET", "/api/v1/private/me").bearer(ccTok.accessToken))
+    print("With valid JWT -> status:", authed.statusCode, authed.body)
+
+    # 3. Authorization Code + PKCE S256 flow + Refresh Token rotation
+    verifier = "uplift-pkce-verifier-0123456789abcdefghijklmnopqrstuvwxyz"
+    challenge = pkceComputeS256(verifier)
+    authRes = oauth.authorize("uplift-demo", "http://127.0.0.1:8080/callback", "read write", "st-42", "user-alice", challenge, "S256")
+    print("PKCE authorize ok:", authRes.ok, "state:", authRes.state)
+
+    acParams = Map<str, str>()
+    acParams["grant_type"] = "authorization_code"
+    acParams["code"] = authRes.code
+    acParams["redirect_uri"] = "http://127.0.0.1:8080/callback"
+    acParams["client_id"] = "uplift-demo"
+    acParams["client_secret"] = "uplift-secret"
+    acParams["code_verifier"] = verifier
+    pkceTok = oauth.exchangeToken(acParams, "")
+    print("PKCE token exchange status:", pkceTok.statusCode, "hasRefresh:", pkceTok.refreshToken != "")
+
+    # 4. Token introspection and revocation
+    print("Introspect active:", oauth.introspect(pkceTok.accessToken).contains("\"active\":true"))
+    print("Revoked:", oauth.revoke(pkceTok.accessToken))
+    print("Introspect after revoke:", oauth.introspect(pkceTok.accessToken).contains("\"active\":false"))
+}

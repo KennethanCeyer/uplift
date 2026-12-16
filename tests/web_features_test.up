@@ -1,0 +1,493 @@
+##! Comprehensive test suite for HTTP compression (gzip/deflate), cookies & signed cookies, forms & multipart uploads, RFC-compliant CORS, customizable security headers, CSRF protection, trust proxy, HTTPS redirect, health checks, and enhanced Context/UpliftApp APIs.
+
+import crypto
+import file
+import os
+import HttpRequest, parseHttpRequest from protocol.http_parser
+import HttpResponse from protocol.http_codec
+import crc32, adler32, deflateRaw, gzipCompress, zlibCompress, parseEncodingQValue, selectContentEncoding, isCompressibleContentType, compressHttpResponse from protocol.compression
+import CookieOptions, MultipartForm, MultipartPart, BasicCredentials, parseCookieHeader, formatSetCookie, signCookieValue, verifySignedCookieValue, parseFormUrlEncoded, extractMultipartBoundary, extractDispositionParam, parseMultipartForm, decodeBasicAuth, acceptsMediaType from protocol.form
+import CorsConfig, SecurityHeadersConfig, corsForOrigin, parseCorsConfigJson, parseSecurityHeadersConfigJson, applyCors, applySecurityHeaders, generateCsrfToken, isCsrfSafeMethod, verifyCsrfRequest, resolveClientIp, resolveScheme, resolveHost, buildHttpsRedirectUrl from middleware.web_security
+import MiddlewarePipeline, MiddlewareContext from middleware.middleware
+import Context from app.context
+import UpliftApp from app.app
+import TestApp, TestRequest from testing.testing
+
+@route.group("/web-feat", tag = "web")
+class WebFeatureTestRoutes {
+    @get("/inspect")
+    func inspect(c: Context) -> nil {
+        theme = c.cookie("theme", "light")
+        sess = c.signedCookie("sid", "cookie-secret", "guest")
+        tok = c.bearerToken()
+        ba = c.basicAuth()
+        accJson = c.accepts("application/json")
+        c.cacheControl("private, max-age=60")
+        c.setCookie("seen", "1", CookieOptions().withPath("/").withMaxAge(300).withSameSite("Strict"))
+        c.setSignedCookie("sid", "user-7", "cookie-secret", CookieOptions().withSecure(true))
+        c.clearCookie("old", "")
+        c.json("{\"theme\":\"" + theme + "\",\"sess\":\"" + sess + "\",\"bearer\":\"" + tok + "\",\"basicUser\":\"" + ba.username + "\",\"basicOk\":" + str(ba.valid) + ",\"ip\":\"" + c.clientIp() + "\",\"scheme\":\"" + c.scheme() + "\",\"host\":\"" + c.host() + "\",\"secure\":" + str(c.isSecure()) + ",\"acceptsJson\":" + str(accJson) + "}")
+    }
+
+    @post("/form")
+    func submitForm(c: Context) -> nil {
+        name = c.formValue("name", "")
+        role = c.formValue("role", "member")
+        c.created("{\"name\":\"" + name + "\",\"role\":\"" + role + "\"}")
+    }
+
+    @post("/upload")
+    func uploadFile(c: Context) -> nil {
+        form = c.multipart()
+        title = form.field("title", "")
+        fOpt = c.formFile("avatar")
+        if fOpt == nil {
+            c.badRequest("avatar file is required")
+            return
+        }
+        part = fOpt.expect("part")
+        c.created("{\"title\":\"" + title + "\",\"filename\":\"" + part.filename + "\",\"bytes\":" + str(part.size()) + ",\"ct\":\"" + part.contentType + "\",\"isFile\":" + str(part.isFile()) + ",\"count\":" + str(form.fileCount()) + "}")
+    }
+
+    @get("/errors/:kind")
+    func errorKinds(c: Context) -> nil {
+        k = c.param("kind")
+        if k == "400" { c.badRequest("invalid input") }
+        else if k == "401" { c.unauthorized("login required") }
+        else if k == "403" { c.forbidden("access denied") }
+        else if k == "404" { c.notFound("item missing") }
+        else { c.problem(422, "Unprocessable Entity", "validation failed") }
+    }
+
+    @get("/big-json")
+    func bigJson(c: Context) -> nil {
+        chunk = "{\"framework\":\"uplift\",\"feature\":\"compression\",\"status\":\"ok\",\"description\":\"Zero-copy native HTTP compression with RFC 1952 gzip and RFC 1950 deflate\"}"
+        sb = StrBuf()
+        sb.append("[")
+        for i in range(10) {
+            if i > 0 { sb.append(",") }
+            sb.append(chunk)
+        }
+        sb.append("]")
+        c.json(sb.str())
+    }
+
+    @get("/download")
+    func downloadReport(c: Context) -> nil {
+        p = c.config("dl_file", "")
+        c.download(p, "report\"2026.txt")
+    }
+}
+
+test "compression: crc32, adler32, gzip, zlib, deflate negotiation and HttpResponse compression" {
+    assertEq(crc32("123456789"), 3421780262)
+    assertEq(adler32("Wikipedia"), 300286872)
+
+    sample = "{\"msg\":\"hello uplift compression hello uplift compression hello uplift compression hello uplift compression\",\"items\":[1,2,3,4,5,6,7,8,9,10]}"
+    rawDef = deflateRaw(sample)
+    assertGt(len(rawDef), 0)
+    assertLt(len(rawDef), len(sample))
+
+    gz = gzipCompress(sample)
+    assertEq(gz.byteAt(0), 31)
+    assertEq(gz.byteAt(1), 139)
+    assertEq(gz.byteAt(2), 8)
+    assertLt(len(gz), len(sample))
+
+    zl = zlibCompress(sample)
+    assertEq(zl.byteAt(0), 120)
+    assertEq(zl.byteAt(1), 156)
+    assertLt(len(zl), len(sample))
+
+    # Empty payload edge case
+    gzEmpty = gzipCompress("")
+    assertGt(len(gzEmpty), 18)
+
+    # Quality values and Accept-Encoding negotiation
+    assertEq(parseEncodingQValue("gzip"), 1000)
+    assertEq(parseEncodingQValue("gzip;q=1"), 1000)
+    assertEq(parseEncodingQValue("gzip;q=0"), 0)
+    assertEq(parseEncodingQValue("gzip;q=0.5"), 500)
+    assertEq(parseEncodingQValue("gzip;q=0.75"), 750)
+    assertEq(parseEncodingQValue("gzip;q=0.125"), 125)
+    assertEq(parseEncodingQValue("gzip;foo=bar"), 1000)
+    assertEq(parseEncodingQValue("gzip;q="), 1000)
+    assertEq(parseEncodingQValue("gzip;q=bad"), 0)
+
+    assertEq(selectContentEncoding(""), "")
+    assertEq(selectContentEncoding("gzip, deflate, br"), "gzip")
+    assertEq(selectContentEncoding("deflate;q=1.0, gzip;q=0.5"), "deflate")
+    assertEq(selectContentEncoding("gzip;q=0, deflate"), "deflate")
+    assertEq(selectContentEncoding("br, *;q=0.5"), "gzip")
+    assertEq(selectContentEncoding("gzip;q=0, deflate;q=0"), "")
+    assertEq(selectContentEncoding("br"), "")
+
+    assertTrue(isCompressibleContentType("application/json; charset=utf-8"))
+    assertTrue(isCompressibleContentType("text/html"))
+    assertTrue(isCompressibleContentType("application/problem+json"))
+    assertTrue(isCompressibleContentType("image/svg+xml"))
+    assertTrue(isCompressibleContentType("application/wasm"))
+    assertFalse(isCompressibleContentType("image/png"))
+    assertFalse(isCompressibleContentType("application/gzip"))
+    assertFalse(isCompressibleContentType("video/mp4"))
+
+    # compressHttpResponse gzip and deflate paths
+    reqGz = parseHttpRequest("GET /big HTTP/1.1\r\nHost: localhost\r\nAccept-Encoding: gzip, deflate\r\n\r\n", 4096)
+    resGz = HttpResponse().status(200).json(sample + sample + sample)
+    origLen = len(resGz.body)
+    assertTrue(compressHttpResponse(reqGz, resGz, 64))
+    assertLt(len(resGz.body), origLen)
+    assertTrue(resGz.headerKeys.contains("Content-Encoding"))
+    assertTrue(resGz.headerVals.contains("gzip"))
+    assertTrue(resGz.headerKeys.contains("Vary"))
+    # Already encoded response is skipped
+    assertFalse(compressHttpResponse(reqGz, resGz, 64))
+
+    reqDef = parseHttpRequest("GET /big HTTP/1.1\r\nHost: localhost\r\nAccept-Encoding: deflate\r\n\r\n", 4096)
+    resDef = HttpResponse().status(200).json(sample + sample + sample)
+    assertTrue(compressHttpResponse(reqDef, resDef, 0))
+    assertTrue(resDef.headerVals.contains("deflate"))
+
+    # Skip conditions: small body, 204, non-compressible, no accept-encoding, static file
+    resSmall = HttpResponse().status(200).json("{\"ok\":true}")
+    assertFalse(compressHttpResponse(reqGz, resSmall, 256))
+    res204 = HttpResponse().noContent()
+    assertFalse(compressHttpResponse(reqGz, res204, 1))
+    resImg = HttpResponse().status(200).contentType("image/png").text(sample + sample)
+    resImg.contentTypeVal = "image/png"
+    assertFalse(compressHttpResponse(reqGz, resImg, 10))
+    reqNoEnc = parseHttpRequest("GET /big HTTP/1.1\r\nHost: localhost\r\n\r\n", 4096)
+    resNoEnc = HttpResponse().status(200).json(sample + sample)
+    assertFalse(compressHttpResponse(reqNoEnc, resNoEnc, 10))
+    resFile = HttpResponse().file("/tmp/x.txt", 500)
+    assertFalse(compressHttpResponse(reqGz, resFile, 10))
+}
+
+test "form module: cookies, signed cookies, url-encoded forms, multipart uploads, basic auth, accept" {
+    opts = CookieOptions().withPath("/api").withDomain("example.com").withMaxAge(3600).withHttpOnly(true).withSecure(false).withSameSite("None")
+    assertTrue(opts.secure)
+    attrs = opts.toAttributes()
+    assertTrue(attrs.contains("Path=/api"))
+    assertTrue(attrs.contains("Domain=example.com"))
+    assertTrue(attrs.contains("Max-Age=3600"))
+    assertTrue(attrs.contains("HttpOnly"))
+    assertTrue(attrs.contains("Secure"))
+    assertTrue(attrs.contains("SameSite=None"))
+    sc = formatSetCookie("sid", "abc123", opts)
+    assertTrue(sc.startsWith("sid=abc123; Path=/api"))
+
+    emptyOpts = CookieOptions().withPath("").withHttpOnly(false).withSameSite("")
+    assertEq(formatSetCookie("a", "1", emptyOpts), "a=1")
+
+    parsedC = parseCookieHeader("theme=dark; quoted=\"val\"; bad; sid=xyz=1")
+    assertEq(parsedC["theme"], "dark")
+    assertEq(parsedC["quoted"], "val")
+    assertEq(parsedC["sid"], "xyz=1")
+    assertEq(len(parseCookieHeader("")), 0)
+
+    signed = signCookieValue("uid=42", "top-secret")
+    assertEq(verifySignedCookieValue(signed, "top-secret"), "uid=42")
+    assertEq(verifySignedCookieValue(signed, "wrong-secret"), "")
+    assertEq(verifySignedCookieValue("tampered." + signed, "top-secret"), "")
+    assertEq(verifySignedCookieValue("nodot", "top-secret"), "")
+
+    fm = parseFormUrlEncoded("name=Alice+Smith&bio=fast%20web%20dev")
+    assertEq(fm["name"], "Alice Smith")
+    assertEq(fm["bio"], "fast web dev")
+
+    ct = "multipart/form-data; boundary=\"----UpliftBound99\""
+    assertEq(extractMultipartBoundary(ct), "----UpliftBound99")
+    assertEq(extractMultipartBoundary("application/json"), "")
+    assertEq(extractDispositionParam("form-data; name=\"avatar\"; filename=\"pic.png\"", "name"), "avatar")
+    assertEq(extractDispositionParam("form-data; name=\"avatar\"; filename=\"pic.png\"", "filename"), "pic.png")
+    assertEq(extractDispositionParam("form-data; name=\"x\"", "filename"), "")
+
+    mpBody = "------UpliftBound99\r\nContent-Disposition: form-data; name=\"title\"\r\n\r\nProfile Pic\r\n------UpliftBound99\r\nContent-Disposition: form-data; name=\"avatar\"; filename=\"me.png\"\r\nContent-Type: image/png\r\n\r\nPNGDATA123\r\n------UpliftBound99--\r\n"
+    mp = parseMultipartForm(ct, mpBody)
+    assertTrue(mp.valid)
+    assertEq(mp.field("title", ""), "Profile Pic")
+    assertEq(mp.field("missing", "def"), "def")
+    assertEq(mp.fileCount(), 1)
+    fPart = mp.file("avatar").expect("avatar")
+    assertEq(fPart.filename, "me.png")
+    assertEq(fPart.contentType, "image/png")
+    assertEq(fPart.data, "PNGDATA123")
+    assertEq(fPart.size(), 10)
+    assertTrue(fPart.isFile())
+    assertTrue(mp.file("other") == nil)
+
+    # LF-only multipart fallback & invalid multipart
+    mpLf = parseMultipartForm("multipart/form-data; boundary=B1", "--B1\nContent-Disposition: form-data; name=\"k\"\n\nval\n--B1--\n")
+    assertTrue(mpLf.valid)
+    assertEq(mpLf.field("k", ""), "val")
+    assertFalse(parseMultipartForm("text/plain", "nope").valid)
+    assertFalse(parseMultipartForm("multipart/form-data; boundary=MISSING", "body").valid)
+
+    b64Creds = crypto.base64Encode("admin:s3cr:et")
+    ba = decodeBasicAuth("Basic " + b64Creds)
+    assertTrue(ba.valid)
+    assertEq(ba.username, "admin")
+    assertEq(ba.password, "s3cr:et")
+    assertFalse(decodeBasicAuth("Bearer tok").valid)
+    assertFalse(decodeBasicAuth("Basic ").valid)
+    assertFalse(decodeBasicAuth("Basic " + crypto.base64Encode("nocolon")).valid)
+    assertFalse(decodeBasicAuth("").valid)
+
+    assertTrue(acceptsMediaType("", "application/json"))
+    assertTrue(acceptsMediaType("text/html, application/json;q=0.9", "application/json"))
+    assertTrue(acceptsMediaType("text/*", "text/plain"))
+    assertTrue(acceptsMediaType("*/*", "application/pdf"))
+    assertFalse(acceptsMediaType("text/html, image/png", "application/json"))
+}
+
+test "web_security: CORS allowlist, wildcards, credentials, preflight, security headers, CSRF, and proxy helpers" {
+    cors = CorsConfig()
+        .withOrigins(["https://app.example.com", "https://*.tenant.example.com"])
+        .withMethods(["GET", "POST", "OPTIONS"])
+        .withHeaders(["*"])
+        .withExposedHeaders(["X-Request-Id", "X-Total-Count"])
+        .withCredentials(true)
+        .withMaxAge(3600)
+        .withPrivateNetwork(true)
+
+    assertTrue(cors.matchesOrigin("https://app.example.com"))
+    assertTrue(cors.matchesOrigin("https://acme.tenant.example.com"))
+    assertFalse(cors.matchesOrigin("https://evil.com"))
+    assertFalse(cors.matchesOrigin("https://evil.com/x.tenant.example.com"))
+    assertFalse(cors.matchesOrigin("https://user@a.tenant.example.com"))
+
+    # JSON round-trip
+    cors2 = parseCorsConfigJson(cors.toJson())
+    assertTrue(cors2.enabled)
+    assertTrue(cors2.allowCredentials)
+    assertTrue(cors2.allowPrivateNetwork)
+    assertEq(cors2.maxAgeSeconds, 3600)
+    assertTrue(cors2.matchesOrigin("https://beta.tenant.example.com"))
+    assertFalse(parseCorsConfigJson("not-json").enabled)
+
+    # Preflight OPTIONS with allowed origin and Private Network Access
+    preReq = parseHttpRequest("OPTIONS /api/items HTTP/1.1\r\nHost: api.example.com\r\nOrigin: https://acme.tenant.example.com\r\nAccess-Control-Request-Method: POST\r\nAccess-Control-Request-Headers: Authorization, X-Custom\r\nAccess-Control-Request-Private-Network: true\r\n\r\n", 4096)
+    preRes = HttpResponse()
+    assertTrue(applyCors(preReq, preRes, cors2))
+    assertEq(preRes.statusCode, 204)
+    assertTrue(preRes.headerVals.contains("https://acme.tenant.example.com"))
+    assertTrue(preRes.headerKeys.contains("Access-Control-Allow-Credentials"))
+    assertTrue(preRes.headerVals.contains("Authorization, X-Custom"))
+    assertTrue(preRes.headerVals.contains("3600"))
+    assertTrue(preRes.headerKeys.contains("Access-Control-Allow-Private-Network"))
+
+    # Normal GET with disallowed origin emits no ACAO
+    badReq = parseHttpRequest("GET /api/items HTTP/1.1\r\nHost: api.example.com\r\nOrigin: https://evil.com\r\n\r\n", 4096)
+    badRes = HttpResponse()
+    assertFalse(applyCors(badReq, badRes, cors2))
+    assertFalse(badRes.headerKeys.contains("Access-Control-Allow-Origin"))
+
+    # Wildcard CORS without credentials
+    starCors = corsForOrigin("*")
+    starReq = parseHttpRequest("GET /api/pub HTTP/1.1\r\nHost: api.example.com\r\nOrigin: https://any.dev\r\n\r\n", 4096)
+    starRes = HttpResponse()
+    assertFalse(applyCors(starReq, starRes, starCors))
+    assertTrue(starRes.headerVals.contains("*"))
+
+    # No Origin header with single exact origin
+    exactCors = corsForOrigin("https://exact.dev")
+    noOrigReq = parseHttpRequest("GET /api/pub HTTP/1.1\r\nHost: api.example.com\r\n\r\n", 4096)
+    noOrigRes = HttpResponse()
+    assertFalse(applyCors(noOrigReq, noOrigRes, exactCors))
+    assertTrue(noOrigRes.headerVals.contains("https://exact.dev"))
+
+    # SecurityHeadersConfig full customization + JSON roundtrip
+    sec = SecurityHeadersConfig()
+        .withCsp("default-src 'self'; img-src 'self' data:")
+        .withHsts(31536000, true, true)
+        .withFrameOptions("SAMEORIGIN")
+        .withReferrerPolicy("strict-origin-when-cross-origin")
+        .withPermissionsPolicy("geolocation=()")
+        .withCrossOriginIsolation("same-origin", "same-origin")
+    sec2 = parseSecurityHeadersConfigJson(sec.toJson())
+    assertFalse(parseSecurityHeadersConfigJson("bad").enabled)
+    sRes = HttpResponse()
+    applySecurityHeaders(sRes, sec2)
+    assertTrue(sRes.headerKeys.contains("Content-Security-Policy"))
+    assertTrue(sRes.headerVals.contains("max-age=31536000; includeSubDomains; preload"))
+    assertTrue(sRes.headerVals.contains("SAMEORIGIN"))
+    assertTrue(sRes.headerKeys.contains("Cross-Origin-Opener-Policy"))
+    assertTrue(sRes.headerKeys.contains("Cross-Origin-Resource-Policy"))
+
+    # CSRF protection
+    csrfTok = generateCsrfToken()
+    assertEq(len(csrfTok), 64)
+    assertTrue(isCsrfSafeMethod("GET"))
+    assertTrue(isCsrfSafeMethod("OPTIONS"))
+    assertFalse(isCsrfSafeMethod("POST"))
+
+    getReq = parseHttpRequest("GET /items HTTP/1.1\r\nHost: localhost\r\n\r\n", 4096)
+    assertTrue(verifyCsrfRequest(getReq, "", ""))
+    postNoCookie = parseHttpRequest("POST /items HTTP/1.1\r\nHost: localhost\r\nX-CSRF-Token: " + csrfTok + "\r\n\r\n", 4096)
+    assertFalse(verifyCsrfRequest(postNoCookie, "", ""))
+    postBadTok = parseHttpRequest("POST /items HTTP/1.1\r\nHost: localhost\r\nCookie: uplift_csrf=" + csrfTok + "\r\nX-CSRF-Token: wrong\r\n\r\n", 4096)
+    assertFalse(verifyCsrfRequest(postBadTok, "", ""))
+    postOk = parseHttpRequest("POST /items HTTP/1.1\r\nHost: localhost\r\nCookie: uplift_csrf=" + csrfTok + "\r\nX-CSRF-Token: " + csrfTok + "\r\n\r\n", 4096)
+    assertTrue(verifyCsrfRequest(postOk, "", ""))
+
+    # Proxy and HTTPS redirect helpers
+    pReq = parseHttpRequest("GET /orders?page=2 HTTP/1.1\r\nHost: internal:8080\r\nX-Forwarded-For: 203.0.113.5, 10.0.0.1\r\nX-Forwarded-Proto: https, http\r\nX-Forwarded-Host: api.example.com, internal\r\n\r\n", 4096)
+    assertEq(resolveClientIp(pReq, true, "127.0.0.1"), "203.0.113.5")
+    assertEq(resolveClientIp(pReq, false, "192.168.1.9"), "192.168.1.9")
+    assertEq(resolveClientIp(pReq, false, ""), "127.0.0.1")
+    assertEq(resolveScheme(pReq, true, false), "https")
+    assertEq(resolveScheme(pReq, false, false), "http")
+    assertEq(resolveScheme(pReq, false, true), "https")
+    assertEq(resolveHost(pReq, true), "api.example.com")
+    assertEq(resolveHost(pReq, false), "internal:8080")
+    assertEq(buildHttpsRedirectUrl(pReq, true, 443), "https://api.example.com/orders?page=2")
+    assertEq(buildHttpsRedirectUrl(pReq, false, 8443), "https://internal:8443/orders?page=2")
+
+    xriReq = parseHttpRequest("GET /x HTTP/1.1\r\nX-Real-IP: 198.51.100.8\r\nForwarded: for=198.51.100.8;proto=https\r\n\r\n", 4096)
+    assertEq(resolveClientIp(xriReq, true, "127.0.0.1"), "198.51.100.8")
+    assertEq(resolveScheme(xriReq, true, false), "https")
+    assertEq(resolveHost(xriReq, false), "localhost")
+}
+
+test "MiddlewarePipeline and UpliftApp full web developer stack in-process" {
+    # MiddlewarePipeline new hooks
+    pipe = MiddlewarePipeline()
+        .withCorsConfig(CorsConfig().allowOrigin("https://web.dev").withCredentials(true))
+        .withSecurityHeadersConfig(SecurityHeadersConfig().withCsp("default-src 'self'"))
+        .withCsrf("csrf_tok", "x-csrf")
+        .withCompression(64)
+        .withTrustProxy(true)
+        .withRateLimit(2, 60000)
+
+    tok = generateCsrfToken()
+    reqP1 = parseHttpRequest("POST /save HTTP/1.1\r\nHost: api.dev\r\nOrigin: https://web.dev\r\nX-Forwarded-For: 198.51.100.1\r\nAccept-Encoding: gzip\r\nCookie: csrf_tok=" + tok + "\r\nX-CSRF: " + tok + "\r\n\r\n", 4096)
+    resP1 = HttpResponse().json("{\"saved\":true,\"details\":\"repeated repeated repeated repeated repeated repeated repeated repeated\"}")
+    mctx1 = MiddlewareContext(reqP1, resP1, "fallback")
+    assertTrue(pipe.runBefore(mctx1))
+    pipe.runAfter(mctx1, len(resP1.body))
+    assertTrue(resP1.headerKeys.contains("Content-Encoding"))
+    assertTrue(resP1.headerKeys.contains("Content-Security-Policy"))
+
+    reqPBadCsrf = parseHttpRequest("POST /save HTTP/1.1\r\nHost: api.dev\r\n\r\n", 4096)
+    resPBad = HttpResponse()
+    mctxBad = MiddlewareContext(reqPBadCsrf, resPBad, "fallback")
+    assertFalse(pipe.runBefore(mctxBad))
+    assertEq(resPBad.statusCode, 403)
+
+    # Full UpliftApp integration via TestApp
+    dlPath = file.tempDir().replace("\\", "/") + "/uplift_dl_test_" + str(os.pid()) + ".txt"
+    file.writeAll(dlPath, "report-contents")
+    out {
+        if file.exists(dlPath) { file.remove(dlPath) }
+    }
+
+    corsCfg = CorsConfig().withOrigins(["https://frontend.dev"]).withCredentials(true).withExposedHeaders(["X-Request-Id"])
+    secCfg = SecurityHeadersConfig().withCsp("default-src 'self'").withCrossOriginIsolation("same-origin", "same-origin")
+
+    app = UpliftApp()
+        .set("dl_file", dlPath)
+        .useCorsConfig(corsCfg)
+        .useSecurityHeadersConfig(secCfg)
+        .useCompression(128)
+        .useTrustProxy(true)
+        .useCsrf("uplift_csrf", "x-csrf-token")
+        .useRequestId()
+        .useHealthChecks("/healthz", "/readyz")
+        .useAccessLog()
+        .useRateLimit(50, 60000)
+
+    tapp = TestApp(app)
+
+    # Health probes
+    tapp.get("/healthz").assertStatus(200).assertJsonPathStr("status", "ok").assertJsonPathStr("check", "liveness").assertHeaderExists("X-Request-Id")
+    tapp.get("/readyz").assertStatus(200).assertJsonPathStr("status", "ready").assertJsonPathStr("check", "readiness")
+
+    # Inspect cookies, signed cookie, bearer, basic, proxy IP/scheme/host
+    signedSid = signCookieValue("alice", "cookie-secret")
+    b64Basic = crypto.base64Encode("bob:pw123")
+    rInsp = tapp.send(
+        TestRequest("GET", "/web-feat/inspect")
+            .header("Cookie", "theme=dark; sid=" + signedSid)
+            .header("Authorization", "Basic " + b64Basic)
+            .header("X-Forwarded-For", "203.0.113.42, 10.0.0.2")
+            .header("X-Forwarded-Proto", "https")
+            .header("X-Forwarded-Host", "app.uplift.dev")
+            .header("Accept", "application/json")
+            .header("Origin", "https://frontend.dev")
+    )
+    rInsp.assertStatus(200)
+        .assertJsonPathStr("theme", "dark")
+        .assertJsonPathStr("sess", "alice")
+        .assertJsonPathStr("basicUser", "bob")
+        .assertJsonPathBool("basicOk", true)
+        .assertJsonPathStr("ip", "203.0.113.42")
+        .assertJsonPathStr("scheme", "https")
+        .assertJsonPathStr("host", "app.uplift.dev")
+        .assertJsonPathBool("secure", true)
+        .assertJsonPathBool("acceptsJson", true)
+        .assertHeader("Access-Control-Allow-Origin", "https://frontend.dev")
+        .assertHeader("Access-Control-Allow-Credentials", "true")
+        .assertHeaderExists("Content-Security-Policy")
+        .assertHeaderExists("Set-Cookie")
+
+    # Bearer token extraction
+    rBearer = tapp.send(TestRequest("GET", "/web-feat/inspect").header("Authorization", "Bearer my-jwt-tok"))
+    rBearer.assertStatus(200).assertJsonPathStr("bearer", "my-jwt-tok")
+
+    # CSRF enforced on POST, succeeds with matching token
+    tapp.send(TestRequest("POST", "/web-feat/form").body("name=Ken&role=admin")).assertStatus(403)
+    csrf = generateCsrfToken()
+    tapp.send(
+        TestRequest("POST", "/web-feat/form")
+            .header("Content-Type", "application/x-www-form-urlencoded")
+            .header("Cookie", "uplift_csrf=" + csrf)
+            .header("X-CSRF-Token", csrf)
+            .body("name=Ken+Ceyer&role=maintainer")
+    ).assertStatus(201).assertJsonPathStr("name", "Ken Ceyer").assertJsonPathStr("role", "maintainer")
+
+    # Multipart upload
+    mpBody2 = "--BND42\r\nContent-Disposition: form-data; name=\"title\"\r\n\r\nAvatar\r\n--BND42\r\nContent-Disposition: form-data; name=\"avatar\"; filename=\"a.txt\"\r\nContent-Type: text/plain\r\n\r\nhello-file\r\n--BND42--\r\n"
+    tapp.send(
+        TestRequest("POST", "/web-feat/upload")
+            .header("Content-Type", "multipart/form-data; boundary=BND42")
+            .header("Cookie", "uplift_csrf=" + csrf)
+            .header("X-CSRF-Token", csrf)
+            .body(mpBody2)
+    ).assertStatus(201).assertJsonPathStr("filename", "a.txt").assertJsonPathInt("bytes", 10).assertJsonPathInt("count", 1)
+
+    # Missing file returns RFC 9457 400 problem+json
+    tapp.send(
+        TestRequest("POST", "/web-feat/upload")
+            .header("Content-Type", "multipart/form-data; boundary=BND42")
+            .header("Cookie", "uplift_csrf=" + csrf)
+            .header("X-CSRF-Token", csrf)
+            .body("--BND42\r\nContent-Disposition: form-data; name=\"title\"\r\n\r\nNoFile\r\n--BND42--\r\n")
+    ).assertStatus(400).assertJsonPathStr("title", "Bad Request")
+
+    # RFC 9457 error helpers
+    tapp.get("/web-feat/errors/401").assertStatus(401).assertJsonPathStr("title", "Unauthorized")
+    tapp.get("/web-feat/errors/403").assertStatus(403).assertJsonPathStr("title", "Forbidden")
+    tapp.get("/web-feat/errors/404").assertStatus(404).assertJsonPathStr("title", "Not Found")
+    tapp.get("/web-feat/errors/422").assertStatus(422).assertJsonPathStr("title", "Unprocessable Entity")
+
+    # Gzip compression via UpliftApp
+    rBig = tapp.send(TestRequest("GET", "/web-feat/big-json").header("Accept-Encoding", "gzip"))
+    rBig.assertStatus(200).assertHeader("Content-Encoding", "gzip").assertHeader("Vary", "Accept-Encoding")
+
+    # File download header sanitization
+    rDl = tapp.get("/web-feat/download")
+    rDl.assertStatus(200).assertHeader("Content-Disposition", "attachment; filename=\"report2026.txt\"")
+
+    # HTTPS redirect test on a separate UpliftApp
+    redirApp = UpliftApp().useTrustProxy(true).useHttpsRedirect(443).useHealthChecks("/healthz", "")
+    rRedir = TestApp(redirApp)
+    # Health check bypasses redirect
+    rRedir.get("/healthz").assertStatus(200)
+    # Plain HTTP gets 308 Permanent Redirect to https://
+    rRedir.send(TestRequest("GET", "/dashboard?tab=1").header("Host", "app.example.com"))
+        .assertStatus(308)
+        .assertHeader("Location", "https://app.example.com/dashboard?tab=1")
+    # Proxy-terminated HTTPS passes through without redirect
+    rRedir.send(TestRequest("GET", "/missing").header("Host", "app.example.com").header("X-Forwarded-Proto", "https"))
+        .assertStatus(404)
+}

@@ -2,7 +2,7 @@
 
 Source: `src/main.up`
 
-Command-line entrypoint for running uplift HTTP, static file, SSE, WebSocket, and raw TCP echo servers.
+Command-line entrypoint for running uplift HTTP/HTTPS, static file, SSE, WebSocket, MCP, and raw TCP echo servers.
 
 ## Functions
 
@@ -20,5 +20,5 @@ Prints command-line usage instructions for the uplift server binary.
 func printRuntimeInfo()
 ```
 
-Prints host runtime capabilities detected by uplift (CPU cores, platform, RSS).
+Prints host runtime capabilities detected by uplift (CPU cores, platform, native TLS availability, RSS).
 

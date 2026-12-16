@@ -1,0 +1,733 @@
+##! Native TLS 1.2 / 1.3 HTTPS transport powered by lazy-loaded OpenSSL via up C interop, supporting ALPN (h2 and http/1.1), SNI, optional mTLS client certificate verification, and deterministic scope cleanup.
+
+import c
+import file
+import json
+import net
+import time
+import HttpResponse from protocol.http_codec
+
+@c.extern(lib = "libssl.so.3|libssl.so.1.1|libssl.so|/opt/homebrew/opt/openssl@3/lib/libssl.3.dylib|/usr/local/opt/openssl@3/lib/libssl.3.dylib|libssl.3.dylib|libssl.dylib|libssl-3-x64.dll|libssl-1_1-x64.dll|C:/Program Files/OpenSSL-Win64/bin/libssl-3-x64.dll|C:/Program Files/Git/mingw64/bin/libssl-3-x64.dll", sym = "TLS_server_method")
+## OpenSSL `TLS_server_method()` FFI binding returning the flexible server TLS method descriptor.
+func sslTlsServerMethod() -> Ptr
+
+@c.extern(lib = "libssl.so.3|libssl.so.1.1|libssl.so|/opt/homebrew/opt/openssl@3/lib/libssl.3.dylib|/usr/local/opt/openssl@3/lib/libssl.3.dylib|libssl.3.dylib|libssl.dylib|libssl-3-x64.dll|libssl-1_1-x64.dll|C:/Program Files/OpenSSL-Win64/bin/libssl-3-x64.dll|C:/Program Files/Git/mingw64/bin/libssl-3-x64.dll", sym = "TLS_client_method")
+## OpenSSL `TLS_client_method()` FFI binding returning the flexible client TLS method descriptor.
+func sslTlsClientMethod() -> Ptr
+
+@c.extern(lib = "libssl.so.3|libssl.so.1.1|libssl.so|/opt/homebrew/opt/openssl@3/lib/libssl.3.dylib|/usr/local/opt/openssl@3/lib/libssl.3.dylib|libssl.3.dylib|libssl.dylib|libssl-3-x64.dll|libssl-1_1-x64.dll|C:/Program Files/OpenSSL-Win64/bin/libssl-3-x64.dll|C:/Program Files/Git/mingw64/bin/libssl-3-x64.dll", sym = "SSL_CTX_new")
+## OpenSSL `SSL_CTX_new()` FFI binding allocating a TLS context.
+func sslCtxNew(method: Ptr) -> Ptr
+
+@c.extern(lib = "libssl.so.3|libssl.so.1.1|libssl.so|/opt/homebrew/opt/openssl@3/lib/libssl.3.dylib|/usr/local/opt/openssl@3/lib/libssl.3.dylib|libssl.3.dylib|libssl.dylib|libssl-3-x64.dll|libssl-1_1-x64.dll|C:/Program Files/OpenSSL-Win64/bin/libssl-3-x64.dll|C:/Program Files/Git/mingw64/bin/libssl-3-x64.dll", sym = "SSL_CTX_free")
+## OpenSSL `SSL_CTX_free()` FFI binding freeing a TLS context.
+func sslCtxFree(ctx: Ptr) -> nil
+
+@c.extern(lib = "libssl.so.3|libssl.so.1.1|libssl.so|/opt/homebrew/opt/openssl@3/lib/libssl.3.dylib|/usr/local/opt/openssl@3/lib/libssl.3.dylib|libssl.3.dylib|libssl.dylib|libssl-3-x64.dll|libssl-1_1-x64.dll|C:/Program Files/OpenSSL-Win64/bin/libssl-3-x64.dll|C:/Program Files/Git/mingw64/bin/libssl-3-x64.dll", sym = "SSL_CTX_use_certificate_chain_file")
+## OpenSSL `SSL_CTX_use_certificate_chain_file()` FFI binding loading a PEM certificate chain.
+func sslCtxUseCertChainFile(ctx: Ptr, certFile: str) -> int32
+
+@c.extern(lib = "libssl.so.3|libssl.so.1.1|libssl.so|/opt/homebrew/opt/openssl@3/lib/libssl.3.dylib|/usr/local/opt/openssl@3/lib/libssl.3.dylib|libssl.3.dylib|libssl.dylib|libssl-3-x64.dll|libssl-1_1-x64.dll|C:/Program Files/OpenSSL-Win64/bin/libssl-3-x64.dll|C:/Program Files/Git/mingw64/bin/libssl-3-x64.dll", sym = "SSL_CTX_use_PrivateKey_file")
+## OpenSSL `SSL_CTX_use_PrivateKey_file()` FFI binding loading a PEM private key.
+func sslCtxUsePrivateKeyFile(ctx: Ptr, keyFile: str, fileType: int32) -> int32
+
+@c.extern(lib = "libssl.so.3|libssl.so.1.1|libssl.so|/opt/homebrew/opt/openssl@3/lib/libssl.3.dylib|/usr/local/opt/openssl@3/lib/libssl.3.dylib|libssl.3.dylib|libssl.dylib|libssl-3-x64.dll|libssl-1_1-x64.dll|C:/Program Files/OpenSSL-Win64/bin/libssl-3-x64.dll|C:/Program Files/Git/mingw64/bin/libssl-3-x64.dll", sym = "SSL_CTX_check_private_key")
+## OpenSSL `SSL_CTX_check_private_key()` FFI binding verifying that key and certificate match.
+func sslCtxCheckPrivateKey(ctx: Ptr) -> int32
+
+@c.extern(lib = "libssl.so.3|libssl.so.1.1|libssl.so|/opt/homebrew/opt/openssl@3/lib/libssl.3.dylib|/usr/local/opt/openssl@3/lib/libssl.3.dylib|libssl.3.dylib|libssl.dylib|libssl-3-x64.dll|libssl-1_1-x64.dll|C:/Program Files/OpenSSL-Win64/bin/libssl-3-x64.dll|C:/Program Files/Git/mingw64/bin/libssl-3-x64.dll", sym = "SSL_CTX_ctrl")
+## OpenSSL `SSL_CTX_ctrl()` FFI binding configuring protocol versions and context modes.
+func sslCtxCtrl(ctx: Ptr, cmd: int32, larg: int64, parg: Ptr) -> int64
+
+@c.extern(lib = "libssl.so.3|libssl.so.1.1|libssl.so|/opt/homebrew/opt/openssl@3/lib/libssl.3.dylib|/usr/local/opt/openssl@3/lib/libssl.3.dylib|libssl.3.dylib|libssl.dylib|libssl-3-x64.dll|libssl-1_1-x64.dll|C:/Program Files/OpenSSL-Win64/bin/libssl-3-x64.dll|C:/Program Files/Git/mingw64/bin/libssl-3-x64.dll", sym = "SSL_CTX_load_verify_locations")
+## OpenSSL `SSL_CTX_load_verify_locations()` FFI binding loading trusted CA certificates for verification.
+func sslCtxLoadVerifyLocations(ctx: Ptr, caFile: str, caPath: Ptr) -> int32
+
+@c.extern(lib = "libssl.so.3|libssl.so.1.1|libssl.so|/opt/homebrew/opt/openssl@3/lib/libssl.3.dylib|/usr/local/opt/openssl@3/lib/libssl.3.dylib|libssl.3.dylib|libssl.dylib|libssl-3-x64.dll|libssl-1_1-x64.dll|C:/Program Files/OpenSSL-Win64/bin/libssl-3-x64.dll|C:/Program Files/Git/mingw64/bin/libssl-3-x64.dll", sym = "SSL_CTX_set_default_verify_paths")
+## OpenSSL `SSL_CTX_set_default_verify_paths()` FFI binding loading OS default CA roots.
+func sslCtxSetDefaultVerifyPaths(ctx: Ptr) -> int32
+
+@c.extern(lib = "libssl.so.3|libssl.so.1.1|libssl.so|/opt/homebrew/opt/openssl@3/lib/libssl.3.dylib|/usr/local/opt/openssl@3/lib/libssl.3.dylib|libssl.3.dylib|libssl.dylib|libssl-3-x64.dll|libssl-1_1-x64.dll|C:/Program Files/OpenSSL-Win64/bin/libssl-3-x64.dll|C:/Program Files/Git/mingw64/bin/libssl-3-x64.dll", sym = "SSL_CTX_set_verify")
+## OpenSSL `SSL_CTX_set_verify()` FFI binding configuring peer certificate verification mode.
+func sslCtxSetVerify(ctx: Ptr, mode: int32, cb: Ptr) -> nil
+
+@c.extern(lib = "libssl.so.3|libssl.so.1.1|libssl.so|/opt/homebrew/opt/openssl@3/lib/libssl.3.dylib|/usr/local/opt/openssl@3/lib/libssl.3.dylib|libssl.3.dylib|libssl.dylib|libssl-3-x64.dll|libssl-1_1-x64.dll|C:/Program Files/OpenSSL-Win64/bin/libssl-3-x64.dll|C:/Program Files/Git/mingw64/bin/libssl-3-x64.dll", sym = "SSL_CTX_set_alpn_select_cb")
+## OpenSSL `SSL_CTX_set_alpn_select_cb()` FFI binding registering server-side ALPN negotiation callback.
+func sslCtxSetAlpnSelectCb(ctx: Ptr, cb: Ptr, arg: Ptr) -> nil
+
+@c.extern(lib = "libssl.so.3|libssl.so.1.1|libssl.so|/opt/homebrew/opt/openssl@3/lib/libssl.3.dylib|/usr/local/opt/openssl@3/lib/libssl.3.dylib|libssl.3.dylib|libssl.dylib|libssl-3-x64.dll|libssl-1_1-x64.dll|C:/Program Files/OpenSSL-Win64/bin/libssl-3-x64.dll|C:/Program Files/Git/mingw64/bin/libssl-3-x64.dll", sym = "SSL_select_next_proto")
+## OpenSSL `SSL_select_next_proto()` FFI binding selecting the mutually supported ALPN protocol.
+func sslSelectNextProto(outP: Ptr, outLenP: Ptr, serverP: Ptr, serverLen: uint32, clientP: Ptr, clientLen: uint32) -> int32
+
+@c.extern(lib = "libssl.so.3|libssl.so.1.1|libssl.so|/opt/homebrew/opt/openssl@3/lib/libssl.3.dylib|/usr/local/opt/openssl@3/lib/libssl.3.dylib|libssl.3.dylib|libssl.dylib|libssl-3-x64.dll|libssl-1_1-x64.dll|C:/Program Files/OpenSSL-Win64/bin/libssl-3-x64.dll|C:/Program Files/Git/mingw64/bin/libssl-3-x64.dll", sym = "SSL_new")
+## OpenSSL `SSL_new()` FFI binding allocating a per-connection TLS session.
+func sslNew(ctx: Ptr) -> Ptr
+
+@c.extern(lib = "libssl.so.3|libssl.so.1.1|libssl.so|/opt/homebrew/opt/openssl@3/lib/libssl.3.dylib|/usr/local/opt/openssl@3/lib/libssl.3.dylib|libssl.3.dylib|libssl.dylib|libssl-3-x64.dll|libssl-1_1-x64.dll|C:/Program Files/OpenSSL-Win64/bin/libssl-3-x64.dll|C:/Program Files/Git/mingw64/bin/libssl-3-x64.dll", sym = "SSL_free")
+## OpenSSL `SSL_free()` FFI binding freeing a per-connection TLS session.
+func sslFree(ssl: Ptr) -> nil
+
+@c.extern(lib = "libssl.so.3|libssl.so.1.1|libssl.so|/opt/homebrew/opt/openssl@3/lib/libssl.3.dylib|/usr/local/opt/openssl@3/lib/libssl.3.dylib|libssl.3.dylib|libssl.dylib|libssl-3-x64.dll|libssl-1_1-x64.dll|C:/Program Files/OpenSSL-Win64/bin/libssl-3-x64.dll|C:/Program Files/Git/mingw64/bin/libssl-3-x64.dll", sym = "SSL_set_fd")
+## OpenSSL `SSL_set_fd()` FFI binding attaching a socket descriptor to a TLS session.
+func sslSetFd(ssl: Ptr, fd: int32) -> int32
+
+@c.extern(lib = "libssl.so.3|libssl.so.1.1|libssl.so|/opt/homebrew/opt/openssl@3/lib/libssl.3.dylib|/usr/local/opt/openssl@3/lib/libssl.3.dylib|libssl.3.dylib|libssl.dylib|libssl-3-x64.dll|libssl-1_1-x64.dll|C:/Program Files/OpenSSL-Win64/bin/libssl-3-x64.dll|C:/Program Files/Git/mingw64/bin/libssl-3-x64.dll", sym = "SSL_accept")
+## OpenSSL `SSL_accept()` FFI binding performing the server-side TLS handshake.
+func sslAccept(ssl: Ptr) -> int32
+
+@c.extern(lib = "libssl.so.3|libssl.so.1.1|libssl.so|/opt/homebrew/opt/openssl@3/lib/libssl.3.dylib|/usr/local/opt/openssl@3/lib/libssl.3.dylib|libssl.3.dylib|libssl.dylib|libssl-3-x64.dll|libssl-1_1-x64.dll|C:/Program Files/OpenSSL-Win64/bin/libssl-3-x64.dll|C:/Program Files/Git/mingw64/bin/libssl-3-x64.dll", sym = "SSL_connect")
+## OpenSSL `SSL_connect()` FFI binding performing the client-side TLS handshake.
+func sslConnect(ssl: Ptr) -> int32
+
+@c.extern(lib = "libssl.so.3|libssl.so.1.1|libssl.so|/opt/homebrew/opt/openssl@3/lib/libssl.3.dylib|/usr/local/opt/openssl@3/lib/libssl.3.dylib|libssl.3.dylib|libssl.dylib|libssl-3-x64.dll|libssl-1_1-x64.dll|C:/Program Files/OpenSSL-Win64/bin/libssl-3-x64.dll|C:/Program Files/Git/mingw64/bin/libssl-3-x64.dll", sym = "SSL_read")
+## OpenSSL `SSL_read()` FFI binding reading decrypted plaintext bytes from a TLS session.
+func sslRead(ssl: Ptr, buf: Ptr, num: int32) -> int32
+
+@c.extern(lib = "libssl.so.3|libssl.so.1.1|libssl.so|/opt/homebrew/opt/openssl@3/lib/libssl.3.dylib|/usr/local/opt/openssl@3/lib/libssl.3.dylib|libssl.3.dylib|libssl.dylib|libssl-3-x64.dll|libssl-1_1-x64.dll|C:/Program Files/OpenSSL-Win64/bin/libssl-3-x64.dll|C:/Program Files/Git/mingw64/bin/libssl-3-x64.dll", sym = "SSL_write")
+## OpenSSL `SSL_write()` FFI binding encrypting and writing plaintext bytes to a TLS session.
+func sslWrite(ssl: Ptr, buf: Ptr, num: int32) -> int32
+
+@c.extern(lib = "libssl.so.3|libssl.so.1.1|libssl.so|/opt/homebrew/opt/openssl@3/lib/libssl.3.dylib|/usr/local/opt/openssl@3/lib/libssl.3.dylib|libssl.3.dylib|libssl.dylib|libssl-3-x64.dll|libssl-1_1-x64.dll|C:/Program Files/OpenSSL-Win64/bin/libssl-3-x64.dll|C:/Program Files/Git/mingw64/bin/libssl-3-x64.dll", sym = "SSL_shutdown")
+## OpenSSL `SSL_shutdown()` FFI binding sending a TLS `close_notify` alert.
+func sslShutdown(ssl: Ptr) -> int32
+
+@c.extern(lib = "libssl.so.3|libssl.so.1.1|libssl.so|/opt/homebrew/opt/openssl@3/lib/libssl.3.dylib|/usr/local/opt/openssl@3/lib/libssl.3.dylib|libssl.3.dylib|libssl.dylib|libssl-3-x64.dll|libssl-1_1-x64.dll|C:/Program Files/OpenSSL-Win64/bin/libssl-3-x64.dll|C:/Program Files/Git/mingw64/bin/libssl-3-x64.dll", sym = "SSL_get_error")
+## OpenSSL `SSL_get_error()` FFI binding classifying non-blocking I/O retry conditions.
+func sslGetError(ssl: Ptr, retCode: int32) -> int32
+
+@c.extern(lib = "libssl.so.3|libssl.so.1.1|libssl.so|/opt/homebrew/opt/openssl@3/lib/libssl.3.dylib|/usr/local/opt/openssl@3/lib/libssl.3.dylib|libssl.3.dylib|libssl.dylib|libssl-3-x64.dll|libssl-1_1-x64.dll|C:/Program Files/OpenSSL-Win64/bin/libssl-3-x64.dll|C:/Program Files/Git/mingw64/bin/libssl-3-x64.dll", sym = "SSL_pending")
+## OpenSSL `SSL_pending()` FFI binding returning buffered decrypted byte count.
+func sslPending(ssl: Ptr) -> int32
+
+@c.extern(lib = "libssl.so.3|libssl.so.1.1|libssl.so|/opt/homebrew/opt/openssl@3/lib/libssl.3.dylib|/usr/local/opt/openssl@3/lib/libssl.3.dylib|libssl.3.dylib|libssl.dylib|libssl-3-x64.dll|libssl-1_1-x64.dll|C:/Program Files/OpenSSL-Win64/bin/libssl-3-x64.dll|C:/Program Files/Git/mingw64/bin/libssl-3-x64.dll", sym = "SSL_ctrl")
+## OpenSSL `SSL_ctrl()` FFI binding configuring SNI hostname and per-session options.
+func sslCtrl(ssl: Ptr, cmd: int32, larg: int64, parg: Ptr) -> int64
+
+@c.extern(lib = "libssl.so.3|libssl.so.1.1|libssl.so|/opt/homebrew/opt/openssl@3/lib/libssl.3.dylib|/usr/local/opt/openssl@3/lib/libssl.3.dylib|libssl.3.dylib|libssl.dylib|libssl-3-x64.dll|libssl-1_1-x64.dll|C:/Program Files/OpenSSL-Win64/bin/libssl-3-x64.dll|C:/Program Files/Git/mingw64/bin/libssl-3-x64.dll", sym = "SSL_get_version")
+## OpenSSL `SSL_get_version()` FFI binding returning the negotiated TLS protocol string (e.g. `TLSv1.3`).
+func sslGetVersion(ssl: Ptr) -> str
+
+@c.extern(lib = "libssl.so.3|libssl.so.1.1|libssl.so|/opt/homebrew/opt/openssl@3/lib/libssl.3.dylib|/usr/local/opt/openssl@3/lib/libssl.3.dylib|libssl.3.dylib|libssl.dylib|libssl-3-x64.dll|libssl-1_1-x64.dll|C:/Program Files/OpenSSL-Win64/bin/libssl-3-x64.dll|C:/Program Files/Git/mingw64/bin/libssl-3-x64.dll", sym = "SSL_get_current_cipher")
+## OpenSSL `SSL_get_current_cipher()` FFI binding returning the active cipher descriptor pointer.
+func sslGetCurrentCipher(ssl: Ptr) -> Ptr
+
+@c.extern(lib = "libssl.so.3|libssl.so.1.1|libssl.so|/opt/homebrew/opt/openssl@3/lib/libssl.3.dylib|/usr/local/opt/openssl@3/lib/libssl.3.dylib|libssl.3.dylib|libssl.dylib|libssl-3-x64.dll|libssl-1_1-x64.dll|C:/Program Files/OpenSSL-Win64/bin/libssl-3-x64.dll|C:/Program Files/Git/mingw64/bin/libssl-3-x64.dll", sym = "SSL_CIPHER_get_name")
+## OpenSSL `SSL_CIPHER_get_name()` FFI binding returning the cipher suite name string.
+func sslCipherGetName(cipher: Ptr) -> str
+
+@c.extern(lib = "libssl.so.3|libssl.so.1.1|libssl.so|/opt/homebrew/opt/openssl@3/lib/libssl.3.dylib|/usr/local/opt/openssl@3/lib/libssl.3.dylib|libssl.3.dylib|libssl.dylib|libssl-3-x64.dll|libssl-1_1-x64.dll|C:/Program Files/OpenSSL-Win64/bin/libssl-3-x64.dll|C:/Program Files/Git/mingw64/bin/libssl-3-x64.dll", sym = "SSL_get0_alpn_selected")
+## OpenSSL `SSL_get0_alpn_selected()` FFI binding inspecting the negotiated ALPN protocol.
+func sslGet0AlpnSelected(ssl: Ptr, dataOut: Ptr, lenOut: Ptr) -> nil
+
+@c.extern(lib = "libssl.so.3|libssl.so.1.1|libssl.so|/opt/homebrew/opt/openssl@3/lib/libssl.3.dylib|/usr/local/opt/openssl@3/lib/libssl.3.dylib|libssl.3.dylib|libssl.dylib|libssl-3-x64.dll|libssl-1_1-x64.dll|C:/Program Files/OpenSSL-Win64/bin/libssl-3-x64.dll|C:/Program Files/Git/mingw64/bin/libssl-3-x64.dll", sym = "SSL_set_alpn_protos")
+## OpenSSL `SSL_set_alpn_protos()` FFI binding advertising client ALPN protocol preferences.
+func sslSetAlpnProtos(ssl: Ptr, protos: Ptr, protosLen: uint32) -> int32
+
+@c.extern(lib = "libssl.so.3|libssl.so.1.1|libssl.so|/opt/homebrew/opt/openssl@3/lib/libssl.3.dylib|/usr/local/opt/openssl@3/lib/libssl.3.dylib|libssl.3.dylib|libssl.dylib|libssl-3-x64.dll|libssl-1_1-x64.dll|C:/Program Files/OpenSSL-Win64/bin/libssl-3-x64.dll|C:/Program Files/Git/mingw64/bin/libssl-3-x64.dll", sym = "SSL_get_verify_result")
+## OpenSSL `SSL_get_verify_result()` FFI binding returning X.509 peer verification status (`0` = `X509_V_OK`).
+func sslGetVerifyResult(ssl: Ptr) -> int64
+
+@c.callback
+## Thread-safe C callback invoked by OpenSSL during server TLS handshake to select a mutually supported ALPN protocol.
+## @param ssl Active OpenSSL `SSL*` pointer.
+## @param outP Output pointer receiving selected protocol bytes.
+## @param outLenP Output byte receiving selected protocol length.
+## @param inP Client-offered ALPN wire list pointer.
+## @param inLen Client-offered ALPN wire list byte length.
+## @param arg Raw `c.malloc` buffer containing `[u32 len | wire bytes]`.
+## @returns `0` (`SSL_TLSEXT_ERR_OK`) when negotiated, or `3` (`SSL_TLSEXT_ERR_NOACK`) otherwise.
+func tlsAlpnSelectCallback(ssl: Ptr, outP: Ptr, outLenP: Ptr, inP: Ptr, inLen: uint32, arg: Ptr) -> int32 {
+    if arg.isNull() { return 3 }
+    srvLen = arg.readU32(0) as uint32
+    if srvLen == 0 { return 3 }
+    srvData = arg.offset(4)
+    rc = sslSelectNextProto(outP, outLenP, srvData, srvLen, inP, inLen)
+    if rc == 1 { return 0 }
+    return 3
+}
+
+## Returns the cross-platform shared library fallback chain used to locate OpenSSL `libssl`.
+## @returns Pipe-delimited shared library search chain.
+func tlsLibraryChain() -> str {
+    return "libssl.so.3|libssl.so.1.1|libssl.so|/opt/homebrew/opt/openssl@3/lib/libssl.3.dylib|/usr/local/opt/openssl@3/lib/libssl.3.dylib|libssl.3.dylib|libssl.dylib|libssl-3-x64.dll|libssl-1_1-x64.dll|C:/Program Files/OpenSSL-Win64/bin/libssl-3-x64.dll|C:/Program Files/Git/mingw64/bin/libssl-3-x64.dll"
+}
+
+## Reports whether OpenSSL `libssl` is dynamically loadable on the current host for native TLS/HTTPS.
+## Pre-loads sibling `libcrypto` on Windows when present so `libssl` resolves its dependency reliably.
+## @returns True if native OpenSSL TLS termination is available.
+func tlsAvailable() -> bool {
+    c.hasLib("libcrypto-3-x64.dll|C:/Program Files/OpenSSL-Win64/bin/libcrypto-3-x64.dll|C:/Program Files/Git/mingw64/bin/libcrypto-3-x64.dll")
+    return c.hasLib(tlsLibraryChain())
+}
+
+## Maps a minimum TLS version label (`"1.2"` or `"1.3"`) to its RFC wire version integer.
+## @param versionStr Version string (`"1.2"` or `"1.3"`).
+## @returns `0x0303` (`771`) for TLS 1.2 or `0x0304` (`772`) for TLS 1.3.
+func tlsMinVersionCode(versionStr: str) -> int {
+    if versionStr == "1.3" { return 772 }
+    return 771
+}
+
+## Encodes a list of ALPN protocol identifiers (such as `["h2", "http/1.1"]`) into RFC 7301 length-prefixed wire format.
+## @param protocols Ordered list of protocol names (most preferred first).
+## @returns Wire-encoded ALPN byte string.
+func encodeAlpnWire(protocols: List<str>) -> str {
+    sb = StrBuf()
+    for i in range(len(protocols)) {
+        p = protocols[i]
+        plen = len(p)
+        if plen > 0 && plen < 256 {
+            sb.appendByte(byte(plen))
+            sp = p.readN(0, plen)
+            for j in range(plen) {
+                sb.appendByte(byte(sp.byteAt(j)))
+            }
+        }
+    }
+    return sb.str()
+}
+
+## TLS/HTTPS server configuration specifying PEM certificates, minimum TLS version, ALPN protocols, and optional mTLS verification.
+class TlsConfig {
+    enabled: bool
+    certFile: str
+    keyFile: str
+    caFile: str
+    requireClientCert: bool
+    minVersion: str
+    alpnProtocols: List<str>
+    handshakeTimeoutMs: int
+
+    ## Initializes a TLS server configuration for `certFile` and `keyFile` with TLS 1.2+ and ALPN `["h2", "http/1.1"]`.
+    ## @param certFile Path to PEM certificate chain file.
+    ## @param keyFile Path to PEM private key file.
+    func init(certFile: str, keyFile: str) {
+        this.enabled = certFile != "" && keyFile != ""
+        this.certFile = certFile
+        this.keyFile = keyFile
+        this.caFile = ""
+        this.requireClientCert = false
+        this.minVersion = "1.2"
+        this.alpnProtocols = ["h2", "http/1.1"]
+        this.handshakeTimeoutMs = 5000
+    }
+
+    ## Sets the minimum accepted TLS protocol version (`"1.2"` or `"1.3"`).
+    ## @param ver Minimum TLS version string.
+    ## @returns This `TlsConfig` for fluent chaining.
+    func withMinVersion(ver: str) -> TlsConfig {
+        this.minVersion = ver
+        return this
+    }
+
+    ## Enables mutual TLS (mTLS) client certificate verification against `caFile`.
+    ## @param caFile Path to PEM CA bundle used to verify client certificates.
+    ## @param required True to reject clients without a valid certificate (`SSL_VERIFY_FAIL_IF_NO_PEER_CERT`).
+    ## @returns This `TlsConfig` for fluent chaining.
+    func withMtls(caFile: str, required: bool) -> TlsConfig {
+        this.caFile = caFile
+        this.requireClientCert = required
+        return this
+    }
+
+    ## Configures the ordered ALPN protocol list offered during TLS handshakes (for example `["h2", "http/1.1"]` or `["http/1.1"]`).
+    ## @param protos Ordered list of ALPN protocol names.
+    ## @returns This `TlsConfig` for fluent chaining.
+    func withAlpn(protos: List<str>) -> TlsConfig {
+        this.alpnProtocols = protos
+        return this
+    }
+
+    ## Sets the maximum time in milliseconds allowed for a client TLS handshake to complete.
+    ## @param timeoutMs Handshake timeout in milliseconds.
+    ## @returns This `TlsConfig` for fluent chaining.
+    func withHandshakeTimeout(timeoutMs: int) -> TlsConfig {
+        if timeoutMs > 0 { this.handshakeTimeoutMs = timeoutMs }
+        return this
+    }
+
+    ## Validates paths and TLS settings, returning an empty string when valid or an error diagnostic otherwise.
+    ## @returns Empty string on success, or validation error description.
+    func validate() -> str {
+        if !this.enabled { return "" }
+        if this.certFile == "" || this.keyFile == "" { return "TLS requires both certFile and keyFile" }
+        if !file.exists(this.certFile) { return "TLS certificate file not found: " + this.certFile }
+        if !file.exists(this.keyFile) { return "TLS private key file not found: " + this.keyFile }
+        if this.minVersion != "1.2" && this.minVersion != "1.3" { return "TLS minVersion must be \"1.2\" or \"1.3\"" }
+        if this.caFile != "" && !file.exists(this.caFile) { return "TLS CA file not found: " + this.caFile }
+        return ""
+    }
+
+    ## Serializes this TLS configuration to JSON for cross-worker `UpliftApp` transfer.
+    ## @returns JSON string representation.
+    func toJson() -> str {
+        o = json.object()
+        o.setBool("enabled", this.enabled)
+        o.setStr("certFile", this.certFile)
+        o.setStr("keyFile", this.keyFile)
+        o.setStr("caFile", this.caFile)
+        o.setBool("requireClientCert", this.requireClientCert)
+        o.setStr("minVersion", this.minVersion)
+        o.setInt("handshakeTimeoutMs", this.handshakeTimeoutMs)
+        aa = json.array()
+        for i in range(len(this.alpnProtocols)) { aa.pushStr(this.alpnProtocols[i]) }
+        o.set("alpnProtocols", aa)
+        return o.stringify()
+    }
+}
+
+## Deserializes a `TlsConfig` from JSON produced by `TlsConfig.toJson()`.
+## @param cfgJson Serialized TLS JSON string.
+## @returns Reconstructed `TlsConfig`.
+func parseTlsConfigJson(cfgJson: str) -> TlsConfig {
+    cfg = TlsConfig("", "")
+    j = json.parse(cfgJson)
+    if !j.isValid() || j.kind() != "object" { return cfg }
+    cfg.enabled = j.get("enabled").asBool()
+    cfg.certFile = j.get("certFile").asStr()
+    cfg.keyFile = j.get("keyFile").asStr()
+    cfg.caFile = j.get("caFile").asStr()
+    cfg.requireClientCert = j.get("requireClientCert").asBool()
+    mv = j.get("minVersion").asStr()
+    if mv != "" { cfg.minVersion = mv }
+    ht = j.get("handshakeTimeoutMs").asInt()
+    if ht > 0 { cfg.handshakeTimeoutMs = ht }
+    aa = j.get("alpnProtocols")
+    if aa.isValid() && aa.kind() == "array" {
+        cfg.alpnProtocols = List<str>()
+        for i in range(aa.len()) { cfg.alpnProtocols.push(aa.at(i).asStr()) }
+    }
+    return cfg
+}
+
+## Active OpenSSL TLS connection supporting binary-safe reads, writes, ALPN inspection, and deterministic cleanup via `with`.
+class TlsConn {
+    fd: int
+    sslPtr: Ptr
+    ownedCtxPtr: Ptr
+    ownsFd: bool
+    closed: bool
+    lastReadStatus: int
+
+    ## Wraps an already-handshaked OpenSSL `SSL*` session and underlying socket descriptor.
+    ## @param fd Underlying TCP socket descriptor.
+    ## @param sslPtr Established OpenSSL `SSL*` pointer.
+    ## @param ownedCtxPtr Client-owned `SSL_CTX*` to free on close, or `c.null()` for server-accepted connections.
+    ## @param ownsFd True if `close()` should also close the underlying TCP socket fd.
+    func init(fd: int, sslPtr: Ptr, ownedCtxPtr: Ptr, ownsFd: bool) {
+        this.fd = fd
+        this.sslPtr = sslPtr
+        this.ownedCtxPtr = ownedCtxPtr
+        this.ownsFd = ownsFd
+        this.closed = sslPtr.isNull()
+        this.lastReadStatus = 0
+    }
+
+    ## Reports whether this TLS connection is open and backed by a valid OpenSSL session.
+    ## @returns True if open and usable.
+    func isValid() -> bool {
+        return !this.closed && !this.sslPtr.isNull()
+    }
+
+    ## Reads up to `maxBytes` of decrypted plaintext from the TLS connection without blocking indefinitely.
+    ## Updates `lastStatus()` (`>0` bytes read, `0` clean EOF, `-2` would-block, `-1` error).
+    ## @param maxBytes Maximum byte count to read (`1..262144`).
+    ## @returns Decrypted byte string (empty on EOF, would-block, or error).
+    func read(maxBytes: int) -> str {
+        if !this.isValid() {
+            this.lastReadStatus = -1
+            return ""
+        }
+        sz = maxBytes
+        if sz <= 0 { sz = 16384 }
+        if sz > 262144 { sz = 262144 }
+        buf = c.alloc(sz)
+        n = int(sslRead(this.sslPtr, buf.ptr(), sz as int32))
+        if n > 0 {
+            this.lastReadStatus = n
+            return buf.readStrN(n)
+        }
+        err = int(sslGetError(this.sslPtr, n as int32))
+        if err == 2 || err == 3 {
+            this.lastReadStatus = -2
+            return ""
+        }
+        if err == 6 || err == 0 {
+            this.lastReadStatus = 0
+            return ""
+        }
+        this.lastReadStatus = -1
+        return ""
+    }
+
+    ## Returns the status code from the most recent `read()` call (`>0` bytes, `0` EOF, `-2` EAGAIN, `-1` error).
+    ## @returns Status integer matching `net.lastStatus()` semantics.
+    func lastStatus() -> int {
+        return this.lastReadStatus
+    }
+
+    ## Reports whether OpenSSL currently holds additional decrypted bytes buffered inside this TLS session.
+    ## @returns True if `SSL_pending > 0`.
+    func hasPending() -> bool {
+        if !this.isValid() { return false }
+        return int(sslPending(this.sslPtr)) > 0
+    }
+
+    ## Encrypts and writes all bytes of `data` to the TLS connection, retrying non-blocking `WANT_WRITE` / `WANT_READ`.
+    ## @param data Plaintext payload bytes (binary-safe).
+    ## @returns Total bytes written, or `-1` on TLS/socket error.
+    func writeAll(data: str) -> int {
+        if !this.isValid() { return -1 }
+        total = len(data)
+        if total == 0 { return 0 }
+        buf = c.alloc(total)
+        sp = data.readN(0, total)
+        for i in range(total) {
+            buf.writeU8(i, sp.byteAt(i))
+        }
+        sent = 0
+        retries = 0
+        while sent < total {
+            w = int(sslWrite(this.sslPtr, buf.ptr().offset(sent), (total - sent) as int32))
+            if w > 0 {
+                sent += w
+                retries = 0
+            } else {
+                err = int(sslGetError(this.sslPtr, w as int32))
+                if (err == 2 || err == 3) && retries < 2000 {
+                    retries += 1
+                    time.sleepMs(1)
+                } else {
+                    return -1
+                }
+            }
+        }
+        return sent
+    }
+
+    ## Serializes and writes an `HttpResponse` (including static file streaming) over this TLS connection.
+    ## @param res Populated `HttpResponse` instance.
+    ## @returns Total plaintext bytes transmitted, or `-1` on error.
+    func writeHttpResponse(res: HttpResponse) -> int {
+        if res.staticFilePath != "" {
+            if !file.exists(res.staticFilePath) {
+                errRes = HttpResponse().status(404).setKeepAlive(false).text("not found")
+                return this.writeAll(errRes.formatHeaderBlock(9) + "not found")
+            }
+            content = file.readAll(res.staticFilePath)
+            hdrF = res.formatHeaderBlock(len(content))
+            hw = this.writeAll(hdrF)
+            if hw < 0 { return -1 }
+            if res.isHeadOnly || len(content) == 0 { return hw }
+            bw = this.writeAll(content)
+            if bw < 0 { return -1 }
+            return hw + bw
+        }
+        if res.isHeadOnly || res.statusCode == 204 || res.statusCode == 304 {
+            return this.writeAll(res.formatHeaderBlock(len(res.body)))
+        }
+        hdr = res.formatHeaderBlock(len(res.body))
+        hw2 = this.writeAll(hdr)
+        if hw2 < 0 { return -1 }
+        if len(res.body) == 0 { return hw2 }
+        bw2 = this.writeAll(res.body)
+        if bw2 < 0 { return -1 }
+        return hw2 + bw2
+    }
+
+    ## Returns the negotiated ALPN protocol string (such as `"h2"` or `"http/1.1"`), or `""` when none was negotiated.
+    ## @returns Negotiated ALPN protocol identifier.
+    func alpnProtocol() -> str {
+        if !this.isValid() { return "" }
+        ptrSlot = c.alloc(8)
+        lenSlot = c.alloc(4)
+        sslGet0AlpnSelected(this.sslPtr, ptrSlot.ptr(), lenSlot.ptr())
+        alen = lenSlot.readU32(0)
+        if alen <= 0 { return "" }
+        dataPtr = ptrSlot.readPtr(0)
+        if dataPtr.isNull() { return "" }
+        return dataPtr.readStrN(alen)
+    }
+
+    ## Returns the negotiated TLS protocol version string (for example `"TLSv1.3"` or `"TLSv1.2"`).
+    ## @returns Negotiated TLS version string.
+    func tlsVersion() -> str {
+        if !this.isValid() { return "" }
+        return sslGetVersion(this.sslPtr)
+    }
+
+    ## Returns the active TLS cipher suite name (for example `"TLS_AES_256_GCM_SHA384"`).
+    ## @returns Cipher suite name string.
+    func cipherName() -> str {
+        if !this.isValid() { return "" }
+        cp = sslGetCurrentCipher(this.sslPtr)
+        if cp.isNull() { return "" }
+        return sslCipherGetName(cp)
+    }
+
+    ## Reports whether the peer certificate passed OpenSSL X.509 verification (`X509_V_OK`).
+    ## @returns True if peer verification result is `0`.
+    func peerVerified() -> bool {
+        if !this.isValid() { return false }
+        return (sslGetVerifyResult(this.sslPtr) & 4294967295) == 0
+    }
+
+    ## Sends a TLS `close_notify` alert to cleanly terminate the encrypted channel.
+    func shutdown() -> nil {
+        if !this.closed && !this.sslPtr.isNull() {
+            sslShutdown(this.sslPtr)
+        }
+    }
+
+    ## Shuts down and frees the OpenSSL session (and owned context/socket if applicable) idempotently.
+    func close() -> nil {
+        if !this.closed {
+            this.closed = true
+            if !this.sslPtr.isNull() {
+                sslShutdown(this.sslPtr)
+                sslFree(this.sslPtr)
+                this.sslPtr = c.null()
+            }
+            if !this.ownedCtxPtr.isNull() {
+                sslCtxFree(this.ownedCtxPtr)
+                this.ownedCtxPtr = c.null()
+            }
+            if this.ownsFd && this.fd >= 0 {
+                net.closeFd(this.fd)
+                this.fd = -1
+            }
+        }
+    }
+
+    ## Deterministic scope-exit destructor ensuring native OpenSSL handles never leak.
+    func deinit() {
+        this.close()
+    }
+}
+
+## Worker-local OpenSSL server TLS context holding loaded certificate chain, private key, ALPN list, and optional mTLS CA.
+class TlsServerContext {
+    ctxPtr: Ptr
+    alpnBufPtr: Ptr
+    handshakeTimeoutMs: int
+    errMsg: str
+    closed: bool
+
+    ## Builds an OpenSSL server context from `cfg`, loading certificates, private key, minimum TLS version, mTLS CA, and ALPN callback.
+    ## @param cfg Validated `TlsConfig` instance.
+    func init(cfg: TlsConfig) {
+        this.ctxPtr = c.null()
+        this.alpnBufPtr = c.null()
+        this.handshakeTimeoutMs = cfg.handshakeTimeoutMs
+        if this.handshakeTimeoutMs <= 0 { this.handshakeTimeoutMs = 5000 }
+        this.errMsg = ""
+        this.closed = false
+
+        vErr = cfg.validate()
+        if vErr != "" {
+            this.errMsg = vErr
+            return
+        }
+        if !tlsAvailable() {
+            this.errMsg = "OpenSSL libssl shared library not found on host"
+            return
+        }
+
+        meth = sslTlsServerMethod()
+        if meth.isNull() {
+            this.errMsg = "TLS_server_method returned null"
+            return
+        }
+        ctx = sslCtxNew(meth)
+        if ctx.isNull() {
+            this.errMsg = "SSL_CTX_new failed"
+            return
+        }
+
+        # Enforce minimum TLS version (TLS 1.2 or TLS 1.3) and partial/moving write modes
+        sslCtxCtrl(ctx, 123, tlsMinVersionCode(cfg.minVersion), c.null())
+        sslCtxCtrl(ctx, 33, 7, c.null())
+
+        if int(sslCtxUseCertChainFile(ctx, cfg.certFile)) != 1 {
+            sslCtxFree(ctx)
+            this.errMsg = "Failed to load TLS certificate chain: " + cfg.certFile
+            return
+        }
+        if int(sslCtxUsePrivateKeyFile(ctx, cfg.keyFile, 1)) != 1 {
+            sslCtxFree(ctx)
+            this.errMsg = "Failed to load TLS private key: " + cfg.keyFile
+            return
+        }
+        if int(sslCtxCheckPrivateKey(ctx)) != 1 {
+            sslCtxFree(ctx)
+            this.errMsg = "TLS private key does not match certificate"
+            return
+        }
+
+        if cfg.caFile != "" {
+            if int(sslCtxLoadVerifyLocations(ctx, cfg.caFile, c.null())) != 1 {
+                sslCtxFree(ctx)
+                this.errMsg = "Failed to load mTLS CA file: " + cfg.caFile
+                return
+            }
+            vMode = 1
+            if cfg.requireClientCert { vMode = 3 }
+            sslCtxSetVerify(ctx, vMode as int32, c.null())
+        }
+
+        alpnWire = encodeAlpnWire(cfg.alpnProtocols)
+        if len(alpnWire) > 0 {
+            awLen = len(alpnWire)
+            rawBuf = c.malloc(4 + awLen)
+            rawBuf.writeU32(0, awLen)
+            spA = alpnWire.readN(0, awLen)
+            for i in range(awLen) {
+                rawBuf.writeU8(4 + i, spA.byteAt(i))
+            }
+            this.alpnBufPtr = rawBuf
+            sslCtxSetAlpnSelectCb(ctx, c.fnPtr(tlsAlpnSelectCallback), rawBuf)
+        }
+
+        this.ctxPtr = ctx
+    }
+
+    ## Reports whether this TLS server context initialized cleanly and is ready to accept connections.
+    ## @returns True if valid.
+    func isValid() -> bool {
+        return !this.closed && !this.ctxPtr.isNull()
+    }
+
+    ## Returns the diagnostic initialization error message, or empty string on success.
+    ## @returns Error message string.
+    func lastError() -> str {
+        return this.errMsg
+    }
+
+    ## Wraps an accepted TCP socket descriptor and performs the server-side TLS handshake (handling non-blocking retries).
+    ## @param clientFd Accepted client TCP socket descriptor.
+    ## @returns Established `TlsConn`, or `nil` on handshake failure/timeout.
+    func accept(clientFd: int) -> TlsConn? {
+        if !this.isValid() || clientFd < 0 { return nil }
+        ssl = sslNew(this.ctxPtr)
+        if ssl.isNull() { return nil }
+        if int(sslSetFd(ssl, clientFd as int32)) != 1 {
+            sslFree(ssl)
+            return nil
+        }
+
+        deadline = time.nowMs() + this.handshakeTimeoutMs
+        while true {
+            rc = int(sslAccept(ssl))
+            if rc == 1 {
+                return TlsConn(clientFd, ssl, c.null(), false)
+            }
+            err = int(sslGetError(ssl, rc as int32))
+            if (err == 2 || err == 3) && time.nowMs() < deadline {
+                time.sleepMs(1)
+            } else {
+                sslFree(ssl)
+                return nil
+            }
+        }
+        return nil
+    }
+
+    ## Frees the native OpenSSL `SSL_CTX*` and ALPN protocol buffer idempotently.
+    func close() -> nil {
+        if !this.closed {
+            this.closed = true
+            if !this.ctxPtr.isNull() {
+                sslCtxFree(this.ctxPtr)
+                this.ctxPtr = c.null()
+            }
+            if !this.alpnBufPtr.isNull() {
+                c.free(this.alpnBufPtr)
+                this.alpnBufPtr = c.null()
+            }
+        }
+    }
+
+    ## Deterministic scope-exit destructor reclaiming OpenSSL context resources.
+    func deinit() {
+        this.close()
+    }
+}
+
+## Opens an outbound TLS 1.2/1.3 client connection to `host:port` with SNI, ALPN, and optional CA verification.
+## @param host Target server hostname or IPv4 address (also sent as TLS SNI when non-empty).
+## @param port Target server TCP port.
+## @param alpn Ordered list of client ALPN protocol preferences (for example `["h2", "http/1.1"]`).
+## @param insecureSkipVerify True to skip server certificate chain validation (useful for localhost self-signed dev/test certs).
+## @param caFile Optional PEM CA file path for verifying the server certificate (empty uses OS default roots when verifying).
+## @returns Established `TlsConn` owning the socket, or `nil` on connection or handshake failure.
+func tlsConnect(host: str, port: int, alpn: List<str>, insecureSkipVerify: bool, caFile: str) -> TlsConn? {
+    if !tlsAvailable() { return nil }
+    fd = net.connect(host, port)
+    if fd < 0 { return nil }
+    net.setNoDelay(fd, true)
+
+    meth = sslTlsClientMethod()
+    if meth.isNull() {
+        net.closeFd(fd)
+        return nil
+    }
+    ctx = sslCtxNew(meth)
+    if ctx.isNull() {
+        net.closeFd(fd)
+        return nil
+    }
+    sslCtxCtrl(ctx, 123, 771, c.null())
+    if !insecureSkipVerify {
+        if caFile != "" {
+            if int(sslCtxLoadVerifyLocations(ctx, caFile, c.null())) != 1 {
+                sslCtxFree(ctx)
+                net.closeFd(fd)
+                return nil
+            }
+        } else {
+            sslCtxSetDefaultVerifyPaths(ctx)
+        }
+        sslCtxSetVerify(ctx, 1, c.null())
+    } else {
+        sslCtxSetVerify(ctx, 0, c.null())
+    }
+
+    ssl = sslNew(ctx)
+    if ssl.isNull() {
+        sslCtxFree(ctx)
+        net.closeFd(fd)
+        return nil
+    }
+    if host != "" {
+        hostMem = c.alloc(len(host) + 1)
+        hSp = host.readN(0, len(host))
+        for hi in range(len(host)) {
+            hostMem.writeU8(hi, hSp.byteAt(hi))
+        }
+        hostMem.writeU8(len(host), 0)
+        sslCtrl(ssl, 55, 0, hostMem.ptr())
+    }
+    alpnWire = encodeAlpnWire(alpn)
+    if len(alpnWire) > 0 {
+        aMem = c.alloc(len(alpnWire))
+        aSp = alpnWire.readN(0, len(alpnWire))
+        for ai in range(len(alpnWire)) {
+            aMem.writeU8(ai, aSp.byteAt(ai))
+        }
+        sslSetAlpnProtos(ssl, aMem.ptr(), len(alpnWire) as uint32)
+    }
+    if int(sslSetFd(ssl, fd as int32)) != 1 {
+        sslFree(ssl)
+        sslCtxFree(ctx)
+        net.closeFd(fd)
+        return nil
+    }
+    rc = int(sslConnect(ssl))
+    if rc != 1 {
+        sslFree(ssl)
+        sslCtxFree(ctx)
+        net.closeFd(fd)
+        return nil
+    }
+    return TlsConn(fd, ssl, ctx, true)
+}

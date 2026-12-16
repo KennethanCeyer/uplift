@@ -64,6 +64,11 @@ class ServerConfig {
     enableHttp3: bool
     http3Port: int
     staticRoot: str
+    tlsCertFile: str
+    tlsKeyFile: str
+    tlsCaFile: str
+    tlsMinVersion: str
+    corsOrigin: str
 
     ## Initializes a server configuration with production-ready defaults.
     ## @param host Bind IPv4 address such as `127.0.0.1` or `0.0.0.0`.
@@ -88,6 +93,11 @@ class ServerConfig {
         this.enableHttp3 = false
         this.http3Port = 0
         this.staticRoot = ""
+        this.tlsCertFile = ""
+        this.tlsKeyFile = ""
+        this.tlsCaFile = ""
+        this.tlsMinVersion = "1.2"
+        this.corsOrigin = ""
     }
 
     ## Returns a human-readable summary of the listen address and concurrency settings.

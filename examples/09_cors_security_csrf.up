@@ -1,0 +1,89 @@
+##! Example 09: Production CORS allowlist, wildcard subdomains, credentials, custom Security Headers (CSP/HSTS/COOP), CSRF protection, Trust Proxy, and HTTPS redirect.
+##! Run: UP_PATH=src up run examples/09_cors_security_csrf.up
+
+import CorsConfig, SecurityHeadersConfig, generateCsrfToken from middleware.web_security
+import CookieOptions from protocol.form
+import Context from app.context
+import UpliftApp from app.app
+import TestApp, TestRequest from testing.testing
+
+@route.group("/api/v1", tag = "security-demo")
+class SecurityDemoRoutes {
+    @get("/csrf-token")
+    func issueCsrf(c: Context) -> nil {
+        tok = generateCsrfToken()
+        c.setCookie("uplift_csrf", tok, CookieOptions().withHttpOnly(false).withSameSite("Strict"))
+        c.json("{\"csrfToken\":\"" + tok + "\"}")
+    }
+
+    @post("/settings")
+    func updateSettings(c: Context) -> nil {
+        c.json("{\"updated\":true,\"clientIp\":\"" + c.clientIp() + "\",\"scheme\":\"" + c.scheme() + "\"}")
+    }
+}
+
+func main() {
+    corsCfg = CorsConfig()
+        .withOrigins(["https://app.example.com", "https://*.tenant.example.com"])
+        .withMethods(["GET", "POST", "PUT", "DELETE", "OPTIONS"])
+        .withHeaders(["Content-Type", "Authorization", "X-CSRF-Token", "X-Request-Id"])
+        .withExposedHeaders(["X-Request-Id", "X-RateLimit-Remaining"])
+        .withCredentials(true)
+        .withMaxAge(3600)
+
+    secCfg = SecurityHeadersConfig()
+        .withCsp("default-src 'self'; frame-ancestors 'none'")
+        .withHsts(63072000, true, true)
+        .withFrameOptions("DENY")
+        .withReferrerPolicy("strict-origin-when-cross-origin")
+        .withCrossOriginIsolation("same-origin", "same-origin")
+
+    app = UpliftApp()
+        .useCorsConfig(corsCfg)
+        .useSecurityHeadersConfig(secCfg)
+        .useCsrf("uplift_csrf", "x-csrf-token")
+        .useTrustProxy(true)
+        .useRequestId()
+        .useRateLimit(100, 60000)
+
+    tapp = TestApp(app)
+
+    # 1. Preflight OPTIONS from a matching wildcard tenant subdomain
+    pre = tapp.send(
+        TestRequest("OPTIONS", "/api/v1/settings")
+            .header("Origin", "https://acme.tenant.example.com")
+            .header("Access-Control-Request-Method", "POST")
+            .header("Access-Control-Request-Headers", "Content-Type, X-CSRF-Token")
+    )
+    print("Preflight status:", pre.statusCode,
+          "ACAO:", pre.headerOr("access-control-allow-origin", ""),
+          "Credentials:", pre.headerOr("access-control-allow-credentials", ""),
+          "MaxAge:", pre.headerOr("access-control-max-age", ""))
+
+    # 2. Issue CSRF cookie
+    tokRes = tapp.get("/api/v1/csrf-token")
+    csrfTok = tokRes.json().get("csrfToken").asStr()
+    print("Issued CSRF token prefix:", csrfTok.readN(0, 12).toStr() + "...")
+
+    # 3. POST without CSRF token is blocked with 403
+    blocked = tapp.send(TestRequest("POST", "/api/v1/settings").jsonBody("{\"dark\":true}"))
+    print("POST without CSRF -> status:", blocked.statusCode)
+
+    # 4. POST with matching CSRF cookie + header + proxy headers succeeds
+    okRes = tapp.send(
+        TestRequest("POST", "/api/v1/settings")
+            .header("Origin", "https://app.example.com")
+            .header("Cookie", "uplift_csrf=" + csrfTok)
+            .header("X-CSRF-Token", csrfTok)
+            .header("X-Forwarded-For", "203.0.113.10, 10.0.0.1")
+            .header("X-Forwarded-Proto", "https")
+            .jsonBody("{\"dark\":true}")
+    )
+    print("POST with CSRF -> status:", okRes.statusCode, "body:", okRes.body)
+    print("CSP header:", okRes.headerOr("content-security-policy", ""))
+
+    # 5. Automatic HTTP -> HTTPS 308 Permanent Redirect
+    redirApp = UpliftApp().useTrustProxy(true).useHttpsRedirect(443)
+    r308 = TestApp(redirApp).send(TestRequest("GET", "/billing?plan=pro").header("Host", "app.example.com"))
+    print("HTTP -> HTTPS redirect:", r308.statusCode, "Location:", r308.headerOr("location", ""))
+}

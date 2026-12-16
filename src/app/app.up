@@ -1,4 +1,4 @@
-##! High-level ergonomic `UpliftApp` and fluent nested `AppGroup` powered by compile-time `@route.group`, `@controller`, `@get`..`@options`, `@middleware`, `@interceptor`, `@intercept`, and `reflect.invokeId`.
+##! High-level ergonomic `UpliftApp` and fluent nested `AppGroup` powered by compile-time `@route.group`, `@controller`, `@get`..`@options`, `@middleware`, `@interceptor`, `@intercept`, native TLS 1.2/1.3 HTTPS, RFC-compliant CORS, gzip/deflate compression, CSRF protection, health checks, and `reflect.invokeId`.
 
 import net
 import os
@@ -15,8 +15,11 @@ import HttpRequest, parseHttpRequest from protocol.http_parser
 import HttpResponse from protocol.http_codec
 import H2Session, h2IsPreface, h2IsPartialPreface, h2DecodeFrame, h2EncodeSettings, h2EncodeSettingsAck, h2EncodePingAck, h2EncodeWindowUpdate, h2EncodeGoaway, h2EncodeResponseFrames, h2cUpgradeResponse from protocol.http2
 import h3AltSvcHeader, h3DecodeRequestStream, h3EncodeResponseStream from protocol.http3
+import compressHttpResponse from protocol.compression
+import TlsConfig, TlsServerContext, TlsConn, parseTlsConfigJson from protocol.tls
 import Router from routing.router
 import RateLimiter from middleware.middleware
+import CorsConfig, SecurityHeadersConfig, corsForOrigin, parseCorsConfigJson, parseSecurityHeadersConfigJson, applyCors, applySecurityHeaders, verifyCsrfRequest, buildHttpsRedirectUrl from middleware.web_security
 import sanitizeStaticPath, computeStaticEtag, serveStaticFileZeroCopy, sendStaticHeaderAndFile from runtime.static_files
 import MvcRegistry, MvcRouteSpec, normalizeMvcPath from mvc.mvc
 import OpenApiGenerator from mvc.openapi
@@ -158,7 +161,7 @@ func appTryServeSpaFromRoot(clientFd: int, req: HttpRequest, rootDir: str, secur
     return true
 }
 
-## Compiled worker-local runtime engine executing routes, middleware, OpenAPI, and static/SPA delivery.
+## Compiled worker-local runtime engine executing routes, middleware, CORS, security headers, CSRF, compression, health checks, OpenAPI, and static/SPA delivery.
 class AppEngine {
     registry: MvcRegistry
     router: Router
@@ -167,7 +170,21 @@ class AppEngine {
     globalLimiter: RateLimiter
     hasGlobalLimit: bool
     corsOrigin: str
+    corsConfig: CorsConfig
     securityHeaders: bool
+    secConfig: SecurityHeadersConfig
+    tlsConfig: TlsConfig
+    compressMinBytes: int
+    trustProxy: bool
+    httpsRedirectPort: int
+    enableCsrf: bool
+    csrfCookieName: str
+    csrfHeaderName: str
+    enableRequestId: bool
+    enableAccessLog: bool
+    healthLivePath: str
+    healthReadyPath: str
+    reqSeq: int
     maxBodyBytes: int
     openApiPath: str
     docsPath: str
@@ -190,7 +207,22 @@ class AppEngine {
         this.globalLimiter = RateLimiter(1000, 60000)
         this.hasGlobalLimit = false
         this.corsOrigin = ""
+        this.corsConfig = corsForOrigin("")
         this.securityHeaders = false
+        this.secConfig = SecurityHeadersConfig()
+        this.secConfig.enabled = false
+        this.tlsConfig = TlsConfig("", "")
+        this.compressMinBytes = 0
+        this.trustProxy = false
+        this.httpsRedirectPort = 0
+        this.enableCsrf = false
+        this.csrfCookieName = "uplift_csrf"
+        this.csrfHeaderName = "x-csrf-token"
+        this.enableRequestId = false
+        this.enableAccessLog = false
+        this.healthLivePath = ""
+        this.healthReadyPath = ""
+        this.reqSeq = 0
         this.maxBodyBytes = 1048576
         this.openApiPath = ""
         this.docsPath = ""
@@ -205,7 +237,13 @@ class AppEngine {
         j = json.parse(cfgJson)
         if j.isValid() && j.kind() == "object" {
             this.corsOrigin = j.get("corsOrigin").asStr()
+            if this.corsOrigin != "" {
+                this.corsConfig = corsForOrigin(this.corsOrigin)
+            }
             this.securityHeaders = j.get("securityHeaders").asBool()
+            if this.securityHeaders {
+                this.secConfig = SecurityHeadersConfig()
+            }
             rlMax = j.get("rateLimitMax").asInt()
             rlWin = j.get("rateLimitWindowMs").asInt()
             if rlMax > 0 && rlWin > 0 {
@@ -227,6 +265,47 @@ class AppEngine {
                 for ci in range(len(cks)) {
                     this.appConfig[cks[ci]] = cObj.get(cks[ci]).asStr()
                 }
+            }
+
+            if this.appConfig.has("__cors_cfg") {
+                this.corsConfig = parseCorsConfigJson(this.appConfig["__cors_cfg"])
+            }
+            if this.appConfig.has("__sec_cfg") {
+                this.secConfig = parseSecurityHeadersConfigJson(this.appConfig["__sec_cfg"])
+                this.securityHeaders = this.secConfig.enabled
+            }
+            if this.appConfig.has("__tls_cfg") {
+                this.tlsConfig = parseTlsConfigJson(this.appConfig["__tls_cfg"])
+            }
+            if this.appConfig.has("__compress_min") {
+                this.compressMinBytes = this.appConfig["__compress_min"].toInt()
+            }
+            if this.appConfig.has("__trust_proxy") {
+                this.trustProxy = this.appConfig["__trust_proxy"] == "1"
+            }
+            if this.appConfig.has("__https_redirect_port") {
+                this.httpsRedirectPort = this.appConfig["__https_redirect_port"].toInt()
+            }
+            if this.appConfig.has("__csrf_enabled") && this.appConfig["__csrf_enabled"] == "1" {
+                this.enableCsrf = true
+                if this.appConfig.has("__csrf_cookie") && this.appConfig["__csrf_cookie"] != "" {
+                    this.csrfCookieName = this.appConfig["__csrf_cookie"]
+                }
+                if this.appConfig.has("__csrf_header") && this.appConfig["__csrf_header"] != "" {
+                    this.csrfHeaderName = this.appConfig["__csrf_header"]
+                }
+            }
+            if this.appConfig.has("__req_id") && this.appConfig["__req_id"] == "1" {
+                this.enableRequestId = true
+            }
+            if this.appConfig.has("__access_log") && this.appConfig["__access_log"] == "1" {
+                this.enableAccessLog = true
+            }
+            if this.appConfig.has("__health_live") {
+                this.healthLivePath = this.appConfig["__health_live"]
+            }
+            if this.appConfig.has("__health_ready") {
+                this.healthReadyPath = this.appConfig["__health_ready"]
             }
 
             exArr = j.get("extraRoutes")
@@ -284,63 +363,124 @@ class AppEngine {
         }
     }
 
-    ## Applies configured CORS and security headers to `res`.
+    ## Applies configured security headers and `Alt-Svc` to `res`.
     ## @param res Target `HttpResponse`.
     func applyBaseHeaders(res: HttpResponse) -> nil {
-        if this.securityHeaders {
-            res.header("Strict-Transport-Security", "max-age=63072000; includeSubDomains")
-            res.header("X-Content-Type-Options", "nosniff")
-            res.header("X-Frame-Options", "DENY")
-            res.header("Referrer-Policy", "no-referrer")
-            res.header("Permissions-Policy", "camera=(), microphone=(), geolocation=()")
-        }
-        if this.corsOrigin != "" {
-            res.cors(this.corsOrigin)
+        if this.secConfig.enabled {
+            applySecurityHeaders(res, this.secConfig)
         }
         if this.appConfig.has("__h3_altsvc") {
             res.header("Alt-Svc", this.appConfig["__h3_altsvc"])
         }
     }
 
-    ## Executes one HTTP request through global `@before` hooks, router matching, route `@middleware` stack, `@rateLimit`, route handler, and `@after` hooks.
-    ## @param clientFd Connected client socket fd, or `-1` for zero-socket in-process execution.
+    ## Finalizes a request by running global `@after` hooks, applying optional gzip/deflate compression, and emitting optional access logs.
+    ## @param ctx Active request context.
+    ## @param startUs Monotonic microsecond start timestamp (0 when access log disabled).
+    func finalizeContext(ctx: Context, startUs: int) -> nil {
+        this.runAfterHooks(ctx)
+        if this.compressMinBytes > 0 && !ctx.written {
+            compressHttpResponse(ctx.req, ctx.res, this.compressMinBytes)
+        }
+        if this.enableAccessLog {
+            elapsed = 0
+            if startUs > 0 {
+                elapsed = time.nowUs() - startUs
+                if elapsed < 0 { elapsed = 0 }
+            }
+            print("[uplift] " + ctx.req.method + " " + ctx.req.path + " " + str(ctx.res.statusCode) + " " + str(elapsed) + "us ip=" + ctx.clientIp() + " rid=" + ctx.req.requestId)
+        }
+    }
+
+    ## Executes one HTTP request through Request-ID, HTTPS redirect, CORS, health checks, CSRF, global `@before` hooks, router matching, route `@middleware` stack, `@rateLimit`, route handler, compression, and `@after` hooks.
+    ## @param clientFd Connected client socket fd, or `-1` for zero-socket / TLS execution.
     ## @param req Parsed HTTP/1.1 request.
     ## @param cancelHandle Cancellation token handle, or `0`.
     ## @returns Executed `Context` containing final `HttpResponse` and Keep-Alive decision.
     func execute(clientFd: int, req: HttpRequest, cancelHandle: int) -> Context {
+        startUs = 0
+        if this.enableAccessLog { startUs = time.nowUs() }
         res = HttpResponse().setKeepAlive(req.keepAlive)
         this.applyBaseHeaders(res)
         ctx = Context(req, res, clientFd, cancelHandle, this.appConfig)
 
-        if this.corsOrigin != "" && req.method == "OPTIONS" {
-            ctx.noContent()
+        if this.enableRequestId {
+            this.reqSeq += 1
+            rid = req.headerOr("x-request-id", "").trim()
+            if rid == "" { rid = "req-" + str(this.reqSeq) }
+            req.requestId = rid
+            res.header("X-Request-Id", rid)
+        }
+
+        # Built-in Kubernetes-style liveness/readiness probes (exempt from HTTPS redirect & CSRF)
+        if req.method == "GET" {
+            if this.healthLivePath != "" && req.path == this.healthLivePath {
+                ctx.status(200).json("{\"status\":\"ok\",\"check\":\"liveness\"}")
+                this.finalizeContext(ctx, startUs)
+                return ctx
+            }
+            if this.healthReadyPath != "" && req.path == this.healthReadyPath {
+                ctx.status(200).json("{\"status\":\"ready\",\"check\":\"readiness\"}")
+                this.finalizeContext(ctx, startUs)
+                return ctx
+            }
+        }
+
+        # Automatic HTTP -> HTTPS redirect when enabled
+        if this.httpsRedirectPort > 0 && !ctx.isSecure() {
+            dest = buildHttpsRedirectUrl(req, this.trustProxy, this.httpsRedirectPort)
+            ctx.redirect(dest, 308)
+            this.finalizeContext(ctx, startUs)
+            return ctx
+        }
+
+        # RFC-compliant CORS & automatic preflight OPTIONS handling
+        if this.corsConfig.enabled {
+            if applyCors(req, res, this.corsConfig) {
+                this.finalizeContext(ctx, startUs)
+                return ctx
+            }
+        }
+
+        # CSRF double-submit cookie verification on state-changing HTTP methods
+        if this.enableCsrf && !verifyCsrfRequest(req, this.csrfCookieName, this.csrfHeaderName) {
+            ctx.abort(403, "{\"error\":\"Invalid or missing CSRF token\"}")
+            this.finalizeContext(ctx, startUs)
             return ctx
         }
 
         # Run global @before lifecycle hooks
         for bi in range(len(this.registry.beforeIds)) {
             reflect.invokeId(this.registry.beforeIds[bi], ctx)
-            if ctx.aborted || ctx.written { return ctx }
-        }
-
-        # Global rate limiter (keyed by client identity local or fallback "default")
-        if this.hasGlobalLimit {
-            gKey = ctx.local("client.key", ctx.headerOr("x-client-cert-fingerprint", "default"))
-            if !this.globalLimiter.allow(gKey) {
-                ctx.abort(429, "{\"error\":\"Rate limit exceeded\"}")
+            if ctx.aborted || ctx.written {
+                this.finalizeContext(ctx, startUs)
                 return ctx
             }
+        }
+
+        # Global rate limiter (keyed by client identity local, trusted client IP, or fallback "default")
+        if this.hasGlobalLimit {
+            fallbackKey = ctx.headerOr("x-client-cert-fingerprint", "default")
+            if this.trustProxy { fallbackKey = ctx.clientIp() }
+            gKey = ctx.local("client.key", fallbackKey)
+            if !this.globalLimiter.allow(gKey) {
+                ctx.setHeader("X-RateLimit-Remaining", "0")
+                ctx.abort(429, "{\"error\":\"Rate limit exceeded\"}")
+                this.finalizeContext(ctx, startUs)
+                return ctx
+            }
+            ctx.setHeader("X-RateLimit-Remaining", str(this.globalLimiter.remaining(gKey)))
         }
 
         # Built-in OpenAPI 3.1.0 & /docs routes when enabled
         if this.openApiPath != "" && req.method == "GET" && req.path == this.openApiPath {
             ctx.status(200).json(this.openApiJson)
-            this.runAfterHooks(ctx)
+            this.finalizeContext(ctx, startUs)
             return ctx
         }
         if this.docsPath != "" && req.method == "GET" && req.path == this.docsPath {
             ctx.status(200).html(this.docsHtml)
-            this.runAfterHooks(ctx)
+            this.finalizeContext(ctx, startUs)
             return ctx
         }
 
@@ -354,16 +494,18 @@ class AppEngine {
                 for mi in range(len(spec.middlewareIds)) {
                     reflect.invokeId(spec.middlewareIds[mi], ctx)
                     if ctx.aborted || ctx.written {
-                        this.runAfterHooks(ctx)
+                        this.finalizeContext(ctx, startUs)
                         return ctx
                     }
                 }
                 # Route/group @rateLimit enforcement
                 if this.routeLimiters.has(rm.handlerId) {
-                    rKey = ctx.local("client.key", ctx.headerOr("x-client-cert-fingerprint", "default"))
+                    rFallback = ctx.headerOr("x-client-cert-fingerprint", "default")
+                    if this.trustProxy { rFallback = ctx.clientIp() }
+                    rKey = ctx.local("client.key", rFallback)
                     if !this.routeLimiters[rm.handlerId].allow(rKey) {
                         ctx.abort(429, "{\"error\":\"Rate limit exceeded\"}")
-                        this.runAfterHooks(ctx)
+                        this.finalizeContext(ctx, startUs)
                         return ctx
                     }
                 }
@@ -371,7 +513,7 @@ class AppEngine {
                 for ib in range(len(spec.interceptBeforeIds)) {
                     reflect.invokeId(spec.interceptBeforeIds[ib], ctx)
                     if ctx.aborted || ctx.written {
-                        this.runAfterHooks(ctx)
+                        this.finalizeContext(ctx, startUs)
                         return ctx
                     }
                 }
@@ -406,13 +548,13 @@ class AppEngine {
                     }
                 }
             }
-            this.runAfterHooks(ctx)
+            this.finalizeContext(ctx, startUs)
             return ctx
         }
 
         if rm.methodNotAllowed {
             ctx.status(405).setHeader("Allow", rm.allowedMethods).json("{\"error\":\"Method not allowed\"}")
-            this.runAfterHooks(ctx)
+            this.finalizeContext(ctx, startUs)
             return ctx
         }
 
@@ -425,10 +567,17 @@ class AppEngine {
                 if clientFd >= 0 {
                     serveStaticFileZeroCopy(clientFd, req, this.staticDir, rel)
                     ctx.markWritten(req.keepAlive)
+                } else if req.headerOr("x-uplift-tls", "") == "1" {
+                    safeP = sanitizeStaticPath(this.staticDir, rel)
+                    if safeP != "" && file.exists(safeP) && !file.isDir(safeP) {
+                        ctx.res.contentType(appStaticMime(safeP)).file(safeP, -1)
+                    } else {
+                        ctx.status(404).json("{\"error\":\"Not found\",\"path\":\"" + req.path + "\"}")
+                    }
                 } else {
                     ctx.file(this.staticDir + rel)
                 }
-                this.runAfterHooks(ctx)
+                this.finalizeContext(ctx, startUs)
                 return ctx
             }
         }
@@ -438,14 +587,14 @@ class AppEngine {
             if clientFd >= 0 {
                 if appTryServeSpaFromRoot(clientFd, req, this.spaDir, this.securityHeaders) || appTryServeSpaFromRoot(clientFd, req, this.spaFallbackDir, this.securityHeaders) {
                     ctx.markWritten(req.keepAlive)
-                    this.runAfterHooks(ctx)
+                    this.finalizeContext(ctx, startUs)
                     return ctx
                 }
             }
         }
 
         ctx.status(404).json("{\"error\":\"Not found\",\"path\":\"" + req.path + "\"}")
-        this.runAfterHooks(ctx)
+        this.finalizeContext(ctx, startUs)
         return ctx
     }
 
@@ -458,15 +607,28 @@ class AppEngine {
     }
 }
 
-## Processes buffered RFC 9113 HTTP/2 frames on `tagFd` through `AppEngine`, replying to SETTINGS/PING/WINDOW_UPDATE and dispatching completed streams.
+## Writes raw bytes either over an active `TlsConn` or directly to a plaintext socket descriptor.
+## @param fd Plaintext socket descriptor.
+## @param tlsConns Active per-fd TLS connection map.
+## @param data Raw bytes to write.
+## @returns Bytes written, or negative on error.
+func appWriteWire(fd: int, tlsConns: Map<int, TlsConn>, data: str) -> int {
+    if tlsConns.has(fd) {
+        return tlsConns[fd].writeAll(data)
+    }
+    return net.writeAllFd(fd, data)
+}
+
+## Processes buffered RFC 9113 HTTP/2 frames on `tagFd` (plaintext `h2c` or TLS `h2`) through `AppEngine`, replying to SETTINGS/PING/WINDOW_UPDATE and dispatching completed streams.
 ## @param tagFd Connected HTTP/2 client socket descriptor.
 ## @param sess Per-connection H2Session state.
 ## @param rawBuf Buffered raw bytes to parse.
 ## @param engine Worker-local AppEngine instance.
 ## @param cancelHandle Server cooperative cancellation handle.
 ## @param reqCounter Single-element counter box incremented per completed HTTP/2 stream.
+## @param tlsConns Active TLS connection map (empty for plaintext `h2c`).
 ## @returns Remaining unconsumed bytes (or `"__CLOSE__"` to terminate the connection).
-func processAppH2Buffer(tagFd: int, sess: H2Session, rawBuf: str, engine: AppEngine, cancelHandle: int, reqCounter: List<int>) -> str {
+func processAppH2BufferTransport(tagFd: int, sess: H2Session, rawBuf: str, engine: AppEngine, cancelHandle: int, reqCounter: List<int>, tlsConns: Map<int, TlsConn>) -> str {
     cur = rawBuf
     if sess.awaitingPreface {
         if h2IsPartialPreface(cur) { return cur }
@@ -478,10 +640,11 @@ func processAppH2Buffer(tagFd: int, sess: H2Session, rawBuf: str, engine: AppEng
             sess.awaitingPreface = false
         }
     }
+    isTls = tlsConns.has(tagFd)
     while len(cur) >= 9 {
         fr = h2DecodeFrame(cur, sess.maxFrameSize)
         if !fr.valid {
-            net.writeAllFd(tagFd, h2EncodeGoaway(sess.lastStreamId, 1))
+            appWriteWire(tagFd, tlsConns, h2EncodeGoaway(sess.lastStreamId, 1))
             return "__CLOSE__"
         }
         if !fr.complete { break }
@@ -490,11 +653,11 @@ func processAppH2Buffer(tagFd: int, sess: H2Session, rawBuf: str, engine: AppEng
 
         if fr.frameType == 4 {
             if (fr.flags & 1) == 0 {
-                if net.writeAllFd(tagFd, h2EncodeSettingsAck()) < 0 { return "__CLOSE__" }
+                if appWriteWire(tagFd, tlsConns, h2EncodeSettingsAck()) < 0 { return "__CLOSE__" }
             }
         } else if fr.frameType == 6 {
             if (fr.flags & 1) == 0 {
-                if net.writeAllFd(tagFd, h2EncodePingAck(fr.payload)) < 0 { return "__CLOSE__" }
+                if appWriteWire(tagFd, tlsConns, h2EncodePingAck(fr.payload)) < 0 { return "__CLOSE__" }
             }
         } else if fr.frameType == 7 {
             sess.closed = true
@@ -504,19 +667,21 @@ func processAppH2Buffer(tagFd: int, sess: H2Session, rawBuf: str, engine: AppEng
         } else if fr.frameType == 1 {
             req = sess.onHeaders(fr.streamId, fr.flags, fr.payload)
             if req.complete {
+                if isTls { req.headers["x-uplift-tls"] = "1" }
                 ctx = engine.execute(-1, req, cancelHandle)
-                if net.writeAllFd(tagFd, h2EncodeResponseFrames(fr.streamId, ctx.res)) < 0 { return "__CLOSE__" }
+                if appWriteWire(tagFd, tlsConns, h2EncodeResponseFrames(fr.streamId, ctx.res)) < 0 { return "__CLOSE__" }
                 reqCounter[0] = reqCounter[0] + 1
             }
         } else if fr.frameType == 0 {
             if len(fr.payload) > 0 {
                 wu = h2EncodeWindowUpdate(0, len(fr.payload)) + h2EncodeWindowUpdate(fr.streamId, len(fr.payload))
-                net.writeAllFd(tagFd, wu)
+                appWriteWire(tagFd, tlsConns, wu)
             }
             req = sess.onData(fr.streamId, fr.flags, fr.payload)
             if req.complete {
+                if isTls { req.headers["x-uplift-tls"] = "1" }
                 ctx = engine.execute(-1, req, cancelHandle)
-                if net.writeAllFd(tagFd, h2EncodeResponseFrames(fr.streamId, ctx.res)) < 0 { return "__CLOSE__" }
+                if appWriteWire(tagFd, tlsConns, h2EncodeResponseFrames(fr.streamId, ctx.res)) < 0 { return "__CLOSE__" }
                 reqCounter[0] = reqCounter[0] + 1
             }
         }
@@ -524,7 +689,20 @@ func processAppH2Buffer(tagFd: int, sess: H2Session, rawBuf: str, engine: AppEng
     return cur
 }
 
-## Worker event loop executing an `AppEngine` on a non-blocking `asyncio` (`epoll`) reactor with HTTP/1.1 Keep-Alive and RFC 9113 HTTP/2 (`h2c`).
+## Processes buffered RFC 9113 HTTP/2 frames on plaintext `tagFd` through `AppEngine`.
+## @param tagFd Connected HTTP/2 client socket descriptor.
+## @param sess Per-connection H2Session state.
+## @param rawBuf Buffered raw bytes to parse.
+## @param engine Worker-local AppEngine instance.
+## @param cancelHandle Server cooperative cancellation handle.
+## @param reqCounter Single-element counter box incremented per completed HTTP/2 stream.
+## @returns Remaining unconsumed bytes (or `"__CLOSE__"` to terminate the connection).
+func processAppH2Buffer(tagFd: int, sess: H2Session, rawBuf: str, engine: AppEngine, cancelHandle: int, reqCounter: List<int>) -> str {
+    emptyTls = Map<int, TlsConn>()
+    return processAppH2BufferTransport(tagFd, sess, rawBuf, engine, cancelHandle, reqCounter, emptyTls)
+}
+
+## Worker event loop executing an `AppEngine` on a non-blocking `asyncio` (`epoll`) reactor with HTTP/1.1 Keep-Alive, RFC 9113 HTTP/2 (`h2c` and `h2` over TLS), and native TLS 1.2/1.3 HTTPS.
 ## @param listenFd Listening TCP socket descriptor.
 ## @param cfgJson Serialized `UpliftApp` configuration JSON.
 ## @param cancelHandle Shared server cancellation token handle.
@@ -532,12 +710,28 @@ func processAppH2Buffer(tagFd: int, sess: H2Session, rawBuf: str, engine: AppEng
 ## @returns Total requests handled by this worker.
 func runAppWorkerLoop(listenFd: int, cfgJson: str, cancelHandle: int, reqCountHandle: int) -> int {
     engine = AppEngine(cfgJson)
+    useTlsMode = engine.tlsConfig.enabled
+    tlsCtxOpt: TlsServerContext? = nil
+    if useTlsMode {
+        sctx = TlsServerContext(engine.tlsConfig)
+        if !sctx.isValid() {
+            return 0
+        }
+        tlsCtxOpt = sctx
+    }
+    out {
+        if tlsCtxOpt != nil {
+            tlsCtxOpt.expect("tlsCtx").close()
+        }
+    }
+
     loopId = asyncio.loopNew(1024)
     if loopId == 0 { return 0 }
     asyncio.loopAdd(loopId, listenFd, 1, listenFd)
 
     bufs = Map<int, str>()
     h2Sessions = Map<int, H2Session>()
+    tlsConns = Map<int, TlsConn>()
     h2ReqBox = List<int>()
     h2ReqBox.push(0)
     handled = 0
@@ -553,6 +747,27 @@ func runAppWorkerLoop(listenFd: int, cfgJson: str, cancelHandle: int, reqCountHa
                     cfd = net.acceptNb(listenFd)
                     if cfd < 0 { break }
                     net.setNoDelay(cfd, true)
+                    if useTlsMode && tlsCtxOpt != nil {
+                        tcOpt = tlsCtxOpt.expect("tlsCtx").accept(cfd)
+                        if tcOpt == nil {
+                            net.closeFd(cfd)
+                            continue
+                        }
+                        tc = tcOpt.expect("tlsConn")
+                        tlsConns[cfd] = tc
+                        if tc.alpnProtocol() == "h2" {
+                            h2s = H2Session()
+                            h2s.awaitingPreface = true
+                            h2Sessions[cfd] = h2s
+                            if tc.writeAll(h2EncodeSettings(128, 65535, 16384)) < 0 {
+                                tc.close()
+                                tlsConns.delete(cfd)
+                                h2Sessions.delete(cfd)
+                                net.closeFd(cfd)
+                                continue
+                            }
+                        }
+                    }
                     bufs[cfd] = ""
                     asyncio.loopAdd(loopId, cfd, 1, cfd)
                 }
@@ -562,6 +777,10 @@ func runAppWorkerLoop(listenFd: int, cfgJson: str, cancelHandle: int, reqCountHa
             if !bufs.has(tagFd) { continue }
             if (flags & 4) != 0 && (flags & 1) == 0 {
                 asyncio.loopDel(loopId, tagFd)
+                if tlsConns.has(tagFd) {
+                    tlsConns[tagFd].close()
+                    tlsConns.delete(tagFd)
+                }
                 net.closeFd(tagFd)
                 bufs.delete(tagFd)
                 if h2Sessions.has(tagFd) { h2Sessions.delete(tagFd) }
@@ -569,9 +788,27 @@ func runAppWorkerLoop(listenFd: int, cfgJson: str, cancelHandle: int, reqCountHa
             }
 
             shouldClose = false
+            isTlsFd = tlsConns.has(tagFd)
             {
-                chunk = net.readFd(tagFd, 65536)
-                rc = net.lastStatus()
+                chunk = ""
+                rc = 0
+                if isTlsFd {
+                    tconn = tlsConns[tagFd]
+                    chunk = tconn.read(65536)
+                    rc = tconn.lastStatus()
+                    while rc > 0 && tconn.hasPending() {
+                        more = tconn.read(65536)
+                        if tconn.lastStatus() > 0 { chunk = chunk + more }
+                        else { break }
+                    }
+                } else {
+                    chunk = net.readFd(tagFd, 65536)
+                    rc = net.lastStatus()
+                }
+                if rc == -2 {
+                    # Non-blocking TLS WANT_READ / WANT_WRITE: wait for next epoll event
+                    continue
+                }
                 if rc <= 0 {
                     shouldClose = true
                 } else {
@@ -581,7 +818,7 @@ func runAppWorkerLoop(listenFd: int, cfgJson: str, cancelHandle: int, reqCountHa
 
                     if h2Sessions.has(tagFd) {
                         h2ReqBox[0] = 0
-                        remH2 = processAppH2Buffer(tagFd, h2Sessions[tagFd], cur, engine, cancelHandle, h2ReqBox)
+                        remH2 = processAppH2BufferTransport(tagFd, h2Sessions[tagFd], cur, engine, cancelHandle, h2ReqBox, tlsConns)
                         handled += h2ReqBox[0]
                         if reqCountHandle != 0 && h2ReqBox[0] > 0 { atomic.add(reqCountHandle, h2ReqBox[0]) }
                         if remH2 == "__CLOSE__" {
@@ -596,14 +833,14 @@ func runAppWorkerLoop(listenFd: int, cfgJson: str, cancelHandle: int, reqCountHa
                     } else if h2IsPreface(cur) {
                         sess = H2Session()
                         h2Sessions[tagFd] = sess
-                        if net.writeAllFd(tagFd, h2EncodeSettings(128, 65535, 16384)) < 0 {
+                        if appWriteWire(tagFd, tlsConns, h2EncodeSettings(128, 65535, 16384)) < 0 {
                             shouldClose = true
                             cur = ""
                         } else {
                             remAfter = ""
                             if len(cur) > 24 { remAfter = cur.readN(24, len(cur) - 24).toStr() }
                             h2ReqBox[0] = 0
-                            remH2 = processAppH2Buffer(tagFd, sess, remAfter, engine, cancelHandle, h2ReqBox)
+                            remH2 = processAppH2BufferTransport(tagFd, sess, remAfter, engine, cancelHandle, h2ReqBox, tlsConns)
                             handled += h2ReqBox[0]
                             if reqCountHandle != 0 && h2ReqBox[0] > 0 { atomic.add(reqCountHandle, h2ReqBox[0]) }
                             if remH2 == "__CLOSE__" {
@@ -619,7 +856,8 @@ func runAppWorkerLoop(listenFd: int, cfgJson: str, cancelHandle: int, reqCountHa
                             if !req.valid {
                                 res400 = HttpResponse().status(400).setKeepAlive(false).json("{\"error\":\"Malformed HTTP request\"}")
                                 engine.applyBaseHeaders(res400)
-                                res400.writeToFd(tagFd)
+                                if isTlsFd { tlsConns[tagFd].writeHttpResponse(res400) }
+                                else { res400.writeToFd(tagFd) }
                                 shouldClose = true
                                 break
                             }
@@ -629,7 +867,10 @@ func runAppWorkerLoop(listenFd: int, cfgJson: str, cancelHandle: int, reqCountHa
                             } else {
                                 cur = cur.readN(req.consumedBytes, len(cur) - req.consumedBytes).toStr()
                             }
-                            if req.headers.has("upgrade") && req.headers["upgrade"].toLower() == "h2c" {
+                            if isTlsFd {
+                                req.headers["x-uplift-tls"] = "1"
+                            }
+                            if !isTlsFd && req.headers.has("upgrade") && req.headers["upgrade"].toLower() == "h2c" {
                                 sessUp = H2Session()
                                 sessUp.lastStreamId = 1
                                 sessUp.awaitingPreface = true
@@ -645,10 +886,19 @@ func runAppWorkerLoop(listenFd: int, cfgJson: str, cancelHandle: int, reqCountHa
                                 }
                                 break
                             }
-                            ctx = engine.execute(tagFd, req, cancelHandle)
+                            execFd = tagFd
+                            if isTlsFd { execFd = -1 }
+                            ctx = engine.execute(execFd, req, cancelHandle)
                             if !ctx.written {
                                 ctx.res.setKeepAlive(ctx.keepAlive)
-                                ctx.res.writeToFd(tagFd)
+                                if isTlsFd {
+                                    if tlsConns[tagFd].writeHttpResponse(ctx.res) < 0 {
+                                        shouldClose = true
+                                        break
+                                    }
+                                } else {
+                                    ctx.res.writeToFd(tagFd)
+                                }
                             }
                             handled += 1
                             if reqCountHandle != 0 { atomic.add(reqCountHandle, 1) }
@@ -664,6 +914,10 @@ func runAppWorkerLoop(listenFd: int, cfgJson: str, cancelHandle: int, reqCountHa
 
             if shouldClose {
                 asyncio.loopDel(loopId, tagFd)
+                if tlsConns.has(tagFd) {
+                    tlsConns[tagFd].close()
+                    tlsConns.delete(tagFd)
+                }
                 net.closeFd(tagFd)
                 bufs.delete(tagFd)
                 if h2Sessions.has(tagFd) { h2Sessions.delete(tagFd) }
@@ -675,6 +929,10 @@ func runAppWorkerLoop(listenFd: int, cfgJson: str, cancelHandle: int, reqCountHa
     for ki in range(len(ks)) {
         kfd = ks[ki]
         asyncio.loopDel(loopId, kfd)
+        if tlsConns.has(kfd) {
+            tlsConns[kfd].close()
+            tlsConns.delete(kfd)
+        }
         net.closeFd(kfd)
     }
     asyncio.loopDel(loopId, listenFd)
@@ -825,7 +1083,7 @@ class AppGroup {
     func delete(subPath: str, handlerKey: str) -> AppGroup { return this.route("DELETE", subPath, handlerKey) }
 }
 
-## High-level uplift web application combining `@routeGroup` / `@get` decorators, fluent `AppGroup`, OpenAPI 3.1.0, SPA static serving, and multi-worker `SO_REUSEPORT` `asyncio`.
+## High-level uplift web application combining `@route.group` / `@get` decorators, fluent `AppGroup`, native TLS 1.2/1.3 HTTPS, full CORS, gzip/deflate compression, CSRF protection, health checks, OpenAPI 3.1.0, SPA static serving, and multi-worker `SO_REUSEPORT` `asyncio`.
 class UpliftApp {
     workerCount: int
     corsOrigin: str
@@ -903,11 +1161,36 @@ class UpliftApp {
         return this
     }
 
+    ## Enables native TLS 1.2/1.3 HTTPS termination with PEM certificate chain and private key files (with ALPN `h2` and `http/1.1`).
+    ## @param certFile Path to PEM certificate chain file.
+    ## @param keyFile Path to PEM private key file.
+    ## @returns This `UpliftApp` for fluent chaining.
+    func useTls(certFile: str, keyFile: str) -> UpliftApp {
+        return this.useTlsConfig(TlsConfig(certFile, keyFile))
+    }
+
+    ## Enables native TLS 1.2/1.3 HTTPS termination using a full `TlsConfig` (custom min version, ALPN list, or mTLS CA).
+    ## @param cfg Configured `TlsConfig` instance.
+    ## @returns This `UpliftApp` for fluent chaining.
+    func useTlsConfig(cfg: TlsConfig) -> UpliftApp {
+        this.appConfig["__tls_cfg"] = cfg.toJson()
+        return this
+    }
+
     ## Enables CORS headers and automatic `OPTIONS` preflight responses for `origin`.
-    ## @param origin Allowed origin such as `*`.
+    ## @param origin Allowed origin such as `*` or `https://app.example.com`.
     ## @returns This `UpliftApp` for fluent chaining.
     func useCors(origin: str) -> UpliftApp {
         this.corsOrigin = origin
+        this.appConfig["__cors_cfg"] = corsForOrigin(origin).toJson()
+        return this
+    }
+
+    ## Enables full RFC-compliant CORS using a `CorsConfig` (multi-origin allowlist, wildcard subdomains, credentials, exposed headers, max-age).
+    ## @param cfg Configured `CorsConfig` instance.
+    ## @returns This `UpliftApp` for fluent chaining.
+    func useCorsConfig(cfg: CorsConfig) -> UpliftApp {
+        this.appConfig["__cors_cfg"] = cfg.toJson()
         return this
     }
 
@@ -915,6 +1198,80 @@ class UpliftApp {
     ## @returns This `UpliftApp` for fluent chaining.
     func useSecurityHeaders() -> UpliftApp {
         this.securityHeaders = true
+        this.appConfig["__sec_cfg"] = SecurityHeadersConfig().toJson()
+        return this
+    }
+
+    ## Enables customized security response headers (CSP, HSTS preload, X-Frame-Options, COOP/CORP, Referrer-Policy).
+    ## @param cfg Configured `SecurityHeadersConfig` instance.
+    ## @returns This `UpliftApp` for fluent chaining.
+    func useSecurityHeadersConfig(cfg: SecurityHeadersConfig) -> UpliftApp {
+        this.securityHeaders = cfg.enabled
+        this.appConfig["__sec_cfg"] = cfg.toJson()
+        return this
+    }
+
+    ## Enables automatic `gzip` / `deflate` HTTP response compression for compressible responses >= `minBytes`.
+    ## @param minBytes Minimum payload size threshold in bytes (defaults to `256` when `<= 0`).
+    ## @returns This `UpliftApp` for fluent chaining.
+    func useCompression(minBytes: int) -> UpliftApp {
+        mb = minBytes
+        if mb <= 0 { mb = 256 }
+        this.appConfig["__compress_min"] = str(mb)
+        return this
+    }
+
+    ## Configures whether reverse-proxy forwarding headers (`X-Forwarded-For`, `X-Forwarded-Proto`, `X-Forwarded-Host`) are trusted.
+    ## @param enabled True when deployed behind a trusted reverse proxy such as nginx, Caddy, Envoy, or Cloudflare.
+    ## @returns This `UpliftApp` for fluent chaining.
+    func useTrustProxy(enabled: bool) -> UpliftApp {
+        if enabled { this.appConfig["__trust_proxy"] = "1" }
+        else { this.appConfig["__trust_proxy"] = "0" }
+        return this
+    }
+
+    ## Enables automatic `308 Permanent Redirect` from insecure HTTP requests to `https://<host>:<httpsPort><path>`.
+    ## @param httpsPort Target HTTPS port (`443` omits explicit port in Location URL).
+    ## @returns This `UpliftApp` for fluent chaining.
+    func useHttpsRedirect(httpsPort: int) -> UpliftApp {
+        if httpsPort > 0 {
+            this.appConfig["__https_redirect_port"] = str(httpsPort)
+        }
+        return this
+    }
+
+    ## Enables double-submit cookie CSRF protection for state-changing requests (`POST`, `PUT`, `PATCH`, `DELETE`).
+    ## @param cookieName CSRF cookie name (defaults to `uplift_csrf` when empty).
+    ## @param headerName CSRF request header name (defaults to `x-csrf-token` when empty).
+    ## @returns This `UpliftApp` for fluent chaining.
+    func useCsrf(cookieName: str, headerName: str) -> UpliftApp {
+        this.appConfig["__csrf_enabled"] = "1"
+        this.appConfig["__csrf_cookie"] = cookieName
+        this.appConfig["__csrf_header"] = headerName
+        return this
+    }
+
+    ## Enables automatic `X-Request-Id` generation and correlation header propagation on every response.
+    ## @returns This `UpliftApp` for fluent chaining.
+    func useRequestId() -> UpliftApp {
+        this.appConfig["__req_id"] = "1"
+        return this
+    }
+
+    ## Enables structured request access logging (`[uplift] METHOD PATH STATUS LATENCY ip=... rid=...`).
+    ## @returns This `UpliftApp` for fluent chaining.
+    func useAccessLog() -> UpliftApp {
+        this.appConfig["__access_log"] = "1"
+        return this
+    }
+
+    ## Mounts built-in Kubernetes-style liveness and readiness JSON endpoints (for example `/healthz` and `/readyz`).
+    ## @param livePath Liveness probe path (or empty string to omit).
+    ## @param readyPath Readiness probe path (or empty string to omit).
+    ## @returns This `UpliftApp` for fluent chaining.
+    func useHealthChecks(livePath: str, readyPath: str) -> UpliftApp {
+        this.appConfig["__health_live"] = livePath
+        this.appConfig["__health_ready"] = readyPath
         return this
     }
 

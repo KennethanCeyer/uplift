@@ -2,7 +2,7 @@
 
 Source: `src/app/app.up`
 
-High-level ergonomic `UpliftApp` and fluent nested `AppGroup` powered by compile-time `@route.group`, `@controller`, `@get`..`@options`, `@middleware`, `@interceptor`, `@intercept`, and `reflect.invokeId`.
+High-level ergonomic `UpliftApp` and fluent nested `AppGroup` powered by compile-time `@route.group`, `@controller`, `@get`..`@options`, `@middleware`, `@interceptor`, `@intercept`, native TLS 1.2/1.3 HTTPS, RFC-compliant CORS, gzip/deflate compression, CSRF protection, health checks, and `reflect.invokeId`.
 
 ## Classes
 
@@ -12,7 +12,7 @@ High-level ergonomic `UpliftApp` and fluent nested `AppGroup` powered by compile
 class AppEngine
 ```
 
-Compiled worker-local runtime engine executing routes, middleware, OpenAPI, and static/SPA delivery.
+Compiled worker-local runtime engine executing routes, middleware, CORS, security headers, CSRF, compression, health checks, OpenAPI, and static/SPA delivery.
 
 #### Fields
 
@@ -25,7 +25,21 @@ Compiled worker-local runtime engine executing routes, middleware, OpenAPI, and 
 | `globalLimiter` | `globalLimiter: RateLimiter` |
 | `hasGlobalLimit` | `hasGlobalLimit: bool` |
 | `corsOrigin` | `corsOrigin: str` |
+| `corsConfig` | `corsConfig: CorsConfig` |
 | `securityHeaders` | `securityHeaders: bool` |
+| `secConfig` | `secConfig: SecurityHeadersConfig` |
+| `tlsConfig` | `tlsConfig: TlsConfig` |
+| `compressMinBytes` | `compressMinBytes: int` |
+| `trustProxy` | `trustProxy: bool` |
+| `httpsRedirectPort` | `httpsRedirectPort: int` |
+| `enableCsrf` | `enableCsrf: bool` |
+| `csrfCookieName` | `csrfCookieName: str` |
+| `csrfHeaderName` | `csrfHeaderName: str` |
+| `enableRequestId` | `enableRequestId: bool` |
+| `enableAccessLog` | `enableAccessLog: bool` |
+| `healthLivePath` | `healthLivePath: str` |
+| `healthReadyPath` | `healthReadyPath: str` |
+| `reqSeq` | `reqSeq: int` |
 | `maxBodyBytes` | `maxBodyBytes: int` |
 | `openApiPath` | `openApiPath: str` |
 | `docsPath` | `docsPath: str` |
@@ -55,11 +69,24 @@ Builds a worker-local `AppEngine` from serialized configuration JSON and compile
 func applyBaseHeaders(res: HttpResponse)
 ```
 
-Applies configured CORS and security headers to `res`.
+Applies configured security headers and `Alt-Svc` to `res`.
 
 | Parameter | Description |
 | --- | --- |
 | `res` | Target `HttpResponse`. |
+
+#### `finalizeContext`
+
+```up
+func finalizeContext(ctx: Context, startUs: int)
+```
+
+Finalizes a request by running global `@after` hooks, applying optional gzip/deflate compression, and emitting optional access logs.
+
+| Parameter | Description |
+| --- | --- |
+| `ctx` | Active request context. |
+| `startUs` | Monotonic microsecond start timestamp (0 when access log disabled). |
 
 #### `execute`
 
@@ -67,11 +94,11 @@ Applies configured CORS and security headers to `res`.
 func execute(clientFd: int, req: HttpRequest, cancelHandle: int) -> Context
 ```
 
-Executes one HTTP request through global `@before` hooks, router matching, route `@middleware` stack, `@rateLimit`, route handler, and `@after` hooks.
+Executes one HTTP request through Request-ID, HTTPS redirect, CORS, health checks, CSRF, global `@before` hooks, router matching, route `@middleware` stack, `@rateLimit`, route handler, compression, and `@after` hooks.
 
 | Parameter | Description |
 | --- | --- |
-| `clientFd` | Connected client socket fd, or `-1` for zero-socket in-process execution. |
+| `clientFd` | Connected client socket fd, or `-1` for zero-socket / TLS execution. |
 | `req` | Parsed HTTP/1.1 request. |
 | `cancelHandle` | Cancellation token handle, or `0`. |
 
@@ -303,7 +330,7 @@ Registers a `DELETE` route on this group.
 class UpliftApp
 ```
 
-High-level uplift web application combining `@routeGroup` / `@get` decorators, fluent `AppGroup`, OpenAPI 3.1.0, SPA static serving, and multi-worker `SO_REUSEPORT` `asyncio`.
+High-level uplift web application combining `@route.group` / `@get` decorators, fluent `AppGroup`, native TLS 1.2/1.3 HTTPS, full CORS, gzip/deflate compression, CSRF protection, health checks, OpenAPI 3.1.0, SPA static serving, and multi-worker `SO_REUSEPORT` `asyncio`.
 
 #### Fields
 
@@ -384,6 +411,35 @@ Sets the maximum request body size in bytes.
 
 **Returns:** This `UpliftApp` for fluent chaining.
 
+#### `useTls`
+
+```up
+func useTls(certFile: str, keyFile: str) -> UpliftApp
+```
+
+Enables native TLS 1.2/1.3 HTTPS termination with PEM certificate chain and private key files (with ALPN `h2` and `http/1.1`).
+
+| Parameter | Description |
+| --- | --- |
+| `certFile` | Path to PEM certificate chain file. |
+| `keyFile` | Path to PEM private key file. |
+
+**Returns:** This `UpliftApp` for fluent chaining.
+
+#### `useTlsConfig`
+
+```up
+func useTlsConfig(cfg: TlsConfig) -> UpliftApp
+```
+
+Enables native TLS 1.2/1.3 HTTPS termination using a full `TlsConfig` (custom min version, ALPN list, or mTLS CA).
+
+| Parameter | Description |
+| --- | --- |
+| `cfg` | Configured `TlsConfig` instance. |
+
+**Returns:** This `UpliftApp` for fluent chaining.
+
 #### `useCors`
 
 ```up
@@ -394,7 +450,21 @@ Enables CORS headers and automatic `OPTIONS` preflight responses for `origin`.
 
 | Parameter | Description |
 | --- | --- |
-| `origin` | Allowed origin such as `*`. |
+| `origin` | Allowed origin such as `*` or `https://app.example.com`. |
+
+**Returns:** This `UpliftApp` for fluent chaining.
+
+#### `useCorsConfig`
+
+```up
+func useCorsConfig(cfg: CorsConfig) -> UpliftApp
+```
+
+Enables full RFC-compliant CORS using a `CorsConfig` (multi-origin allowlist, wildcard subdomains, credentials, exposed headers, max-age).
+
+| Parameter | Description |
+| --- | --- |
+| `cfg` | Configured `CorsConfig` instance. |
 
 **Returns:** This `UpliftApp` for fluent chaining.
 
@@ -405,6 +475,112 @@ func useSecurityHeaders() -> UpliftApp
 ```
 
 Enables hardened security response headers (`HSTS`, `nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy`, `Permissions-Policy`).
+
+**Returns:** This `UpliftApp` for fluent chaining.
+
+#### `useSecurityHeadersConfig`
+
+```up
+func useSecurityHeadersConfig(cfg: SecurityHeadersConfig) -> UpliftApp
+```
+
+Enables customized security response headers (CSP, HSTS preload, X-Frame-Options, COOP/CORP, Referrer-Policy).
+
+| Parameter | Description |
+| --- | --- |
+| `cfg` | Configured `SecurityHeadersConfig` instance. |
+
+**Returns:** This `UpliftApp` for fluent chaining.
+
+#### `useCompression`
+
+```up
+func useCompression(minBytes: int) -> UpliftApp
+```
+
+Enables automatic `gzip` / `deflate` HTTP response compression for compressible responses >= `minBytes`.
+
+| Parameter | Description |
+| --- | --- |
+| `minBytes` | Minimum payload size threshold in bytes (defaults to `256` when `<= 0`). |
+
+**Returns:** This `UpliftApp` for fluent chaining.
+
+#### `useTrustProxy`
+
+```up
+func useTrustProxy(enabled: bool) -> UpliftApp
+```
+
+Configures whether reverse-proxy forwarding headers (`X-Forwarded-For`, `X-Forwarded-Proto`, `X-Forwarded-Host`) are trusted.
+
+| Parameter | Description |
+| --- | --- |
+| `enabled` | True when deployed behind a trusted reverse proxy such as nginx, Caddy, Envoy, or Cloudflare. |
+
+**Returns:** This `UpliftApp` for fluent chaining.
+
+#### `useHttpsRedirect`
+
+```up
+func useHttpsRedirect(httpsPort: int) -> UpliftApp
+```
+
+Enables automatic `308 Permanent Redirect` from insecure HTTP requests to `https://<host>:<httpsPort><path>`.
+
+| Parameter | Description |
+| --- | --- |
+| `httpsPort` | Target HTTPS port (`443` omits explicit port in Location URL). |
+
+**Returns:** This `UpliftApp` for fluent chaining.
+
+#### `useCsrf`
+
+```up
+func useCsrf(cookieName: str, headerName: str) -> UpliftApp
+```
+
+Enables double-submit cookie CSRF protection for state-changing requests (`POST`, `PUT`, `PATCH`, `DELETE`).
+
+| Parameter | Description |
+| --- | --- |
+| `cookieName` | CSRF cookie name (defaults to `uplift_csrf` when empty). |
+| `headerName` | CSRF request header name (defaults to `x-csrf-token` when empty). |
+
+**Returns:** This `UpliftApp` for fluent chaining.
+
+#### `useRequestId`
+
+```up
+func useRequestId() -> UpliftApp
+```
+
+Enables automatic `X-Request-Id` generation and correlation header propagation on every response.
+
+**Returns:** This `UpliftApp` for fluent chaining.
+
+#### `useAccessLog`
+
+```up
+func useAccessLog() -> UpliftApp
+```
+
+Enables structured request access logging (`[uplift] METHOD PATH STATUS LATENCY ip=... rid=...`).
+
+**Returns:** This `UpliftApp` for fluent chaining.
+
+#### `useHealthChecks`
+
+```up
+func useHealthChecks(livePath: str, readyPath: str) -> UpliftApp
+```
+
+Mounts built-in Kubernetes-style liveness and readiness JSON endpoints (for example `/healthz` and `/readyz`).
+
+| Parameter | Description |
+| --- | --- |
+| `livePath` | Liveness probe path (or empty string to omit). |
+| `readyPath` | Readiness probe path (or empty string to omit). |
 
 **Returns:** This `UpliftApp` for fluent chaining.
 
@@ -683,13 +859,49 @@ Attempts to serve an SPA file or `index.html` fallback from `rootDir` with ETag 
 
 **Returns:** True if served (`200` or `304`), false if `rootDir` lacks both target and `index.html`.
 
+### `appWriteWire`
+
+```up
+func appWriteWire(fd: int, tlsConns: Map<int,TlsConn>, data: str) -> int
+```
+
+Writes raw bytes either over an active `TlsConn` or directly to a plaintext socket descriptor.
+
+| Parameter | Description |
+| --- | --- |
+| `fd` | Plaintext socket descriptor. |
+| `tlsConns` | Active per-fd TLS connection map. |
+| `data` | Raw bytes to write. |
+
+**Returns:** Bytes written, or negative on error.
+
+### `processAppH2BufferTransport`
+
+```up
+func processAppH2BufferTransport(tagFd: int, sess: H2Session, rawBuf: str, engine: AppEngine, cancelHandle: int, reqCounter: List<int>, tlsConns: Map<int,TlsConn>) -> str
+```
+
+Processes buffered RFC 9113 HTTP/2 frames on `tagFd` (plaintext `h2c` or TLS `h2`) through `AppEngine`, replying to SETTINGS/PING/WINDOW_UPDATE and dispatching completed streams.
+
+| Parameter | Description |
+| --- | --- |
+| `tagFd` | Connected HTTP/2 client socket descriptor. |
+| `sess` | Per-connection H2Session state. |
+| `rawBuf` | Buffered raw bytes to parse. |
+| `engine` | Worker-local AppEngine instance. |
+| `cancelHandle` | Server cooperative cancellation handle. |
+| `reqCounter` | Single-element counter box incremented per completed HTTP/2 stream. |
+| `tlsConns` | Active TLS connection map (empty for plaintext `h2c`). |
+
+**Returns:** Remaining unconsumed bytes (or `"__CLOSE__"` to terminate the connection).
+
 ### `processAppH2Buffer`
 
 ```up
 func processAppH2Buffer(tagFd: int, sess: H2Session, rawBuf: str, engine: AppEngine, cancelHandle: int, reqCounter: List<int>) -> str
 ```
 
-Processes buffered RFC 9113 HTTP/2 frames on `tagFd` through `AppEngine`, replying to SETTINGS/PING/WINDOW_UPDATE and dispatching completed streams.
+Processes buffered RFC 9113 HTTP/2 frames on plaintext `tagFd` through `AppEngine`.
 
 | Parameter | Description |
 | --- | --- |
@@ -708,7 +920,7 @@ Processes buffered RFC 9113 HTTP/2 frames on `tagFd` through `AppEngine`, replyi
 func runAppWorkerLoop(listenFd: int, cfgJson: str, cancelHandle: int, reqCountHandle: int) -> int
 ```
 
-Worker event loop executing an `AppEngine` on a non-blocking `asyncio` (`epoll`) reactor with HTTP/1.1 Keep-Alive and RFC 9113 HTTP/2 (`h2c`).
+Worker event loop executing an `AppEngine` on a non-blocking `asyncio` (`epoll`) reactor with HTTP/1.1 Keep-Alive, RFC 9113 HTTP/2 (`h2c` and `h2` over TLS), and native TLS 1.2/1.3 HTTPS.
 
 | Parameter | Description |
 | --- | --- |

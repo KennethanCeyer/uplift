@@ -2,8 +2,11 @@
 
 import json
 import net
+import core.extensions
 import HttpRequest from protocol.http_parser
 import HttpResponse from protocol.http_codec
+import CookieOptions, MultipartForm, MultipartPart, BasicCredentials, parseCookieHeader, formatSetCookie, signCookieValue, verifySignedCookieValue, parseFormUrlEncoded, parseMultipartForm, decodeBasicAuth, acceptsMediaType from protocol.form
+import resolveClientIp, resolveScheme, resolveHost from middleware.web_security
 import sseEventGenerator, pumpSseSideStream from protocol.sse
 import serveStaticFileZeroCopy from runtime.static_files
 
@@ -110,6 +113,145 @@ class Context {
         return json.parse(this.req.body)
     }
 
+    ## Parses all incoming request cookies from the `Cookie` header.
+    ## @returns Map of cookie names to values.
+    func cookies() -> Map<str, str> {
+        return parseCookieHeader(this.req.headerOr("cookie", ""))
+    }
+
+    ## Returns the value of incoming request cookie `name`, or `fallback` when absent.
+    ## @param name Cookie name.
+    ## @param fallback Default value when cookie is missing.
+    ## @returns Cookie value or `fallback`.
+    func cookie(name: str, fallback: str) -> str {
+        cm = this.cookies()
+        if cm.has(name) { return cm[name] }
+        return fallback
+    }
+
+    ## Sets an outbound `Set-Cookie` header using structured `CookieOptions`.
+    ## @param name Cookie name.
+    ## @param val Cookie value.
+    ## @param opts Cookie attribute options (`Path`, `HttpOnly`, `Secure`, `SameSite`, `Max-Age`).
+    ## @returns This `Context` for fluent chaining.
+    func setCookie(name: str, val: str, opts: CookieOptions) -> Context {
+        this.res.header("Set-Cookie", formatSetCookie(name, val, opts))
+        return this
+    }
+
+    ## Expires an outbound cookie immediately (`Max-Age=0`).
+    ## @param name Cookie name to clear.
+    ## @param path Cookie path scope (defaults to `/` when empty).
+    ## @returns This `Context` for fluent chaining.
+    func clearCookie(name: str, path: str) -> Context {
+        p = path
+        if p == "" { p = "/" }
+        opts = CookieOptions().withPath(p).withMaxAge(0)
+        return this.setCookie(name, "", opts)
+    }
+
+    ## Sets an HMAC-SHA256 signed `Set-Cookie` header so tampering is detected on subsequent requests.
+    ## @param name Cookie name.
+    ## @param val Plain cookie value.
+    ## @param secret Server signing secret.
+    ## @param opts Cookie attribute options.
+    ## @returns This `Context` for fluent chaining.
+    func setSignedCookie(name: str, val: str, secret: str, opts: CookieOptions) -> Context {
+        return this.setCookie(name, signCookieValue(val, secret), opts)
+    }
+
+    ## Reads and verifies an HMAC-SHA256 signed incoming cookie, returning `fallback` when absent or tampered.
+    ## @param name Cookie name.
+    ## @param secret Server signing secret.
+    ## @param fallback Default value on missing or invalid signature.
+    ## @returns Verified plain cookie value or `fallback`.
+    func signedCookie(name: str, secret: str, fallback: str) -> str {
+        raw = this.cookie(name, "")
+        if raw == "" { return fallback }
+        verified = verifySignedCookieValue(raw, secret)
+        if verified == "" { return fallback }
+        return verified
+    }
+
+    ## Parses an `application/x-www-form-urlencoded` request body into a decoded field map.
+    ## @returns Map of form field keys to decoded values.
+    func formValues() -> Map<str, str> {
+        return parseFormUrlEncoded(this.req.body)
+    }
+
+    ## Returns a single URL-encoded form field value, or `fallback` when absent.
+    ## @param key Form field name.
+    ## @param fallback Default string value.
+    ## @returns Decoded form value or `fallback`.
+    func formValue(key: str, fallback: str) -> str {
+        fm = this.formValues()
+        if fm.has(key) { return fm[key] }
+        return fallback
+    }
+
+    ## Parses an RFC 7578 `multipart/form-data` request body into fields and uploaded files.
+    ## @returns Parsed `MultipartForm`.
+    func multipart() -> MultipartForm {
+        return parseMultipartForm(this.req.headerOr("content-type", ""), this.req.body)
+    }
+
+    ## Returns the first uploaded file part matching `name` from a `multipart/form-data` request, or `nil`.
+    ## @param name Form input field name.
+    ## @returns Matching `MultipartPart`, or `nil`.
+    func formFile(name: str) -> MultipartPart? {
+        return this.multipart().file(name)
+    }
+
+    ## Extracts the Bearer token from `Authorization: Bearer <token>`, or returns `""` when absent.
+    ## @returns Bearer token string.
+    func bearerToken() -> str {
+        auth = this.req.headerOr("authorization", "").trim()
+        if len(auth) < 7 { return "" }
+        if auth.readN(0, 7).toStr().toLower() != "bearer " { return "" }
+        return auth.readN(7, len(auth) - 7).toStr().trim()
+    }
+
+    ## Parses HTTP Basic authentication credentials from the `Authorization` header.
+    ## @returns Decoded `BasicCredentials` (`valid == true` on valid Basic auth).
+    func basicAuth() -> BasicCredentials {
+        return decodeBasicAuth(this.req.headerOr("authorization", ""))
+    }
+
+    ## Resolves the originating client IP address, honoring `X-Forwarded-For` / `X-Real-IP` when `useTrustProxy(true)` is active.
+    ## @returns Client IP address string.
+    func clientIp() -> str {
+        tp = this.config("__trust_proxy", "0") == "1"
+        return resolveClientIp(this.req, tp, this.local("client.ip", "127.0.0.1"))
+    }
+
+    ## Resolves the effective request URL scheme (`"https"` or `"http"`) from TLS state and optional trusted proxy headers.
+    ## @returns `"https"` or `"http"`.
+    func scheme() -> str {
+        tp = this.config("__trust_proxy", "0") == "1"
+        isTls = this.req.headerOr("x-uplift-tls", "") == "1" || this.local("tls.active", "") == "1"
+        return resolveScheme(this.req, tp, isTls)
+    }
+
+    ## Resolves the effective request authority host, honoring `X-Forwarded-Host` when `useTrustProxy(true)` is active.
+    ## @returns Host authority string.
+    func host() -> str {
+        tp = this.config("__trust_proxy", "0") == "1"
+        return resolveHost(this.req, tp)
+    }
+
+    ## Reports whether this request arrived over HTTPS (either native TLS termination or trusted proxy `X-Forwarded-Proto: https`).
+    ## @returns True if the effective scheme is `"https"`.
+    func isSecure() -> bool {
+        return this.scheme() == "https"
+    }
+
+    ## Reports whether the client's `Accept` header permits `mediaType`.
+    ## @param mediaType Target MIME type such as `application/json` or `text/html`.
+    ## @returns True if accepted.
+    func accepts(mediaType: str) -> bool {
+        return acceptsMediaType(this.req.headerOr("accept", ""), mediaType)
+    }
+
     ## Reads an application-level configuration value set via `UpliftApp.set(key, val)`.
     ## @param key Configuration key.
     ## @param fallback Fallback string when unset.
@@ -154,12 +296,73 @@ class Context {
         return this
     }
 
+    ## Sets the `Cache-Control` response header directive (for example `public, max-age=3600` or `no-store`).
+    ## @param directive Cache-Control directive string.
+    ## @returns This `Context` for fluent chaining.
+    func cacheControl(directive: str) -> Context {
+        this.res.header("Cache-Control", directive)
+        return this
+    }
+
     ## Sets an `application/json` response payload.
     ## @param payload Serialized JSON string.
     ## @returns This `Context` for fluent chaining.
     func json(payload: str) -> Context {
         this.res.json(payload)
         return this
+    }
+
+    ## Sets a `201 Created` JSON response payload.
+    ## @param payload Serialized JSON string.
+    ## @returns This `Context` for fluent chaining.
+    func created(payload: str) -> Context {
+        this.res.status(201).json(payload)
+        return this
+    }
+
+    ## Sets an RFC 9457 Problem Details (`application/problem+json`) structured error response.
+    ## @param statusCode HTTP error status code.
+    ## @param title Short human-readable summary of the problem type.
+    ## @param detail Specific explanation for this occurrence.
+    ## @returns This `Context` for fluent chaining.
+    func problem(statusCode: int, title: str, detail: str) -> Context {
+        p = json.object()
+        p.setStr("type", "about:blank")
+        p.setStr("title", title)
+        p.setInt("status", statusCode)
+        p.setStr("detail", detail)
+        p.setStr("instance", this.req.path)
+        this.res.status(statusCode).contentType("application/problem+json; charset=utf-8")
+        this.res.body = p.stringify()
+        return this
+    }
+
+    ## Sets a `400 Bad Request` RFC 9457 problem response.
+    ## @param detail Error detail explanation.
+    ## @returns This `Context` for fluent chaining.
+    func badRequest(detail: str) -> Context {
+        return this.problem(400, "Bad Request", detail)
+    }
+
+    ## Sets a `401 Unauthorized` RFC 9457 problem response.
+    ## @param detail Error detail explanation.
+    ## @returns This `Context` for fluent chaining.
+    func unauthorized(detail: str) -> Context {
+        return this.problem(401, "Unauthorized", detail)
+    }
+
+    ## Sets a `403 Forbidden` RFC 9457 problem response.
+    ## @param detail Error detail explanation.
+    ## @returns This `Context` for fluent chaining.
+    func forbidden(detail: str) -> Context {
+        return this.problem(403, "Forbidden", detail)
+    }
+
+    ## Sets a `404 Not Found` RFC 9457 problem response.
+    ## @param detail Error detail explanation.
+    ## @returns This `Context` for fluent chaining.
+    func notFound(detail: str) -> Context {
+        return this.problem(404, "Not Found", detail)
     }
 
     ## Sets a `text/plain` response payload.
@@ -198,6 +401,17 @@ class Context {
     ## @param filePath Readable filesystem path.
     ## @returns This `Context` for fluent chaining.
     func file(filePath: str) -> Context {
+        this.res.file(filePath, -1)
+        return this
+    }
+
+    ## Configures a browser attachment download with `Content-Disposition: attachment; filename="..."`.
+    ## @param filePath Readable filesystem path.
+    ## @param filename Suggested download filename presented by the browser.
+    ## @returns This `Context` for fluent chaining.
+    func download(filePath: str, filename: str) -> Context {
+        safeName = filename.replace("\"", "").replace("\r", "").replace("\n", "")
+        this.res.header("Content-Disposition", "attachment; filename=\"" + safeName + "\"")
         this.res.file(filePath, -1)
         return this
     }

@@ -1,4 +1,4 @@
-##! Composable HTTP middleware pipeline providing request IDs, CORS, security headers, rate limiting, body size limits, cooperative cancellation checks, and upquery request telemetry.
+##! Composable HTTP middleware pipeline providing request IDs, RFC-compliant CORS, customizable security headers, CSRF protection, gzip/deflate compression, rate limiting, body size limits, cooperative cancellation checks, and upquery request telemetry.
 
 import time
 import cancel
@@ -6,6 +6,8 @@ import RequestRecord from core.types
 import core.extensions
 import HttpRequest from protocol.http_parser
 import HttpResponse from protocol.http_codec
+import compressHttpResponse from protocol.compression
+import CorsConfig, SecurityHeadersConfig, corsForOrigin, applyCors, applySecurityHeaders, verifyCsrfRequest, resolveClientIp from middleware.web_security
 
 ## Fixed-window per-client rate limiter for abuse protection and backpressure.
 class RateLimiter {
@@ -81,12 +83,20 @@ class MiddlewareContext {
     }
 }
 
-## Composable HTTP middleware pipeline enforcing security, CORS, rate limits, cancellation, and structured telemetry.
+## Composable HTTP middleware pipeline enforcing security, CORS, CSRF, compression, rate limits, cancellation, and structured telemetry.
 class MiddlewarePipeline {
     enableCors: bool
     corsOrigin: str
+    corsConfig: CorsConfig
     enableSecurityHeaders: bool
+    secConfig: SecurityHeadersConfig
     enableRequestId: bool
+    enableCsrf: bool
+    csrfCookieName: str
+    csrfHeaderName: str
+    enableCompression: bool
+    compressMinBytes: int
+    trustProxy: bool
     maxBodyBytes: int
     enableRateLimit: bool
     limiter: RateLimiter
@@ -98,8 +108,18 @@ class MiddlewarePipeline {
     func init() {
         this.enableCors = false
         this.corsOrigin = "*"
+        this.corsConfig = corsForOrigin("")
         this.enableSecurityHeaders = true
+        this.secConfig = SecurityHeadersConfig()
+        this.secConfig.enableHsts = false
+        this.secConfig.permissionsPolicy = ""
         this.enableRequestId = true
+        this.enableCsrf = false
+        this.csrfCookieName = "uplift_csrf"
+        this.csrfHeaderName = "x-csrf-token"
+        this.enableCompression = false
+        this.compressMinBytes = 256
+        this.trustProxy = false
         this.maxBodyBytes = 1048576
         this.enableRateLimit = false
         this.limiter = RateLimiter(1000, 1000)
@@ -114,6 +134,53 @@ class MiddlewarePipeline {
     func withCors(origin: str) -> MiddlewarePipeline {
         this.enableCors = true
         this.corsOrigin = origin
+        this.corsConfig = corsForOrigin(origin)
+        return this
+    }
+
+    ## Enables full RFC-compliant CORS using an explicit `CorsConfig` allowlist, credentials, exposed headers, and preflight cache.
+    ## @param cfg Configured `CorsConfig` instance.
+    ## @returns This MiddlewarePipeline for fluent configuration.
+    func withCorsConfig(cfg: CorsConfig) -> MiddlewarePipeline {
+        this.enableCors = cfg.enabled
+        this.corsConfig = cfg
+        return this
+    }
+
+    ## Configures customizable security response headers (HSTS, CSP, X-Frame-Options, COOP/CORP, Referrer-Policy).
+    ## @param cfg Configured `SecurityHeadersConfig` instance.
+    ## @returns This MiddlewarePipeline for fluent configuration.
+    func withSecurityHeadersConfig(cfg: SecurityHeadersConfig) -> MiddlewarePipeline {
+        this.enableSecurityHeaders = cfg.enabled
+        this.secConfig = cfg
+        return this
+    }
+
+    ## Enables double-submit cookie CSRF protection for state-changing HTTP methods (`POST`, `PUT`, `PATCH`, `DELETE`).
+    ## @param cookieName CSRF cookie name (defaults to `uplift_csrf`).
+    ## @param headerName CSRF request header name (defaults to `x-csrf-token`).
+    ## @returns This MiddlewarePipeline for fluent configuration.
+    func withCsrf(cookieName: str, headerName: str) -> MiddlewarePipeline {
+        this.enableCsrf = true
+        if cookieName != "" { this.csrfCookieName = cookieName }
+        if headerName != "" { this.csrfHeaderName = headerName }
+        return this
+    }
+
+    ## Enables automatic `gzip` / `deflate` response compression for compressible responses >= `minBytes`.
+    ## @param minBytes Minimum response body byte length threshold.
+    ## @returns This MiddlewarePipeline for fluent configuration.
+    func withCompression(minBytes: int) -> MiddlewarePipeline {
+        this.enableCompression = true
+        if minBytes > 0 { this.compressMinBytes = minBytes }
+        return this
+    }
+
+    ## Enables trusting reverse-proxy headers (`X-Forwarded-For`, `X-Real-IP`) when resolving client keys for rate limiting.
+    ## @param enabled True when deployed behind a trusted proxy.
+    ## @returns This MiddlewarePipeline for fluent configuration.
+    func withTrustProxy(enabled: bool) -> MiddlewarePipeline {
+        this.trustProxy = enabled
         return this
     }
 
@@ -135,7 +202,7 @@ class MiddlewarePipeline {
         return this
     }
 
-    ## Executes all pre-handler middleware checks (request ID, cancellation, CORS preflight, body limit, rate limit).
+    ## Executes all pre-handler middleware checks (request ID, security headers, CORS preflight, CSRF, cancellation, body limit, rate limit).
     ## @param ctx Active MiddlewareContext for the request.
     ## @returns True if processing should continue to the route handler, false if aborted.
     func runBefore(ctx: MiddlewareContext) -> bool {
@@ -148,18 +215,19 @@ class MiddlewarePipeline {
         }
 
         if this.enableSecurityHeaders {
-            ctx.res.header("X-Content-Type-Options", "nosniff")
-            ctx.res.header("X-Frame-Options", "DENY")
-            ctx.res.header("Referrer-Policy", "no-referrer")
+            applySecurityHeaders(ctx.res, this.secConfig)
         }
 
         if this.enableCors {
-            ctx.res.cors(this.corsOrigin)
-            if ctx.req.method == "OPTIONS" {
+            if applyCors(ctx.req, ctx.res, this.corsConfig) {
                 ctx.aborted = true
-                ctx.res.noContent()
                 return false
             }
+        }
+
+        if this.enableCsrf && !verifyCsrfRequest(ctx.req, this.csrfCookieName, this.csrfHeaderName) {
+            ctx.abortJson(403, "invalid or missing csrf token")
+            return false
         }
 
         if ctx.req.cancelHandle != 0 && cancel.isCancelled(ctx.req.cancelHandle) {
@@ -176,22 +244,29 @@ class MiddlewarePipeline {
         }
 
         if this.enableRateLimit {
-            if !this.limiter.allow(ctx.clientKey) {
+            effKey = ctx.clientKey
+            if this.trustProxy {
+                effKey = resolveClientIp(ctx.req, true, ctx.clientKey)
+            }
+            if !this.limiter.allow(effKey) {
                 ctx.res.header("X-RateLimit-Remaining", "0")
                 ctx.abortJson(429, "rate limit exceeded")
                 return false
             }
-            ctx.res.header("X-RateLimit-Remaining", str(this.limiter.remaining(ctx.clientKey)))
+            ctx.res.header("X-RateLimit-Remaining", str(this.limiter.remaining(effKey)))
         }
 
         return true
     }
 
-    ## Records structured request completion telemetry and latency in microseconds.
+    ## Applies optional response compression and records structured request completion telemetry and latency in microseconds.
     ## @param ctx Completed MiddlewareContext.
     ## @param bytesSent Total response payload bytes written.
     ## @returns Recorded RequestRecord entry.
     func runAfter(ctx: MiddlewareContext, bytesSent: int) -> RequestRecord {
+        if this.enableCompression {
+            compressHttpResponse(ctx.req, ctx.res, this.compressMinBytes)
+        }
         elapsed = time.nowUs() - ctx.startUs
         if elapsed < 0 { elapsed = 0 }
         wasCancelled = ctx.req.cancelHandle != 0 && cancel.isCancelled(ctx.req.cancelHandle)

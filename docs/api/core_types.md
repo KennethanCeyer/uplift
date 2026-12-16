@@ -103,6 +103,11 @@ Immutable runtime configuration for an uplift server instance.
 | `enableHttp3` | `enableHttp3: bool` |
 | `http3Port` | `http3Port: int` |
 | `staticRoot` | `staticRoot: str` |
+| `tlsCertFile` | `tlsCertFile: str` |
+| `tlsKeyFile` | `tlsKeyFile: str` |
+| `tlsCaFile` | `tlsCaFile: str` |
+| `tlsMinVersion` | `tlsMinVersion: str` |
+| `corsOrigin` | `corsOrigin: str` |
 
 #### `init`
 

@@ -1,0 +1,427 @@
+##! HTTP Cookie parsing and HMAC-SHA256 signed cookies, URL-encoded form parsing, RFC 7578 multipart/form-data file upload parsing, HTTP Basic Auth decoding, and Accept header content negotiation.
+
+import crypto
+import parseQueryString from protocol.http_parser
+
+## Attributes configuring an outbound HTTP `Set-Cookie` header (RFC 6265bis).
+class CookieOptions {
+    path: str
+    domain: str
+    maxAge: int
+    hasMaxAge: bool
+    httpOnly: bool
+    secure: bool
+    sameSite: str
+
+    ## Initializes secure-by-default cookie attributes (`Path=/`, `HttpOnly`, `SameSite=Lax`).
+    func init() {
+        this.path = "/"
+        this.domain = ""
+        this.maxAge = 0
+        this.hasMaxAge = false
+        this.httpOnly = true
+        this.secure = false
+        this.sameSite = "Lax"
+    }
+
+    ## Sets the cookie `Path` scope.
+    ## @param p URL path prefix such as `/` or `/api`.
+    ## @returns This `CookieOptions` for fluent chaining.
+    func withPath(p: str) -> CookieOptions {
+        this.path = p
+        return this
+    }
+
+    ## Sets the cookie `Domain` scope.
+    ## @param d Target cookie domain such as `example.com`.
+    ## @returns This `CookieOptions` for fluent chaining.
+    func withDomain(d: str) -> CookieOptions {
+        this.domain = d
+        return this
+    }
+
+    ## Sets the cookie `Max-Age` lifetime in seconds (use `0` to expire immediately).
+    ## @param seconds Cookie lifetime in seconds.
+    ## @returns This `CookieOptions` for fluent chaining.
+    func withMaxAge(seconds: int) -> CookieOptions {
+        this.maxAge = seconds
+        this.hasMaxAge = true
+        return this
+    }
+
+    ## Enables or disables the `HttpOnly` attribute (blocks browser JS access when true).
+    ## @param enabled True to include `HttpOnly`.
+    ## @returns This `CookieOptions` for fluent chaining.
+    func withHttpOnly(enabled: bool) -> CookieOptions {
+        this.httpOnly = enabled
+        return this
+    }
+
+    ## Enables or disables the `Secure` attribute (restricts transmission to HTTPS).
+    ## @param enabled True to include `Secure`.
+    ## @returns This `CookieOptions` for fluent chaining.
+    func withSecure(enabled: bool) -> CookieOptions {
+        this.secure = enabled
+        return this
+    }
+
+    ## Sets the `SameSite` policy (`Strict`, `Lax`, or `None`). Setting `None` automatically enables `Secure`.
+    ## @param mode SameSite directive value.
+    ## @returns This `CookieOptions` for fluent chaining.
+    func withSameSite(mode: str) -> CookieOptions {
+        this.sameSite = mode
+        if mode.toLower() == "none" {
+            this.secure = true
+        }
+        return this
+    }
+
+    ## Formats configured attributes into a `Set-Cookie` attribute suffix string.
+    ## @returns Semicolon-delimited attribute string (for example `Path=/; Max-Age=3600; HttpOnly; SameSite=Lax`).
+    func toAttributes() -> str {
+        parts = List<str>()
+        if this.path != "" { parts.push("Path=" + this.path) }
+        if this.domain != "" { parts.push("Domain=" + this.domain) }
+        if this.hasMaxAge { parts.push("Max-Age=" + str(this.maxAge)) }
+        if this.httpOnly { parts.push("HttpOnly") }
+        if this.secure { parts.push("Secure") }
+        if this.sameSite != "" { parts.push("SameSite=" + this.sameSite) }
+        return parts.join("; ")
+    }
+}
+
+## Parses an incoming HTTP `Cookie` request header (`a=1; session=xyz`) into a key-value map.
+## @param raw Raw value of the `Cookie` request header.
+## @returns Map of cookie names to raw cookie values.
+func parseCookieHeader(raw: str) -> Map<str, str> {
+    out = Map<str, str>()
+    if raw.trim() == "" { return out }
+    pairs = raw.split(";")
+    for i in range(len(pairs)) {
+        seg = pairs[i].trim()
+        if seg == "" { continue }
+        eq = seg.indexOf("=")
+        if eq <= 0 { continue }
+        k = seg.readN(0, eq).toStr().trim()
+        v = seg.readN(eq + 1, len(seg) - eq - 1).toStr().trim()
+        if len(v) >= 2 && v.startsWith("\"") && v.endsWith("\"") {
+            v = v.readN(1, len(v) - 2).toStr()
+        }
+        if k != "" { out[k] = v }
+    }
+    return out
+}
+
+## Formats a complete `Set-Cookie` header value from `name`, `val`, and `opts`.
+## @param name Cookie name.
+## @param val Cookie value.
+## @param opts Cookie attribute options.
+## @returns Formatted `Set-Cookie` header value string.
+func formatSetCookie(name: str, val: str, opts: CookieOptions) -> str {
+    attrs = opts.toAttributes()
+    if attrs == "" { return name + "=" + val }
+    return name + "=" + val + "; " + attrs
+}
+
+## Signs a cookie value using HMAC-SHA256 so tampering can be detected on subsequent requests.
+## @param val Plain cookie value string.
+## @param secret Server signing secret key.
+## @returns Signed cookie string formatted as `<val>.<hmac_hex>`.
+func signCookieValue(val: str, secret: str) -> str {
+    sig = crypto.hmacSha256(secret, val)
+    return val + "." + sig
+}
+
+## Verifies a cookie signed with `signCookieValue` using constant-time MAC comparison.
+## @param signedVal Incoming signed cookie string (`<val>.<hmac_hex>`).
+## @param secret Server signing secret key.
+## @returns Original unsigned cookie value on success, or `""` when missing or tampered.
+func verifySignedCookieValue(signedVal: str, secret: str) -> str {
+    dot = signedVal.lastIndexOf(".")
+    if dot <= 0 || dot + 1 >= len(signedVal) { return "" }
+    val = signedVal.readN(0, dot).toStr()
+    sig = signedVal.readN(dot + 1, len(signedVal) - dot - 1).toStr()
+    expected = crypto.hmacSha256(secret, val)
+    if !crypto.constEq(sig, expected) { return "" }
+    return val
+}
+
+## Parses an `application/x-www-form-urlencoded` HTTP request body into a decoded key-value map.
+## @param body Raw URL-encoded form payload.
+## @returns Map of decoded field names to decoded values.
+func parseFormUrlEncoded(body: str) -> Map<str, str> {
+    return parseQueryString(body)
+}
+
+## Single file or field part parsed from an RFC 7578 `multipart/form-data` payload.
+class MultipartPart {
+    name: str
+    filename: str
+    contentType: str
+    data: str
+    headers: Map<str, str>
+
+    ## Initializes a multipart part descriptor.
+    ## @param name Form field name from `Content-Disposition`.
+    ## @param filename Original uploaded filename (empty for plain text fields).
+    ## @param contentType Part `Content-Type` header (defaults to `text/plain`).
+    ## @param data Raw binary-safe part payload bytes.
+    ## @param headers Lowercased per-part headers map.
+    func init(name: str, filename: str, contentType: str, data: str, headers: Map<str, str>) {
+        this.name = name
+        this.filename = filename
+        this.contentType = contentType
+        this.data = data
+        this.headers = headers
+    }
+
+    ## Returns the byte length of this part's payload data.
+    ## @returns Payload size in bytes.
+    func size() -> int {
+        return len(this.data)
+    }
+
+    ## Reports whether this part represents an uploaded file (`filename != ""`).
+    ## @returns True if this part includes a filename parameter.
+    func isFile() -> bool {
+        return this.filename != ""
+    }
+}
+
+## Parsed `multipart/form-data` submission containing text fields and uploaded files.
+class MultipartForm {
+    valid: bool
+    fields: Map<str, str>
+    files: List<MultipartPart>
+
+    ## Initializes an empty multipart form container.
+    func init() {
+        this.valid = false
+        this.fields = Map<str, str>()
+        this.files = List<MultipartPart>()
+    }
+
+    ## Looks up a text form field by name, returning `fallback` when absent.
+    ## @param name Form field name.
+    ## @param fallback Fallback string when field is missing.
+    ## @returns Field value or `fallback`.
+    func field(name: str, fallback: str) -> str {
+        if this.fields.has(name) { return this.fields[name] }
+        return fallback
+    }
+
+    ## Returns the first uploaded file matching form field `name`, or `nil` when absent.
+    ## @param name Upload input field name.
+    ## @returns Matching `MultipartPart`, or `nil`.
+    func file(name: str) -> MultipartPart? {
+        for i in range(len(this.files)) {
+            if this.files[i].name == name {
+                return this.files[i]
+            }
+        }
+        return nil
+    }
+
+    ## Returns the total number of uploaded files in this submission.
+    ## @returns File count.
+    func fileCount() -> int {
+        return len(this.files)
+    }
+}
+
+## Extracts the boundary token from a `Content-Type: multipart/form-data; boundary=...` header.
+## @param contentType Request `Content-Type` header value.
+## @returns Unquoted boundary token string, or `""` when missing.
+func extractMultipartBoundary(contentType: str) -> str {
+    parts = contentType.split(";")
+    for i in range(len(parts)) {
+        seg = parts[i].trim()
+        low = seg.toLower()
+        if low.startsWith("boundary=") {
+            b = seg.readN(9, len(seg) - 9).toStr().trim()
+            if len(b) >= 2 && b.startsWith("\"") && b.endsWith("\"") {
+                b = b.readN(1, len(b) - 2).toStr()
+            }
+            return b
+        }
+    }
+    return ""
+}
+
+## Extracts a named parameter such as `name` or `filename` from a `Content-Disposition` header value.
+## @param disposition Raw `Content-Disposition` header value.
+## @param paramName Parameter key (`name` or `filename`).
+## @returns Extracted unquoted parameter string, or `""` when absent.
+func extractDispositionParam(disposition: str, paramName: str) -> str {
+    prefix = paramName.toLower() + "="
+    parts = disposition.split(";")
+    for i in range(len(parts)) {
+        seg = parts[i].trim()
+        low = seg.toLower()
+        if low.startsWith(prefix) {
+            v = seg.readN(len(prefix), len(seg) - len(prefix)).toStr().trim()
+            if len(v) >= 2 && v.startsWith("\"") && v.endsWith("\"") {
+                v = v.readN(1, len(v) - 2).toStr()
+            }
+            return v
+        }
+    }
+    return ""
+}
+
+## Finds the next byte offset of `needle` inside `hay` starting at `startPos`, or `-1` if absent.
+## @param hay Source byte string.
+## @param needle Substring delimiter to search for.
+## @param startPos Starting byte index.
+## @returns Match byte index, or `-1`.
+func findBytesFrom(hay: str, needle: str, startPos: int) -> int {
+    hn = len(hay)
+    nn = len(needle)
+    if nn == 0 || startPos < 0 || startPos + nn > hn { return -1 }
+    sp = hay.readN(0, hn)
+    firstByte = needle.byteAt(0)
+    pos = startPos
+    while pos + nn <= hn {
+        idx = sp.indexOfByte(firstByte, pos)
+        if idx < 0 || idx + nn > hn { return -1 }
+        if sp.readN(idx, nn).eqStr(needle) { return idx }
+        pos = idx + 1
+    }
+    return -1
+}
+
+## Parses an RFC 7578 `multipart/form-data` request payload into text fields and binary-safe file uploads.
+## @param contentType Value of the request `Content-Type` header containing `boundary=...`.
+## @param body Raw HTTP request body bytes.
+## @returns Parsed `MultipartForm` (`valid == true` when boundary framing succeeded).
+func parseMultipartForm(contentType: str, body: str) -> MultipartForm {
+    form = MultipartForm()
+    boundary = extractMultipartBoundary(contentType)
+    if boundary == "" { return form }
+    delim = "--" + boundary
+    first = findBytesFrom(body, delim, 0)
+    if first < 0 { return form }
+
+    pos = first + len(delim)
+    bn = len(body)
+    sp = body.readN(0, bn)
+    form.valid = true
+
+    while pos < bn {
+        # Terminating boundary "--boundary--"
+        if pos + 1 < bn && sp.byteAt(pos) == 45 && sp.byteAt(pos + 1) == 45 {
+            break
+        }
+        # Skip CRLF following boundary line
+        if pos + 1 < bn && sp.byteAt(pos) == 13 && sp.byteAt(pos + 1) == 10 {
+            pos += 2
+        } else if pos < bn && sp.byteAt(pos) == 10 {
+            pos += 1
+        }
+        nextBound = findBytesFrom(body, delim, pos)
+        if nextBound < 0 { break }
+
+        partEnd = nextBound
+        if partEnd >= pos + 2 && sp.byteAt(partEnd - 2) == 13 && sp.byteAt(partEnd - 1) == 10 {
+            partEnd -= 2
+        } else if partEnd >= pos + 1 && sp.byteAt(partEnd - 1) == 10 {
+            partEnd -= 1
+        }
+
+        hdrEnd = findBytesFrom(body, "\r\n\r\n", pos)
+        sepLen = 4
+        if hdrEnd < 0 || hdrEnd >= partEnd {
+            hdrEnd = findBytesFrom(body, "\n\n", pos)
+            sepLen = 2
+        }
+        if hdrEnd >= pos && hdrEnd < partEnd {
+            hdrRaw = sp.readN(pos, hdrEnd - pos).toStr()
+            dataStart = hdrEnd + sepLen
+            partData = ""
+            if dataStart <= partEnd {
+                partData = sp.readN(dataStart, partEnd - dataStart).toStr()
+            }
+            partHdrs = Map<str, str>()
+            hLines = hdrRaw.split("\n")
+            for li in range(len(hLines)) {
+                ln = hLines[li].trim()
+                col = ln.indexOf(":")
+                if col > 0 {
+                    hk = ln.readN(0, col).toStr().trim().toLower()
+                    hv = ln.readN(col + 1, len(ln) - col - 1).toStr().trim()
+                    partHdrs[hk] = hv
+                }
+            }
+            disp = ""
+            if partHdrs.has("content-disposition") { disp = partHdrs["content-disposition"] }
+            pName = extractDispositionParam(disp, "name")
+            pFile = extractDispositionParam(disp, "filename")
+            pCt = "text/plain"
+            if partHdrs.has("content-type") { pCt = partHdrs["content-type"] }
+            if pFile != "" {
+                form.files.push(MultipartPart(pName, pFile, pCt, partData, partHdrs))
+            } else if pName != "" {
+                form.fields[pName] = partData
+            }
+        }
+        pos = nextBound + len(delim)
+    }
+    return form
+}
+
+## Decoded HTTP Basic authentication credentials extracted from an `Authorization: Basic ...` header.
+class BasicCredentials {
+    username: str
+    password: str
+    valid: bool
+
+    ## Initializes Basic authentication credentials.
+    ## @param username Decoded username.
+    ## @param password Decoded password.
+    ## @param valid True when the header was valid RFC 7617 Basic auth.
+    func init(username: str, password: str, valid: bool) {
+        this.username = username
+        this.password = password
+        this.valid = valid
+    }
+}
+
+## Decodes an RFC 7617 `Authorization: Basic <base64>` header into a structured `BasicCredentials` object.
+## @param authHeader Raw value of the `Authorization` header.
+## @returns `BasicCredentials` with `valid == true` on successful decode.
+func decodeBasicAuth(authHeader: str) -> BasicCredentials {
+    trimmed = authHeader.trim()
+    if len(trimmed) < 7 { return BasicCredentials("", "", false) }
+    pfx = trimmed.readN(0, 6).toStr().toLower()
+    if pfx != "basic " { return BasicCredentials("", "", false) }
+    b64 = trimmed.readN(6, len(trimmed) - 6).toStr().trim()
+    if b64 == "" { return BasicCredentials("", "", false) }
+    decoded = crypto.base64Decode(b64)
+    col = decoded.indexOf(":")
+    if col < 0 { return BasicCredentials("", "", false) }
+    u = decoded.readN(0, col).toStr()
+    p = decoded.readN(col + 1, len(decoded) - col - 1).toStr()
+    return BasicCredentials(u, p, true)
+}
+
+## Reports whether an HTTP `Accept` header permits `mediaType` (supporting wildcards like `*/*` and `text/*`).
+## @param acceptHeader Value of the request `Accept` header (empty means any media type is accepted).
+## @param mediaType Target MIME type such as `application/json` or `text/html`.
+## @returns True if the client accepts `mediaType`.
+func acceptsMediaType(acceptHeader: str, mediaType: str) -> bool {
+    if acceptHeader.trim() == "" { return true }
+    target = mediaType.toLower().trim()
+    slash = target.indexOf("/")
+    targetType = target
+    if slash > 0 { targetType = target.readN(0, slash).toStr() }
+    items = acceptHeader.split(",")
+    for i in range(len(items)) {
+        tok = items[i].trim().toLower()
+        semi = tok.indexOf(";")
+        if semi >= 0 { tok = tok.readN(0, semi).toStr().trim() }
+        if tok == "*/*" || tok == target || tok == targetType + "/*" {
+            return true
+        }
+    }
+    return false
+}

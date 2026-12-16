@@ -1,0 +1,153 @@
+##! Example 08: Native TLS 1.2 / 1.3 HTTPS server with ALPN (h2 and http/1.1), CORS, gzip compression, and live loopback verification.
+##! Run self-test: UP_PATH=src up run examples/08_https_tls_alpn.up
+##! Run live server: UP_PATH=src up run examples/08_https_tls_alpn.up -- --serve
+
+import file
+import os
+import time
+import TlsConfig, tlsAvailable, tlsConnect from protocol.tls
+import CorsConfig from middleware.web_security
+import Context from app.context
+import UpliftApp, runAppWorkerLoop from app.app
+
+## Self-signed localhost development certificate (SAN: localhost, 127.0.0.1).
+## Replace with Let's Encrypt or your CA-issued PEM files in production.
+func devLocalhostCertPem() -> str {
+    return """-----BEGIN CERTIFICATE-----
+MIIDJTCCAg2gAwIBAgIULnwfywlHiK+wl8h191FT/wuBk9EwDQYJKoZIhvcNAQEL
+BQAwFDESMBAGA1UEAwwJbG9jYWxob3N0MB4XDTI2MTIxNjEwMDMwM1oXDTM2MTIx
+MzEwMDMwM1owFDESMBAGA1UEAwwJbG9jYWxob3N0MIIBIjANBgkqhkiG9w0BAQEF
+AAOCAQ8AMIIBCgKCAQEA10ku38l9GSxjhalA+x+rTmAWmmb5BILVlOlHeXSp+f5f
+kmItlsK4CsXJI7ZhHLoqUaw6w4jZx7fUn9+L9KIBD7+f05g/VD55uoQADGZOOu3x
+gsZR63dAG/rF3Phh2Pl7adFhZBWqgoUQXnHD/4iFSkFllIUmkWw4Ds+iGP1M1utU
+vCrb12XKz4L/W4KBXOaxoYGLvW7Umm7n3/DD0UhmSbPdYTBseuCnI1P+FcSDDfPK
+CxGxmJIdp4HaXYhy4ERVu9w0/ttP+/HXpUecJxlXWAYEGdAbUzjk7v9Sv6bJk8cO
+vtrAY5RLepmKCY3J+T3Wbm4V+Kg2IXh0rYu3iCmQQQIDAQABo28wbTAdBgNVHQ4E
+FgQUB3FBzorPQyLy52EcZtcsz2ZjoeAwHwYDVR0jBBgwFoAUB3FBzorPQyLy52Ec
+Ztcsz2ZjoeAwDwYDVR0TAQH/BAUwAwEB/zAaBgNVHREEEzARgglsb2NhbGhvc3SH
+BH8AAAEwDQYJKoZIhvcNAQELBQADggEBAJmPeT9aQo2lncK/+W2kzq8BuMsOvI9C
+j0iF8V9v3E/HMe3hhhfuaX0DXT0jtEY6ZJ/SDJSR9Z7OpUJ3M0esCYIo0NOGq21U
+CAuwHXsYNhU6yWYfhtFlk+vWU2b4ZrGTpRDPVi8rXKnzEQwWgqkzZBXIDHdetIBj
+FJOb0AZSgXiNGyl3He1RJaNme10gbh0RLtR6CAfCL7xOfLhixd/ioglR5A8dMazd
+8ggOXlejJFlG/OO8r3vyehYZFvSntw+BrVmGGBZth7D2vsS6HJ6zQp7DvJ/J/1wi
+5UI7c+/YDaycUGzqJkoQcWhGWsNeIgO9CDfbu7lzAdUxAIAYQWw/N7o=
+-----END CERTIFICATE-----
+"""
+}
+
+## Matching localhost development private key (do not use in production).
+func devLocalhostKeyPem() -> str {
+    return """-----BEGIN PRIVATE KEY-----
+MIIEvgIBADANBgkqhkiG9w0BAQEFAASCBKgwggSkAgEAAoIBAQDXSS7fyX0ZLGOF
+qUD7H6tOYBaaZvkEgtWU6Ud5dKn5/l+SYi2WwrgKxckjtmEcuipRrDrDiNnHt9Sf
+34v0ogEPv5/TmD9UPnm6hAAMZk467fGCxlHrd0Ab+sXc+GHY+Xtp0WFkFaqChRBe
+ccP/iIVKQWWUhSaRbDgOz6IY/UzW61S8KtvXZcrPgv9bgoFc5rGhgYu9btSabuff
+8MPRSGZJs91hMGx64KcjU/4VxIMN88oLEbGYkh2ngdpdiHLgRFW73DT+20/78del
+R5wnGVdYBgQZ0BtTOOTu/1K/psmTxw6+2sBjlEt6mYoJjcn5PdZubhX4qDYheHSt
+i7eIKZBBAgMBAAECggEAAhAWvJzGq88sS5R7caKQNK60lb16Ci0+opv9AA62Vp2d
+lOKHYj0GuF30fUjU/7JwF47wY9VxxIVcMn1Y5v7WxrPS4kMwm2gTOJaFZXkFG7EC
+LAMWZ6ypgOEhbGp1/c83a7xOmA/h9bjknxqNBrO0NwHHGV4QoGLoizoJqR6TegFU
+EO318eCdLS/elrHJDAOCUK5P6YpOs6T7qTbHeCy4gQi3jux3DC6pGUdSwdEBwXYk
+VZBziVtNToPyOsjEG9W/iEuBzi+mav9QNSUm0YOPqZGkz9i8RkeMkFSaQw07vpAL
+NbcKG+U0RWnDEhOc8wPXhV/IDrWaluM0vlsL8/ziAQKBgQD6x+0zxOhX9viuTvOh
+KY55/1POUCETFEQNwSoNgmpMkX7pPH0UwApMMbcvq9NGkxwcB/DZKaQwl7ArnS/f
+bkf7g1gx8A8onOaZgIfktlCEdCCaFMySV8QYE1sGtYEizswI1hDz0BEBZSaKnem+
+H9QaaXtmh29jTxh932CAst9zAQKBgQDbxCasvLdxOEwJGIiciK0lEjIvrxPLZ3Db
+vzqeHzIBnVAW4KZCGhG/MK3moCfpAsoBHfS2hcyFK1XOTWL6DxIto/UIsvbDXrHh
+gZaE6Xa47ND9iLVD5xTO8gVcF5oVlY+1jsv8Uy2ctxmMNOaZfFJRPPEvORo6lqI0
++XDwXqZdQQKBgQDXmYA1TKkPzxUXDmtn98k02y0ap0r4Eyk6xgG4YZGvyDpanJVQ
+fJWd0fQSeN+HwjudYbpPiPxOhmp/5IBez3n1IoN1U1RE7zdVaunp2E+6v/ezYARM
+IEZHCITubKbb3PwO8LLcWdn04BhVfdORj92S43Kiv/ckYsDEnoFhw+ZVAQKBgCDw
+ipdzhc9bj9IBMmC7/6/BxXHuPPpM29akGAYhSN6DFMEJFQJtY+GTS015DeJX/60h
+L0+4SEphj2/nm4E9hwz+OTj/kgsAg4r4YHY1hAz9uel2dyzhUvYdwn3mL7syeqLM
+73g3g2us6hBg0XuJ7dCtYL0iQvMrJs7n4Gy20xrBAoGBAPTdXGeLWCIIMgzuZ3xT
+zB0ZuiJNmFjiEWERdW6fOHRKO7d+EhkNNiGc49gQyv1F3uHhAO9tZm9NWcp4HFcb
+c0+XJiB0VJVRDirs8aJYE9qMSDEzzKhIOpAMGS5Ga2I99VMPrBMSkQj8vKZ9BtdU
+QTNgg4YczF3OZg4GREBFgUS7
+-----END PRIVATE KEY-----
+"""
+}
+
+@route.group("/api", tag = "https-demo")
+class SecureApiRoutes {
+    @get("/status")
+    func status(c: Context) -> nil {
+        c.json("{\"ok\":true,\"scheme\":\"" + c.scheme() + "\",\"secure\":" + str(c.isSecure()) + ",\"host\":\"" + c.host() + "\"}")
+    }
+}
+
+func main() {
+    if !tlsAvailable() {
+        print("OpenSSL libssl not available on this host; skipping live TLS demo.")
+        return
+    }
+
+    tmpDir = file.tempDir().replace("\\", "/") + "/uplift_ex08_" + str(os.pid())
+    file.mkdirAll(tmpDir)
+    certPath = tmpDir + "/cert.pem"
+    keyPath = tmpDir + "/key.pem"
+    file.writeAll(certPath, devLocalhostCertPem())
+    file.writeAll(keyPath, devLocalhostKeyPem())
+    out {
+        if file.exists(certPath) { file.remove(certPath) }
+        if file.exists(keyPath) { file.remove(keyPath) }
+    }
+
+    tlsCfg = TlsConfig(certPath, keyPath)
+        .withMinVersion("1.2")
+        .withAlpn(["h2", "http/1.1"])
+
+    corsCfg = CorsConfig()
+        .allowOrigin("https://app.example.com")
+        .withCredentials(true)
+
+    args = os.args()
+    serveMode = false
+    for i in range(1, len(args)) {
+        if args[i] == "--serve" { serveMode = true }
+    }
+
+    with UpliftApp() as app {
+        app.workers(1)
+            .useTlsConfig(tlsCfg)
+            .useCorsConfig(corsCfg)
+            .useSecurityHeaders()
+            .useCompression(128)
+            .useRequestId()
+            .useHealthChecks("/healthz", "/readyz")
+            .useOpenApi("/openapi.json", "/docs")
+
+        if serveMode {
+            port = app.bind("127.0.0.1", 8443)
+            print("HTTPS listening on https://127.0.0.1:" + str(port))
+            print("Try: curl -k https://127.0.0.1:" + str(port) + "/api/status")
+            print("Try: curl -k --http2 https://127.0.0.1:" + str(port) + "/healthz")
+            app.serveBlocking(true)
+            return
+        }
+
+        port = app.bind("127.0.0.1", 0)
+        wf = up runAppWorkerLoop(app.primaryListenFd, app.buildConfigJson(), app.cancelHandle, app.reqCountHandle)
+        time.sleepMs(20)
+
+        cliOpt = tlsConnect("127.0.0.1", port, ["http/1.1"], false, certPath)
+        if cliOpt != nil {
+            with cliOpt.expect("tls") as cli {
+                print("Negotiated:", cli.tlsVersion(), "ALPN:", cli.alpnProtocol(), "Cipher:", cli.cipherName(), "Verified:", cli.peerVerified())
+                cli.writeAll("GET /api/status HTTP/1.1\r\nHost: localhost\r\nOrigin: https://app.example.com\r\nConnection: close\r\n\r\n")
+                resp = ""
+                for _ in range(50) {
+                    chunk = cli.read(8192)
+                    if cli.lastStatus() > 0 { resp = resp + chunk }
+                    else if cli.lastStatus() == 0 || cli.lastStatus() == -1 { break }
+                    else { time.sleepMs(2) }
+                }
+                print("HTTPS Response:\n" + resp)
+            }
+        }
+
+        app.stop("example_done")
+        handled = down wf
+        print("Handled HTTPS requests:", handled)
+    }
+}

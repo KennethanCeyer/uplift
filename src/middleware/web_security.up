@@ -1,0 +1,548 @@
+##! Production web security middleware: RFC-compliant CORS allowlists and preflight handling, customizable security headers (CSP, HSTS, COOP/CORP), CSRF double-submit protection, and Trust Proxy / HTTPS redirect helpers.
+
+import crypto
+import json
+import HttpRequest from protocol.http_parser
+import HttpResponse from protocol.http_codec
+import parseCookieHeader from protocol.form
+
+## Production CORS policy supporting multiple allowed origins, wildcard subdomains, credentials, exposed headers, and preflight caching.
+class CorsConfig {
+    enabled: bool
+    allowedOrigins: List<str>
+    allowedMethods: List<str>
+    allowedHeaders: List<str>
+    exposedHeaders: List<str>
+    allowCredentials: bool
+    maxAgeSeconds: int
+    allowPrivateNetwork: bool
+
+    ## Initializes a CORS configuration with standard REST methods and headers.
+    func init() {
+        this.enabled = true
+        this.allowedOrigins = List<str>()
+        this.allowedMethods = ["GET", "POST", "PUT", "DELETE", "PATCH", "HEAD", "OPTIONS"]
+        this.allowedHeaders = ["Content-Type", "Authorization", "X-Request-Id", "X-CSRF-Token"]
+        this.exposedHeaders = List<str>()
+        this.allowCredentials = false
+        this.maxAgeSeconds = 86400
+        this.allowPrivateNetwork = false
+    }
+
+    ## Adds an allowed origin (`*`, exact origin such as `https://app.example.com`, or subdomain wildcard `https://*.example.com`).
+    ## @param origin Origin pattern to allow.
+    ## @returns This `CorsConfig` for fluent chaining.
+    func allowOrigin(origin: str) -> CorsConfig {
+        if origin != "" { this.allowedOrigins.push(origin) }
+        return this
+    }
+
+    ## Replaces the allowed origins list with `origins`.
+    ## @param origins List of allowed origin strings or patterns.
+    ## @returns This `CorsConfig` for fluent chaining.
+    func withOrigins(origins: List<str>) -> CorsConfig {
+        this.allowedOrigins = origins
+        return this
+    }
+
+    ## Replaces the allowed HTTP methods advertised in `Access-Control-Allow-Methods`.
+    ## @param methods List of uppercase HTTP method verbs.
+    ## @returns This `CorsConfig` for fluent chaining.
+    func withMethods(methods: List<str>) -> CorsConfig {
+        this.allowedMethods = methods
+        return this
+    }
+
+    ## Replaces the allowed request headers advertised in `Access-Control-Allow-Headers` (pass `["*"]` to reflect requested headers).
+    ## @param headers List of header names.
+    ## @returns This `CorsConfig` for fluent chaining.
+    func withHeaders(headers: List<str>) -> CorsConfig {
+        this.allowedHeaders = headers
+        return this
+    }
+
+    ## Configures response headers exposed to browser JavaScript via `Access-Control-Expose-Headers`.
+    ## @param headers List of response header names.
+    ## @returns This `CorsConfig` for fluent chaining.
+    func withExposedHeaders(headers: List<str>) -> CorsConfig {
+        this.exposedHeaders = headers
+        return this
+    }
+
+    ## Enables or disables `Access-Control-Allow-Credentials: true` (automatically reflects matched `Origin` instead of `*`).
+    ## @param enabled True to allow cookies and Authorization headers cross-origin.
+    ## @returns This `CorsConfig` for fluent chaining.
+    func withCredentials(enabled: bool) -> CorsConfig {
+        this.allowCredentials = enabled
+        return this
+    }
+
+    ## Sets the `Access-Control-Max-Age` preflight cache duration in seconds.
+    ## @param seconds Cache lifetime in seconds (`0` omits the header).
+    ## @returns This `CorsConfig` for fluent chaining.
+    func withMaxAge(seconds: int) -> CorsConfig {
+        this.maxAgeSeconds = seconds
+        return this
+    }
+
+    ## Enables `Access-Control-Allow-Private-Network: true` when requested by Private Network Access preflights.
+    ## @param enabled True to permit private network access preflights.
+    ## @returns This `CorsConfig` for fluent chaining.
+    func withPrivateNetwork(enabled: bool) -> CorsConfig {
+        this.allowPrivateNetwork = enabled
+        return this
+    }
+
+    ## Checks whether `origin` matches any configured exact origin, wildcard `*`, or subdomain wildcard (`https://*.example.com`).
+    ## @param origin Incoming request `Origin` header value.
+    ## @returns True if `origin` is allowed by this policy.
+    func matchesOrigin(origin: str) -> bool {
+        if !this.enabled || len(this.allowedOrigins) == 0 { return false }
+        for i in range(len(this.allowedOrigins)) {
+            pat = this.allowedOrigins[i]
+            if pat == "*" { return true }
+            if origin != "" && pat == origin { return true }
+            starIdx = pat.indexOf("*.")
+            if starIdx >= 0 && origin != "" {
+                pfx = pat.readN(0, starIdx).toStr()
+                sfx = pat.readN(starIdx + 1, len(pat) - starIdx - 1).toStr()
+                if origin.startsWith(pfx) && origin.endsWith(sfx) && len(origin) > len(pfx) + len(sfx) {
+                    mid = origin.readN(len(pfx), len(origin) - len(pfx) - len(sfx)).toStr()
+                    if !mid.contains("/") && !mid.contains("@") && !mid.contains(" ") {
+                        return true
+                    }
+                }
+            }
+        }
+        return false
+    }
+
+    ## Serializes this CORS policy to JSON for cross-worker `UpliftApp` configuration.
+    ## @returns JSON string representation.
+    func toJson() -> str {
+        o = json.object()
+        o.setBool("enabled", this.enabled)
+        o.setBool("allowCredentials", this.allowCredentials)
+        o.setInt("maxAgeSeconds", this.maxAgeSeconds)
+        o.setBool("allowPrivateNetwork", this.allowPrivateNetwork)
+        oa = json.array()
+        for i in range(len(this.allowedOrigins)) { oa.pushStr(this.allowedOrigins[i]) }
+        o.set("allowedOrigins", oa)
+        ma = json.array()
+        for i in range(len(this.allowedMethods)) { ma.pushStr(this.allowedMethods[i]) }
+        o.set("allowedMethods", ma)
+        ha = json.array()
+        for i in range(len(this.allowedHeaders)) { ha.pushStr(this.allowedHeaders[i]) }
+        o.set("allowedHeaders", ha)
+        ea = json.array()
+        for i in range(len(this.exposedHeaders)) { ea.pushStr(this.exposedHeaders[i]) }
+        o.set("exposedHeaders", ea)
+        return o.stringify()
+    }
+}
+
+## Deserializes a `CorsConfig` from JSON produced by `CorsConfig.toJson()`.
+## @param cfgJson Serialized CORS JSON string.
+## @returns Reconstructed `CorsConfig`.
+func parseCorsConfigJson(cfgJson: str) -> CorsConfig {
+    cfg = CorsConfig()
+    cfg.enabled = false
+    j = json.parse(cfgJson)
+    if !j.isValid() || j.kind() != "object" { return cfg }
+    cfg.enabled = j.get("enabled").asBool()
+    cfg.allowCredentials = j.get("allowCredentials").asBool()
+    cfg.maxAgeSeconds = j.get("maxAgeSeconds").asInt()
+    cfg.allowPrivateNetwork = j.get("allowPrivateNetwork").asBool()
+    oa = j.get("allowedOrigins")
+    if oa.isValid() && oa.kind() == "array" {
+        cfg.allowedOrigins = List<str>()
+        for i in range(oa.len()) { cfg.allowedOrigins.push(oa.at(i).asStr()) }
+    }
+    ma = j.get("allowedMethods")
+    if ma.isValid() && ma.kind() == "array" {
+        cfg.allowedMethods = List<str>()
+        for i in range(ma.len()) { cfg.allowedMethods.push(ma.at(i).asStr()) }
+    }
+    ha = j.get("allowedHeaders")
+    if ha.isValid() && ha.kind() == "array" {
+        cfg.allowedHeaders = List<str>()
+        for i in range(ha.len()) { cfg.allowedHeaders.push(ha.at(i).asStr()) }
+    }
+    ea = j.get("exposedHeaders")
+    if ea.isValid() && ea.kind() == "array" {
+        cfg.exposedHeaders = List<str>()
+        for i in range(ea.len()) { cfg.exposedHeaders.push(ea.at(i).asStr()) }
+    }
+    return cfg
+}
+
+## Creates a simple single-origin `CorsConfig` matching `useCors(origin)` convenience behavior.
+## @param origin Allowed origin such as `*` or `https://app.example.com`.
+## @returns Configured `CorsConfig`.
+func corsForOrigin(origin: str) -> CorsConfig {
+    cfg = CorsConfig()
+    if origin == "" {
+        cfg.enabled = false
+    } else {
+        cfg.allowOrigin(origin)
+    }
+    return cfg
+}
+
+## Applies `CorsConfig` response headers to `res` based on `req` and handles CORS preflight `OPTIONS` requests.
+## @param req Parsed HTTP request.
+## @param res Outbound `HttpResponse` builder.
+## @param cfg Active `CorsConfig` policy.
+## @returns True if this request is a handled CORS preflight `OPTIONS` that should terminate with `204 No Content`.
+func applyCors(req: HttpRequest, res: HttpResponse, cfg: CorsConfig) -> bool {
+    if !cfg.enabled || len(cfg.allowedOrigins) == 0 { return false }
+
+    origin = req.headerOr("origin", "").trim()
+    isWildcardOnly = len(cfg.allowedOrigins) == 1 && cfg.allowedOrigins[0] == "*"
+
+    allowOriginVal = ""
+    addVaryOrigin = false
+    if origin == "" {
+        if isWildcardOnly && !cfg.allowCredentials {
+            allowOriginVal = "*"
+        } else if len(cfg.allowedOrigins) == 1 && !cfg.allowedOrigins[0].contains("*") {
+            allowOriginVal = cfg.allowedOrigins[0]
+        }
+    } else if cfg.matchesOrigin(origin) {
+        if isWildcardOnly && !cfg.allowCredentials {
+            allowOriginVal = "*"
+        } else {
+            allowOriginVal = origin
+            addVaryOrigin = true
+        }
+    }
+
+    if allowOriginVal != "" {
+        res.header("Access-Control-Allow-Origin", allowOriginVal)
+        if cfg.allowCredentials {
+            res.header("Access-Control-Allow-Credentials", "true")
+        }
+        if len(cfg.exposedHeaders) > 0 {
+            res.header("Access-Control-Expose-Headers", cfg.exposedHeaders.join(", "))
+        }
+    }
+
+    isPreflight = req.method == "OPTIONS" && (origin != "" || allowOriginVal != "")
+    if isPreflight {
+        if allowOriginVal != "" {
+            if len(cfg.allowedMethods) > 0 {
+                res.header("Access-Control-Allow-Methods", cfg.allowedMethods.join(", "))
+            }
+            reqHdrs = req.headerOr("access-control-request-headers", "").trim()
+            if len(cfg.allowedHeaders) == 1 && cfg.allowedHeaders[0] == "*" {
+                if reqHdrs != "" {
+                    res.header("Access-Control-Allow-Headers", reqHdrs)
+                } else {
+                    res.header("Access-Control-Allow-Headers", "*")
+                }
+            } else if len(cfg.allowedHeaders) > 0 {
+                res.header("Access-Control-Allow-Headers", cfg.allowedHeaders.join(", "))
+            }
+            if cfg.maxAgeSeconds > 0 {
+                res.header("Access-Control-Max-Age", str(cfg.maxAgeSeconds))
+            }
+            if cfg.allowPrivateNetwork && req.headerOr("access-control-request-private-network", "").toLower() == "true" {
+                res.header("Access-Control-Allow-Private-Network", "true")
+            }
+        }
+        res.header("Vary", "Origin, Access-Control-Request-Method, Access-Control-Request-Headers")
+        res.noContent()
+        return true
+    }
+
+    if addVaryOrigin {
+        res.header("Vary", "Origin")
+    } else if allowOriginVal != "" {
+        if len(cfg.allowedMethods) > 0 {
+            res.header("Access-Control-Allow-Methods", cfg.allowedMethods.join(", "))
+        }
+        if len(cfg.allowedHeaders) > 0 {
+            res.header("Access-Control-Allow-Headers", cfg.allowedHeaders.join(", "))
+        }
+    }
+    return false
+}
+
+## Customizable HTTP security headers configuration (HSTS, CSP, X-Frame-Options, nosniff, Referrer-Policy, COOP/CORP).
+class SecurityHeadersConfig {
+    enabled: bool
+    enableHsts: bool
+    hstsMaxAge: int
+    hstsIncludeSubDomains: bool
+    hstsPreload: bool
+    contentTypeOptions: str
+    frameOptions: str
+    referrerPolicy: str
+    permissionsPolicy: str
+    contentSecurityPolicy: str
+    crossOriginOpenerPolicy: str
+    crossOriginResourcePolicy: str
+
+    ## Initializes hardened security headers matching OWASP modern defaults.
+    func init() {
+        this.enabled = true
+        this.enableHsts = true
+        this.hstsMaxAge = 63072000
+        this.hstsIncludeSubDomains = true
+        this.hstsPreload = false
+        this.contentTypeOptions = "nosniff"
+        this.frameOptions = "DENY"
+        this.referrerPolicy = "no-referrer"
+        this.permissionsPolicy = "camera=(), microphone=(), geolocation=()"
+        this.contentSecurityPolicy = ""
+        this.crossOriginOpenerPolicy = ""
+        this.crossOriginResourcePolicy = ""
+    }
+
+    ## Configures the `Content-Security-Policy` directive string.
+    ## @param policy CSP directive string such as `default-src 'self'`.
+    ## @returns This `SecurityHeadersConfig` for fluent chaining.
+    func withCsp(policy: str) -> SecurityHeadersConfig {
+        this.contentSecurityPolicy = policy
+        return this
+    }
+
+    ## Configures `Strict-Transport-Security` lifetime and flags.
+    ## @param maxAge HSTS max-age in seconds (0 disables HSTS).
+    ## @param includeSubDomains True to add `includeSubDomains`.
+    ## @param preload True to add `preload`.
+    ## @returns This `SecurityHeadersConfig` for fluent chaining.
+    func withHsts(maxAge: int, includeSubDomains: bool, preload: bool) -> SecurityHeadersConfig {
+        this.enableHsts = maxAge > 0
+        this.hstsMaxAge = maxAge
+        this.hstsIncludeSubDomains = includeSubDomains
+        this.hstsPreload = preload
+        return this
+    }
+
+    ## Configures `X-Frame-Options` (`DENY`, `SAMEORIGIN`, or `""` to omit).
+    ## @param val Frame policy value.
+    ## @returns This `SecurityHeadersConfig` for fluent chaining.
+    func withFrameOptions(val: str) -> SecurityHeadersConfig {
+        this.frameOptions = val
+        return this
+    }
+
+    ## Configures `Referrer-Policy` (e.g. `strict-origin-when-cross-origin` or `no-referrer`).
+    ## @param val Referrer policy value.
+    ## @returns This `SecurityHeadersConfig` for fluent chaining.
+    func withReferrerPolicy(val: str) -> SecurityHeadersConfig {
+        this.referrerPolicy = val
+        return this
+    }
+
+    ## Configures `Permissions-Policy` header value.
+    ## @param val Permissions policy directive string.
+    ## @returns This `SecurityHeadersConfig` for fluent chaining.
+    func withPermissionsPolicy(val: str) -> SecurityHeadersConfig {
+        this.permissionsPolicy = val
+        return this
+    }
+
+    ## Configures `Cross-Origin-Opener-Policy` and `Cross-Origin-Resource-Policy` isolation headers.
+    ## @param coop COOP value such as `same-origin`.
+    ## @param corp CORP value such as `same-origin` or `cross-origin`.
+    ## @returns This `SecurityHeadersConfig` for fluent chaining.
+    func withCrossOriginIsolation(coop: str, corp: str) -> SecurityHeadersConfig {
+        this.crossOriginOpenerPolicy = coop
+        this.crossOriginResourcePolicy = corp
+        return this
+    }
+
+    ## Serializes this security headers configuration to JSON for multi-worker `UpliftApp` transfer.
+    ## @returns JSON string representation.
+    func toJson() -> str {
+        o = json.object()
+        o.setBool("enabled", this.enabled)
+        o.setBool("enableHsts", this.enableHsts)
+        o.setInt("hstsMaxAge", this.hstsMaxAge)
+        o.setBool("hstsIncludeSubDomains", this.hstsIncludeSubDomains)
+        o.setBool("hstsPreload", this.hstsPreload)
+        o.setStr("contentTypeOptions", this.contentTypeOptions)
+        o.setStr("frameOptions", this.frameOptions)
+        o.setStr("referrerPolicy", this.referrerPolicy)
+        o.setStr("permissionsPolicy", this.permissionsPolicy)
+        o.setStr("contentSecurityPolicy", this.contentSecurityPolicy)
+        o.setStr("crossOriginOpenerPolicy", this.crossOriginOpenerPolicy)
+        o.setStr("crossOriginResourcePolicy", this.crossOriginResourcePolicy)
+        return o.stringify()
+    }
+}
+
+## Deserializes a `SecurityHeadersConfig` from JSON produced by `SecurityHeadersConfig.toJson()`.
+## @param cfgJson Serialized JSON string.
+## @returns Reconstructed `SecurityHeadersConfig`.
+func parseSecurityHeadersConfigJson(cfgJson: str) -> SecurityHeadersConfig {
+    cfg = SecurityHeadersConfig()
+    cfg.enabled = false
+    j = json.parse(cfgJson)
+    if !j.isValid() || j.kind() != "object" { return cfg }
+    cfg.enabled = j.get("enabled").asBool()
+    cfg.enableHsts = j.get("enableHsts").asBool()
+    cfg.hstsMaxAge = j.get("hstsMaxAge").asInt()
+    cfg.hstsIncludeSubDomains = j.get("hstsIncludeSubDomains").asBool()
+    cfg.hstsPreload = j.get("hstsPreload").asBool()
+    cfg.contentTypeOptions = j.get("contentTypeOptions").asStr()
+    cfg.frameOptions = j.get("frameOptions").asStr()
+    cfg.referrerPolicy = j.get("referrerPolicy").asStr()
+    cfg.permissionsPolicy = j.get("permissionsPolicy").asStr()
+    cfg.contentSecurityPolicy = j.get("contentSecurityPolicy").asStr()
+    cfg.crossOriginOpenerPolicy = j.get("crossOriginOpenerPolicy").asStr()
+    cfg.crossOriginResourcePolicy = j.get("crossOriginResourcePolicy").asStr()
+    return cfg
+}
+
+## Applies all enabled headers from `cfg` onto `res`.
+## @param res Outbound `HttpResponse` builder.
+## @param cfg Active `SecurityHeadersConfig`.
+func applySecurityHeaders(res: HttpResponse, cfg: SecurityHeadersConfig) -> nil {
+    if !cfg.enabled { return }
+    if cfg.enableHsts && cfg.hstsMaxAge > 0 {
+        hsts = "max-age=" + str(cfg.hstsMaxAge)
+        if cfg.hstsIncludeSubDomains { hsts = hsts + "; includeSubDomains" }
+        if cfg.hstsPreload { hsts = hsts + "; preload" }
+        res.header("Strict-Transport-Security", hsts)
+    }
+    if cfg.contentTypeOptions != "" {
+        res.header("X-Content-Type-Options", cfg.contentTypeOptions)
+    }
+    if cfg.frameOptions != "" {
+        res.header("X-Frame-Options", cfg.frameOptions)
+    }
+    if cfg.referrerPolicy != "" {
+        res.header("Referrer-Policy", cfg.referrerPolicy)
+    }
+    if cfg.permissionsPolicy != "" {
+        res.header("Permissions-Policy", cfg.permissionsPolicy)
+    }
+    if cfg.contentSecurityPolicy != "" {
+        res.header("Content-Security-Policy", cfg.contentSecurityPolicy)
+    }
+    if cfg.crossOriginOpenerPolicy != "" {
+        res.header("Cross-Origin-Opener-Policy", cfg.crossOriginOpenerPolicy)
+    }
+    if cfg.crossOriginResourcePolicy != "" {
+        res.header("Cross-Origin-Resource-Policy", cfg.crossOriginResourcePolicy)
+    }
+}
+
+## Generates a cryptographically random 256-bit hex CSRF token for double-submit cookie protection.
+## @returns 64-character random hexadecimal token string.
+func generateCsrfToken() -> str {
+    return crypto.randomHex(32)
+}
+
+## Reports whether an HTTP method is safe/read-only per RFC 9110 and exempt from CSRF mutation checks.
+## @param method Uppercase HTTP verb.
+## @returns True for `GET`, `HEAD`, `OPTIONS`, or `TRACE`.
+func isCsrfSafeMethod(method: str) -> bool {
+    m = method.toUpper()
+    return m == "GET" || m == "HEAD" || m == "OPTIONS" || m == "TRACE"
+}
+
+## Validates double-submit CSRF protection by matching the request header token against the CSRF cookie using constant-time equality.
+## @param req Parsed HTTP request.
+## @param cookieName Name of the CSRF cookie (defaults to `uplift_csrf` when empty).
+## @param headerName Name of the CSRF request header (defaults to `x-csrf-token` when empty).
+## @returns True if the method is safe or the cookie and header tokens are non-empty and equal.
+func verifyCsrfRequest(req: HttpRequest, cookieName: str, headerName: str) -> bool {
+    if isCsrfSafeMethod(req.method) { return true }
+    cName = cookieName
+    if cName == "" { cName = "uplift_csrf" }
+    hName = headerName
+    if hName == "" { hName = "x-csrf-token" }
+    cookies = parseCookieHeader(req.headerOr("cookie", ""))
+    if !cookies.has(cName) { return false }
+    cTok = cookies[cName].trim()
+    hTok = req.headerOr(hName, "").trim()
+    if cTok == "" || hTok == "" { return false }
+    return crypto.constEq(cTok, hTok)
+}
+
+## Resolves the originating client IP address, honoring `X-Forwarded-For` and `X-Real-IP` only when `trustProxy` is true.
+## @param req Parsed HTTP request.
+## @param trustProxy True when running behind a trusted reverse proxy such as nginx, Caddy, or Envoy.
+## @param fallbackIp Socket peer IP or fallback identifier when proxy headers are absent or untrusted.
+## @returns Resolved client IP string.
+func resolveClientIp(req: HttpRequest, trustProxy: bool, fallbackIp: str) -> str {
+    if trustProxy {
+        xff = req.headerOr("x-forwarded-for", "").trim()
+        if xff != "" {
+            comma = xff.indexOf(",")
+            if comma > 0 {
+                return xff.readN(0, comma).toStr().trim()
+            }
+            return xff
+        }
+        xri = req.headerOr("x-real-ip", "").trim()
+        if xri != "" { return xri }
+    }
+    if fallbackIp != "" { return fallbackIp }
+    return "127.0.0.1"
+}
+
+## Resolves the effective request URL scheme (`https` or `http`) using native TLS state and optional trusted proxy headers.
+## @param req Parsed HTTP request.
+## @param trustProxy True to trust `X-Forwarded-Proto` and `Forwarded: proto=...`.
+## @param isTls True when the socket connection was terminated natively over TLS.
+## @returns `"https"` or `"http"`.
+func resolveScheme(req: HttpRequest, trustProxy: bool, isTls: bool) -> str {
+    if isTls { return "https" }
+    if trustProxy {
+        xfp = req.headerOr("x-forwarded-proto", "").trim().toLower()
+        if xfp != "" {
+            comma = xfp.indexOf(",")
+            if comma > 0 { xfp = xfp.readN(0, comma).toStr().trim() }
+            if xfp == "https" || xfp == "http" { return xfp }
+        }
+        fwd = req.headerOr("forwarded", "").toLower()
+        if fwd.contains("proto=https") { return "https" }
+    }
+    return "http"
+}
+
+## Resolves the effective request `Host` authority, honoring `X-Forwarded-Host` when `trustProxy` is true.
+## @param req Parsed HTTP request.
+## @param trustProxy True to trust `X-Forwarded-Host`.
+## @returns Host authority string (may include `:port`).
+func resolveHost(req: HttpRequest, trustProxy: bool) -> str {
+    if trustProxy {
+        xfh = req.headerOr("x-forwarded-host", "").trim()
+        if xfh != "" {
+            comma = xfh.indexOf(",")
+            if comma > 0 { return xfh.readN(0, comma).toStr().trim() }
+            return xfh
+        }
+    }
+    h = req.headerOr("host", "").trim()
+    if h != "" { return h }
+    return "localhost"
+}
+
+## Constructs an `https://` redirect URL for redirecting insecure HTTP requests to HTTPS.
+## @param req Parsed HTTP request.
+## @param trustProxy True to honor `X-Forwarded-Host`.
+## @param httpsPort Target HTTPS port (`443` omits explicit port suffix).
+## @returns Full `https://...` destination URL string.
+func buildHttpsRedirectUrl(req: HttpRequest, trustProxy: bool, httpsPort: int) -> str {
+    rawHost = resolveHost(req, trustProxy)
+    hostOnly = rawHost
+    colon = rawHost.lastIndexOf(":")
+    if colon > 0 && !rawHost.endsWith("]") {
+        hostOnly = rawHost.readN(0, colon).toStr()
+    }
+    authority = hostOnly
+    if httpsPort > 0 && httpsPort != 443 {
+        authority = hostOnly + ":" + str(httpsPort)
+    }
+    dest = "https://" + authority + req.path
+    if req.rawQuery != "" {
+        dest = dest + "?" + req.rawQuery
+    }
+    return dest
+}

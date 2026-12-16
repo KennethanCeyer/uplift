@@ -1,0 +1,118 @@
+##! Example 10: Signed cookies, URL-encoded forms, multipart/form-data file uploads, gzip compression, Basic Auth, and RFC 9457 Problem Details errors.
+##! Run: UP_PATH=src up run examples/10_cookies_forms_uploads_compression.up
+
+import crypto
+import CookieOptions, signCookieValue from protocol.form
+import Context from app.context
+import UpliftApp from app.app
+import TestApp, TestRequest from testing.testing
+
+@route.group("/shop", tag = "shop")
+class ShopWebRoutes {
+    @post("/login")
+    func login(c: Context) -> nil {
+        user = c.formValue("username", "")
+        if user == "" {
+            c.badRequest("username field is required")
+            return
+        }
+        opts = CookieOptions().withHttpOnly(true).withSecure(true).withSameSite("Lax").withMaxAge(86400)
+        c.setSignedCookie("session", user, c.config("cookieSecret", "dev-secret"), opts)
+        c.json("{\"loggedIn\":true,\"user\":\"" + user + "\"}")
+    }
+
+    @get("/profile")
+    func profile(c: Context) -> nil {
+        user = c.signedCookie("session", c.config("cookieSecret", "dev-secret"), "")
+        if user == "" {
+            c.unauthorized("missing or tampered session cookie")
+            return
+        }
+        c.cacheControl("private, no-cache")
+        c.json("{\"user\":\"" + user + "\",\"theme\":\"" + c.cookie("theme", "system") + "\"}")
+    }
+
+    @post("/upload")
+    func uploadReceipt(c: Context) -> nil {
+        form = c.multipart()
+        orderId = form.field("orderId", "unknown")
+        fOpt = c.formFile("receipt")
+        if fOpt == nil {
+            c.badRequest("multipart field 'receipt' is required")
+            return
+        }
+        receipt = fOpt.expect("receipt")
+        c.created("{\"orderId\":\"" + orderId + "\",\"filename\":\"" + receipt.filename + "\",\"contentType\":\"" + receipt.contentType + "\",\"bytes\":" + str(receipt.size()) + "}")
+    }
+
+    @get("/catalog")
+    func catalog(c: Context) -> nil {
+        item = "{\"sku\":\"UPLIFT-01\",\"title\":\"Native Web Framework Handbook\",\"inStock\":true,\"tags\":[\"http\",\"tls\",\"cors\",\"websocket\"]}"
+        sb = StrBuf()
+        sb.append("[")
+        for i in range(8) {
+            if i > 0 { sb.append(",") }
+            sb.append(item)
+        }
+        sb.append("]")
+        c.json(sb.str())
+    }
+
+    @get("/admin/export")
+    func adminExport(c: Context) -> nil {
+        creds = c.basicAuth()
+        if !creds.valid || creds.username != "admin" || creds.password != "secret" {
+            c.setHeader("WWW-Authenticate", "Basic realm=\"admin\"")
+            c.unauthorized("valid Basic Auth credentials required")
+            return
+        }
+        c.json("{\"exported\":true,\"operator\":\"" + creds.username + "\"}")
+    }
+}
+
+func main() {
+    app = UpliftApp()
+        .set("cookieSecret", "prod-hmac-secret-key")
+        .useCompression(128)
+        .useRequestId()
+
+    tapp = TestApp(app)
+
+    # 1. Form login issues an HMAC-SHA256 signed HttpOnly cookie
+    loginRes = tapp.send(
+        TestRequest("POST", "/shop/login")
+            .header("Content-Type", "application/x-www-form-urlencoded")
+            .body("username=ada+lovelace")
+    )
+    print("Login status:", loginRes.statusCode, "Set-Cookie:", loginRes.headerOr("set-cookie", ""))
+
+    # 2. Signed cookie verification succeeds for authentic cookie and rejects tampering
+    signed = signCookieValue("ada lovelace", "prod-hmac-secret-key")
+    profOk = tapp.send(TestRequest("GET", "/shop/profile").header("Cookie", "theme=dark; session=" + signed))
+    print("Profile (valid signed cookie):", profOk.statusCode, profOk.body)
+
+    profBad = tapp.send(TestRequest("GET", "/shop/profile").header("Cookie", "session=admin.deadbeef"))
+    print("Profile (tampered cookie RFC 9457):", profBad.statusCode, profBad.headerOr("content-type", ""), profBad.body)
+
+    # 3. Multipart file upload
+    mp = "--UpliftBoundary\r\nContent-Disposition: form-data; name=\"orderId\"\r\n\r\nORD-9001\r\n--UpliftBoundary\r\nContent-Disposition: form-data; name=\"receipt\"; filename=\"invoice.pdf\"\r\nContent-Type: application/pdf\r\n\r\n%PDF-1.7-SAMPLE-RECEIPT\r\n--UpliftBoundary--\r\n"
+    upRes = tapp.send(
+        TestRequest("POST", "/shop/upload")
+            .header("Content-Type", "multipart/form-data; boundary=UpliftBoundary")
+            .body(mp)
+    )
+    print("Multipart upload:", upRes.statusCode, upRes.body)
+
+    # 4. Automatic gzip compression on compressible JSON >= 128 bytes
+    catRaw = tapp.get("/shop/catalog")
+    catGz = tapp.send(TestRequest("GET", "/shop/catalog").header("Accept-Encoding", "gzip"))
+    print("Catalog raw bytes:", len(catRaw.body),
+          "gzip bytes:", len(catGz.body),
+          "Content-Encoding:", catGz.headerOr("content-encoding", ""),
+          "Vary:", catGz.headerOr("vary", ""))
+
+    # 5. HTTP Basic Auth route
+    b64 = crypto.base64Encode("admin:secret")
+    admOk = tapp.send(TestRequest("GET", "/shop/admin/export").header("Authorization", "Basic " + b64))
+    print("Basic Auth export:", admOk.statusCode, admOk.body)
+}

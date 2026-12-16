@@ -153,14 +153,14 @@ jobs:
       - name: Verify reference documentation coverage (Unix)
         if: runner.os != 'Windows'
         shell: bash
-        run: up doc src/ -o docs/api --single docs/REFERENCE.md --check --min-coverage 95
+        run: up doc src/ -o docs/api --single docs/REFERENCE.md --check --min-coverage 100
 
       - name: Verify reference documentation coverage (Windows)
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
           $ErrorActionPreference = "Stop"
-          & up.exe doc src/ -o docs/api --single docs/REFERENCE.md --check --min-coverage 95
+          & up.exe doc src/ -o docs/api --single docs/REFERENCE.md --check --min-coverage 100
           if ($LASTEXITCODE -ne 0) { throw "uplift doc check failed on Windows (exit $LASTEXITCODE)" }
 
       - name: Build release binary and smoke test (Unix)

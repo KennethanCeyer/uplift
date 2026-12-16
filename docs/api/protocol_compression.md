@@ -1,0 +1,236 @@
+# Module `protocol.compression`
+
+Source: `src/protocol/compression.up`
+
+Pure-up RFC 1951 (Deflate), RFC 1952 (Gzip), and RFC 1950 (Zlib) HTTP response compression with Accept-Encoding content negotiation.
+
+## Classes
+
+### `DeflateBitWriter`
+
+```up
+class DeflateBitWriter
+```
+
+Bit-level LSB-first writer for RFC 1951 Deflate bitstreams.
+
+#### Fields
+
+| Field | Declaration |
+| --- | --- |
+| `buf` | `buf: StrBuf` |
+| `bitBuf` | `bitBuf: int` |
+| `bitCount` | `bitCount: int` |
+
+#### `init`
+
+```up
+func init()
+```
+
+Initializes an empty Deflate bitstream writer.
+
+#### `writeBits`
+
+```up
+func writeBits(val: int, numBits: int)
+```
+
+Writes the lowest `numBits` bits of `val` in LSB-first order.
+
+| Parameter | Description |
+| --- | --- |
+| `val` | Unsigned integer value whose low bits are emitted. |
+| `numBits` | Number of bits to write (`0..24`). |
+
+#### `writeHuffmanBits`
+
+```up
+func writeHuffmanBits(code: int, numBits: int)
+```
+
+Writes `numBits` bits of `code` in MSB-first order (used for Huffman codes).
+
+| Parameter | Description |
+| --- | --- |
+| `code` | Huffman code integer. |
+| `numBits` | Bit width of the Huffman code. |
+
+#### `writeFixedLitLen`
+
+```up
+func writeFixedLitLen(sym: int)
+```
+
+Emits a fixed Huffman literal or length symbol (`0..285`) per RFC 1951 section 3.2.6.
+
+| Parameter | Description |
+| --- | --- |
+| `sym` | Symbol code in `0..285`. |
+
+#### `writeFixedMatch`
+
+```up
+func writeFixedMatch(matchLen: int, dist: int)
+```
+
+Emits an LZ77 match length (`3..258`) and backward distance (`1..32768`) using fixed Huffman codes.
+
+| Parameter | Description |
+| --- | --- |
+| `matchLen` | Match length in bytes (`3..258`). |
+| `dist` | Backward distance in bytes (`1..32768`). |
+
+#### `finish`
+
+```up
+func finish() -> str
+```
+
+Flushes any partial byte padded with zero bits and returns the encoded byte string.
+
+**Returns:** Encoded raw Deflate byte string.
+
+## Functions
+
+### `crc32`
+
+```up
+func crc32(data: str) -> int
+```
+
+Computes the standard IEEE 802.3 CRC-32 checksum used by RFC 1952 Gzip.
+
+| Parameter | Description |
+| --- | --- |
+| `data` | Input payload bytes. |
+
+**Returns:** Unsigned 32-bit CRC-32 checksum.
+
+### `adler32`
+
+```up
+func adler32(data: str) -> int
+```
+
+Computes the RFC 1950 Adler-32 checksum used by Zlib / HTTP `deflate`.
+
+| Parameter | Description |
+| --- | --- |
+| `data` | Input payload bytes. |
+
+**Returns:** Unsigned 32-bit Adler-32 checksum.
+
+### `deflateIntoWriter`
+
+```up
+func deflateIntoWriter(data: str, bw: DeflateBitWriter)
+```
+
+Encodes `data` into `bw` as a raw RFC 1951 Deflate block using LZ77 matching and Fixed Huffman coding.
+
+| Parameter | Description |
+| --- | --- |
+| `data` | Uncompressed input string/bytes. |
+| `bw` | Target `DeflateBitWriter` receiving the encoded bitstream. |
+
+### `deflateRaw`
+
+```up
+func deflateRaw(data: str) -> str
+```
+
+Compresses `data` into a raw RFC 1951 Deflate stream using LZ77 matching and Fixed Huffman coding.
+
+| Parameter | Description |
+| --- | --- |
+| `data` | Uncompressed input string/bytes. |
+
+**Returns:** Raw RFC 1951 Deflate byte string.
+
+### `gzipCompress`
+
+```up
+func gzipCompress(data: str) -> str
+```
+
+Compresses `data` into an RFC 1952 Gzip payload (`Content-Encoding: gzip`).
+
+| Parameter | Description |
+| --- | --- |
+| `data` | Uncompressed input payload. |
+
+**Returns:** Gzip-compressed byte string with header, Deflate stream, CRC-32, and ISIZE trailer.
+
+### `zlibCompress`
+
+```up
+func zlibCompress(data: str) -> str
+```
+
+Compresses `data` into an RFC 1950 Zlib payload (`Content-Encoding: deflate`).
+
+| Parameter | Description |
+| --- | --- |
+| `data` | Uncompressed input payload. |
+
+**Returns:** Zlib-compressed byte string with 2-byte header, Deflate stream, and big-endian Adler-32 trailer.
+
+### `parseEncodingQValue`
+
+```up
+func parseEncodingQValue(token: str) -> int
+```
+
+Parses an HTTP `Accept-Encoding` quality value (scaled 0..1000) for one directive token.
+
+| Parameter | Description |
+| --- | --- |
+| `token` | Single comma-separated directive such as `gzip;q=0.8`. |
+
+**Returns:** Quality weight `0..1000` (defaults to `1000` when `;q=` is absent).
+
+### `selectContentEncoding`
+
+```up
+func selectContentEncoding(acceptEncoding: str) -> str
+```
+
+Selects the preferred supported HTTP compression algorithm (`gzip` or `deflate`) from `Accept-Encoding`.
+
+| Parameter | Description |
+| --- | --- |
+| `acceptEncoding` | Value of the request `Accept-Encoding` header. |
+
+**Returns:** `"gzip"`, `"deflate"`, or `""` when compression is unsupported or rejected.
+
+### `isCompressibleContentType`
+
+```up
+func isCompressibleContentType(contentType: str) -> bool
+```
+
+Reports whether a response `Content-Type` benefits from HTTP compression (skips already-compressed binary formats).
+
+| Parameter | Description |
+| --- | --- |
+| `contentType` | Response `Content-Type` header string. |
+
+**Returns:** True if compressible text/JSON/SVG/JS/XML/WASM media type.
+
+### `compressHttpResponse`
+
+```up
+func compressHttpResponse(req: HttpRequest, res: HttpResponse, minBytes: int) -> bool
+```
+
+Conditionally compresses `res.body` using `gzip` or `deflate` when permitted by `req` and smaller than the raw body.
+
+| Parameter | Description |
+| --- | --- |
+| `req` | Parsed HTTP request carrying `Accept-Encoding`. |
+| `res` | Outbound `HttpResponse` to compress in place. |
+| `minBytes` | Minimum payload size threshold in bytes (e.g. `256` or `1024`). |
+
+**Returns:** True if the response body was compressed and headers were updated.
+

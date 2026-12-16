@@ -1,0 +1,292 @@
+##! Unit and live end-to-end tests for native TLS 1.2 / 1.3 HTTPS, ALPN (h2 & http/1.1), mTLS CA verification, encrypted static files, and CORS/compression over HTTPS.
+
+import file
+import os
+import time
+import TlsConfig, TlsServerContext, TlsConn, tlsAvailable, tlsLibraryChain, tlsMinVersionCode, encodeAlpnWire, parseTlsConfigJson, tlsConnect from protocol.tls
+import H2Session, h2ClientPreface, h2EncodeSettings, h2EncodeFrame, h2DecodeFrame, hpackEncodeRequestHeaders from protocol.http2
+import CorsConfig from middleware.web_security
+import Context from app.context
+import UpliftApp, runAppWorkerLoop from app.app
+
+## Self-signed localhost test certificate PEM (SAN: DNS:localhost, IP:127.0.0.1) used exclusively for loopback HTTPS tests.
+func testLoopbackCertPem() -> str {
+    return """-----BEGIN CERTIFICATE-----
+MIIDJTCCAg2gAwIBAgIULnwfywlHiK+wl8h191FT/wuBk9EwDQYJKoZIhvcNAQEL
+BQAwFDESMBAGA1UEAwwJbG9jYWxob3N0MB4XDTI2MTIxNjEwMDMwM1oXDTM2MTIx
+MzEwMDMwM1owFDESMBAGA1UEAwwJbG9jYWxob3N0MIIBIjANBgkqhkiG9w0BAQEF
+AAOCAQ8AMIIBCgKCAQEA10ku38l9GSxjhalA+x+rTmAWmmb5BILVlOlHeXSp+f5f
+kmItlsK4CsXJI7ZhHLoqUaw6w4jZx7fUn9+L9KIBD7+f05g/VD55uoQADGZOOu3x
+gsZR63dAG/rF3Phh2Pl7adFhZBWqgoUQXnHD/4iFSkFllIUmkWw4Ds+iGP1M1utU
+vCrb12XKz4L/W4KBXOaxoYGLvW7Umm7n3/DD0UhmSbPdYTBseuCnI1P+FcSDDfPK
+CxGxmJIdp4HaXYhy4ERVu9w0/ttP+/HXpUecJxlXWAYEGdAbUzjk7v9Sv6bJk8cO
+vtrAY5RLepmKCY3J+T3Wbm4V+Kg2IXh0rYu3iCmQQQIDAQABo28wbTAdBgNVHQ4E
+FgQUB3FBzorPQyLy52EcZtcsz2ZjoeAwHwYDVR0jBBgwFoAUB3FBzorPQyLy52Ec
+Ztcsz2ZjoeAwDwYDVR0TAQH/BAUwAwEB/zAaBgNVHREEEzARgglsb2NhbGhvc3SH
+BH8AAAEwDQYJKoZIhvcNAQELBQADggEBAJmPeT9aQo2lncK/+W2kzq8BuMsOvI9C
+j0iF8V9v3E/HMe3hhhfuaX0DXT0jtEY6ZJ/SDJSR9Z7OpUJ3M0esCYIo0NOGq21U
+CAuwHXsYNhU6yWYfhtFlk+vWU2b4ZrGTpRDPVi8rXKnzEQwWgqkzZBXIDHdetIBj
+FJOb0AZSgXiNGyl3He1RJaNme10gbh0RLtR6CAfCL7xOfLhixd/ioglR5A8dMazd
+8ggOXlejJFlG/OO8r3vyehYZFvSntw+BrVmGGBZth7D2vsS6HJ6zQp7DvJ/J/1wi
+5UI7c+/YDaycUGzqJkoQcWhGWsNeIgO9CDfbu7lzAdUxAIAYQWw/N7o=
+-----END CERTIFICATE-----
+"""
+}
+
+## Matching RSA 2048 private key PEM for `testLoopbackCertPem()` (localhost testing only).
+func testLoopbackKeyPem() -> str {
+    return """-----BEGIN PRIVATE KEY-----
+MIIEvgIBADANBgkqhkiG9w0BAQEFAASCBKgwggSkAgEAAoIBAQDXSS7fyX0ZLGOF
+qUD7H6tOYBaaZvkEgtWU6Ud5dKn5/l+SYi2WwrgKxckjtmEcuipRrDrDiNnHt9Sf
+34v0ogEPv5/TmD9UPnm6hAAMZk467fGCxlHrd0Ab+sXc+GHY+Xtp0WFkFaqChRBe
+ccP/iIVKQWWUhSaRbDgOz6IY/UzW61S8KtvXZcrPgv9bgoFc5rGhgYu9btSabuff
+8MPRSGZJs91hMGx64KcjU/4VxIMN88oLEbGYkh2ngdpdiHLgRFW73DT+20/78del
+R5wnGVdYBgQZ0BtTOOTu/1K/psmTxw6+2sBjlEt6mYoJjcn5PdZubhX4qDYheHSt
+i7eIKZBBAgMBAAECggEAAhAWvJzGq88sS5R7caKQNK60lb16Ci0+opv9AA62Vp2d
+lOKHYj0GuF30fUjU/7JwF47wY9VxxIVcMn1Y5v7WxrPS4kMwm2gTOJaFZXkFG7EC
+LAMWZ6ypgOEhbGp1/c83a7xOmA/h9bjknxqNBrO0NwHHGV4QoGLoizoJqR6TegFU
+EO318eCdLS/elrHJDAOCUK5P6YpOs6T7qTbHeCy4gQi3jux3DC6pGUdSwdEBwXYk
+VZBziVtNToPyOsjEG9W/iEuBzi+mav9QNSUm0YOPqZGkz9i8RkeMkFSaQw07vpAL
+NbcKG+U0RWnDEhOc8wPXhV/IDrWaluM0vlsL8/ziAQKBgQD6x+0zxOhX9viuTvOh
+KY55/1POUCETFEQNwSoNgmpMkX7pPH0UwApMMbcvq9NGkxwcB/DZKaQwl7ArnS/f
+bkf7g1gx8A8onOaZgIfktlCEdCCaFMySV8QYE1sGtYEizswI1hDz0BEBZSaKnem+
+H9QaaXtmh29jTxh932CAst9zAQKBgQDbxCasvLdxOEwJGIiciK0lEjIvrxPLZ3Db
+vzqeHzIBnVAW4KZCGhG/MK3moCfpAsoBHfS2hcyFK1XOTWL6DxIto/UIsvbDXrHh
+gZaE6Xa47ND9iLVD5xTO8gVcF5oVlY+1jsv8Uy2ctxmMNOaZfFJRPPEvORo6lqI0
++XDwXqZdQQKBgQDXmYA1TKkPzxUXDmtn98k02y0ap0r4Eyk6xgG4YZGvyDpanJVQ
+fJWd0fQSeN+HwjudYbpPiPxOhmp/5IBez3n1IoN1U1RE7zdVaunp2E+6v/ezYARM
+IEZHCITubKbb3PwO8LLcWdn04BhVfdORj92S43Kiv/ckYsDEnoFhw+ZVAQKBgCDw
+ipdzhc9bj9IBMmC7/6/BxXHuPPpM29akGAYhSN6DFMEJFQJtY+GTS015DeJX/60h
+L0+4SEphj2/nm4E9hwz+OTj/kgsAg4r4YHY1hAz9uel2dyzhUvYdwn3mL7syeqLM
+73g3g2us6hBg0XuJ7dCtYL0iQvMrJs7n4Gy20xrBAoGBAPTdXGeLWCIIMgzuZ3xT
+zB0ZuiJNmFjiEWERdW6fOHRKO7d+EhkNNiGc49gQyv1F3uHhAO9tZm9NWcp4HFcb
+c0+XJiB0VJVRDirs8aJYE9qMSDEzzKhIOpAMGS5Ga2I99VMPrBMSkQj8vKZ9BtdU
+QTNgg4YczF3OZg4GREBFgUS7
+-----END PRIVATE KEY-----
+"""
+}
+
+## Reads from a `TlsConn` until `needle` appears or `maxRounds` expire.
+func tlsReadUntil(conn: TlsConn, needle: str, maxRounds: int) -> str {
+    acc = ""
+    for _ in range(maxRounds) {
+        chunk = conn.read(16384)
+        st = conn.lastStatus()
+        if st > 0 {
+            acc = acc + chunk
+            if acc.contains(needle) { return acc }
+        } else if st == 0 || st == -1 {
+            break
+        } else {
+            time.sleepMs(2)
+        }
+    }
+    return acc
+}
+
+## Reads HTTP/2 frames from a `TlsConn` until a DATA frame containing `needle` arrives or `maxRounds` expire.
+func tlsReadH2UntilData(conn: TlsConn, needle: str, maxRounds: int) -> bool {
+    buf = ""
+    for _ in range(maxRounds) {
+        chunk = conn.read(16384)
+        st = conn.lastStatus()
+        if st > 0 {
+            buf = buf + chunk
+            cur = buf
+            while len(cur) >= 9 {
+                fr = h2DecodeFrame(cur, 16384)
+                if !fr.valid || !fr.complete { break }
+                if fr.consumedBytes >= len(cur) { cur = "" }
+                else { cur = cur.readN(fr.consumedBytes, len(cur) - fr.consumedBytes).toStr() }
+                if fr.frameType == 0 && fr.payload.contains(needle) {
+                    return true
+                }
+            }
+            buf = cur
+        } else if st == 0 || st == -1 {
+            break
+        } else {
+            time.sleepMs(2)
+        }
+    }
+    return false
+}
+
+@route.group("/tls-api", tag = "tls")
+class TlsApiRoutes {
+    @get("/whoami")
+    func whoami(c: Context) -> nil {
+        c.json("{\"scheme\":\"" + c.scheme() + "\",\"secure\":" + str(c.isSecure()) + ",\"host\":\"" + c.host() + "\"}")
+    }
+
+    @get("/payload")
+    func payload(c: Context) -> nil {
+        rep = "uplift-https-tls-compression-payload-"
+        c.json("{\"data\":\"" + rep + rep + rep + rep + rep + rep + "\"}")
+    }
+}
+
+test "tls config validation, serialization, ALPN wire format, and error paths" {
+    assertTrue(tlsLibraryChain().contains("libssl"))
+    assertEq(tlsMinVersionCode("1.2"), 771)
+    assertEq(tlsMinVersionCode("1.3"), 772)
+
+    alpn = encodeAlpnWire(["h2", "http/1.1"])
+    assertEq(alpn.byteAt(0), 2)
+    assertEq(alpn.byteAt(1), 104)
+    assertEq(alpn.byteAt(2), 50)
+    assertEq(alpn.byteAt(3), 8)
+
+    emptyCfg = TlsConfig("", "")
+    assertFalse(emptyCfg.enabled)
+    assertEq(emptyCfg.validate(), "")
+
+    missingCfg = TlsConfig("/nonexistent/cert.pem", "/nonexistent/key.pem")
+    assertTrue(missingCfg.validate().contains("not found"))
+
+    tmpDir = file.tempDir().replace("\\", "/") + "/uplift_tls_unit_" + str(time.nowMs())
+    file.mkdir(tmpDir)
+    certPath = tmpDir + "/cert.pem"
+    keyPath = tmpDir + "/key.pem"
+    badPath = tmpDir + "/bad.pem"
+    file.writeAll(certPath, testLoopbackCertPem())
+    file.writeAll(keyPath, testLoopbackKeyPem())
+    file.writeAll(badPath, "NOT A VALID PEM")
+    out {
+        if file.exists(certPath) { file.remove(certPath) }
+        if file.exists(keyPath) { file.remove(keyPath) }
+        if file.exists(badPath) { file.remove(badPath) }
+    }
+
+    cfg = TlsConfig(certPath, keyPath)
+        .withMinVersion("1.3")
+        .withAlpn(["h2", "http/1.1"])
+        .withHandshakeTimeout(3000)
+        .withMtls(certPath, false)
+    assertEq(cfg.validate(), "")
+
+    cfgBadVer = TlsConfig(certPath, keyPath).withMinVersion("1.0")
+    assertTrue(cfgBadVer.validate().contains("minVersion"))
+    cfgBadCa = TlsConfig(certPath, keyPath).withMtls("/no/such/ca.pem", true)
+    assertTrue(cfgBadCa.validate().contains("CA file"))
+
+    cfg2 = parseTlsConfigJson(cfg.toJson())
+    assertTrue(cfg2.enabled)
+    assertEq(cfg2.certFile, certPath)
+    assertEq(cfg2.minVersion, "1.3")
+    assertEq(cfg2.handshakeTimeoutMs, 3000)
+    assertEq(len(cfg2.alpnProtocols), 2)
+    assertFalse(parseTlsConfigJson("invalid").enabled)
+
+    # Error context creation
+    with TlsServerContext(missingCfg) as badCtx {
+        assertFalse(badCtx.isValid())
+        assertTrue(badCtx.lastError().contains("not found"))
+        assertTrue(badCtx.accept(-1) == nil)
+    }
+
+    if tlsAvailable() {
+        with TlsServerContext(TlsConfig(badPath, keyPath)) as badCertCtx {
+            assertFalse(badCertCtx.isValid())
+            assertTrue(badCertCtx.lastError().contains("certificate"))
+        }
+        with TlsServerContext(TlsConfig(certPath, badPath)) as badKeyCtx {
+            assertFalse(badKeyCtx.isValid())
+            assertTrue(badKeyCtx.lastError().contains("private key"))
+        }
+        with TlsServerContext(cfg) as mtlsCtx {
+            assertTrue(mtlsCtx.isValid())
+            assertEq(mtlsCtx.lastError(), "")
+        }
+    }
+}
+
+test "live end-to-end native HTTPS (TLS 1.2/1.3) server with HTTP/1.1, HTTP/2 ALPN h2, CORS, gzip, and encrypted static files" {
+    if !tlsAvailable() {
+        return
+    }
+
+    tmpDir = file.tempDir().replace("\\", "/") + "/uplift_https_e2e_" + str(time.nowMs())
+    file.mkdir(tmpDir)
+    certPath = tmpDir + "/cert.pem"
+    keyPath = tmpDir + "/key.pem"
+    staticFile = tmpDir + "/hello.txt"
+    file.writeAll(certPath, testLoopbackCertPem())
+    file.writeAll(keyPath, testLoopbackKeyPem())
+    file.writeAll(staticFile, "encrypted-static-payload")
+    out {
+        if file.exists(certPath) { file.remove(certPath) }
+        if file.exists(keyPath) { file.remove(keyPath) }
+        if file.exists(staticFile) { file.remove(staticFile) }
+    }
+
+    tlsCfg = TlsConfig(certPath, keyPath).withMinVersion("1.2").withAlpn(["h2", "http/1.1"])
+    corsCfg = CorsConfig().allowOrigin("https://client.example.com").withCredentials(true)
+
+    with UpliftApp() as app {
+        app.workers(1)
+            .useTlsConfig(tlsCfg)
+            .useCorsConfig(corsCfg)
+            .useSecurityHeaders()
+            .useCompression(64)
+            .useRequestId()
+            .useHealthChecks("/healthz", "/readyz")
+            .useStatic("/static", tmpDir)
+
+        port = app.bind("127.0.0.1", 0)
+        assertGt(port, 0)
+
+        cfgJson = app.buildConfigJson()
+        srvFlow = up runAppWorkerLoop(app.primaryListenFd, cfgJson, app.cancelHandle, app.reqCountHandle)
+        time.sleepMs(20)
+
+        # 1) Live HTTPS HTTP/1.1 Keep-Alive + verified CA certificate + CORS + gzip + encrypted static file
+        c1Opt = tlsConnect("127.0.0.1", port, ["http/1.1"], false, certPath)
+        assertTrue(c1Opt != nil)
+        with c1Opt.expect("https1") as cli1 {
+            assertTrue(cli1.isValid())
+            assertTrue(cli1.tlsVersion().startsWith("TLSv1."))
+            assertEq(cli1.alpnProtocol(), "http/1.1")
+            assertTrue(cli1.cipherName() != "")
+            assertTrue(cli1.peerVerified())
+
+            # Request 1: /tls-api/whoami over Keep-Alive
+            assertGt(cli1.writeAll("GET /tls-api/whoami HTTP/1.1\r\nHost: localhost\r\nOrigin: https://client.example.com\r\nConnection: keep-alive\r\n\r\n"), 0)
+            resp1 = tlsReadUntil(cli1, "\"secure\":true", 200)
+            assertTrue(resp1.contains("HTTP/1.1 200 OK"))
+            assertTrue(resp1.contains("\"scheme\":\"https\""))
+            assertTrue(resp1.contains("\"secure\":true"))
+            assertTrue(resp1.contains("Access-Control-Allow-Origin: https://client.example.com"))
+            assertTrue(resp1.contains("Strict-Transport-Security:"))
+            assertTrue(resp1.contains("X-Request-Id:"))
+
+            # Request 2: encrypted static file serving over TLS on the same Keep-Alive socket
+            assertGt(cli1.writeAll("GET /static/hello.txt HTTP/1.1\r\nHost: localhost\r\nConnection: keep-alive\r\n\r\n"), 0)
+            resp2 = tlsReadUntil(cli1, "encrypted-static-payload", 200)
+            assertTrue(resp2.contains("HTTP/1.1 200 OK"))
+            assertTrue(resp2.contains("encrypted-static-payload"))
+
+            # Request 3: gzip compressed JSON over TLS (Connection: close drains full gzip body)
+            assertGt(cli1.writeAll("GET /tls-api/payload HTTP/1.1\r\nHost: localhost\r\nAccept-Encoding: gzip\r\nConnection: close\r\n\r\n"), 0)
+            resp3 = tlsReadUntil(cli1, "Content-Encoding: gzip", 200)
+            assertTrue(resp3.contains("HTTP/1.1 200 OK"))
+            assertTrue(resp3.contains("Content-Encoding: gzip"))
+            assertTrue(resp3.contains("Vary: Accept-Encoding"))
+        }
+
+        # 2) Live HTTPS HTTP/2 (h2) over TLS ALPN negotiation
+        c2Opt = tlsConnect("127.0.0.1", port, ["h2", "http/1.1"], true, "")
+        assertTrue(c2Opt != nil)
+        with c2Opt.expect("https2") as cli2 {
+            assertEq(cli2.alpnProtocol(), "h2")
+            hdrBlk = hpackEncodeRequestHeaders("GET", "/healthz", "localhost", "https", List<str>(), List<str>())
+            wire = h2ClientPreface() + h2EncodeSettings(128, 65535, 16384) + h2EncodeFrame(6, 0, 0, "12345678") + h2EncodeFrame(1, 5, 1, hdrBlk)
+            assertGt(cli2.writeAll(wire), 0)
+            assertTrue(tlsReadH2UntilData(cli2, "liveness", 300))
+        }
+
+        app.stop("test_done")
+        handled = down srvFlow
+        assertGe(handled, 4)
+    }
+}

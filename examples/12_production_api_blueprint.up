@@ -1,0 +1,126 @@
+##! Example 12: Full production API blueprint combining @route.group, @middleware, @interceptor, CORS, Security Headers, Compression, Health Checks, OpenAPI 3.1.0, and custom MCP tools.
+##! Run self-test: UP_PATH=src up run examples/12_production_api_blueprint.up
+##! Run live server: UP_PATH=src up run examples/12_production_api_blueprint.up -- --serve
+
+import json
+import os
+import CorsConfig, SecurityHeadersConfig from middleware.web_security
+import McpServer, McpToolSpec, McpResourceSpec from mcp.mcp
+import Context from app.context
+import UpliftApp from app.app
+import TestApp, TestRequest from testing.testing
+
+@middleware("api-key")
+func requireApiKey(c: Context) -> nil {
+    key = c.header("x-api-key")
+    if key != c.config("apiKey", "demo-key") {
+        c.unauthorized("invalid or missing X-API-Key header")
+        c.aborted = true
+        return
+    }
+    c.setLocal("tenant", "acme-corp")
+}
+
+@interceptor("json-envelope")
+class JsonEnvelopeInterceptor {
+    func after(c: Context) -> nil {
+        if !c.written && !c.aborted && c.statusCode() >= 200 && c.statusCode() < 300 {
+            c.json("{\"ok\":true,\"requestId\":\"" + c.req.requestId + "\",\"data\":" + c.responseBody() + "}")
+        }
+    }
+
+    func onError(c: Context) -> nil {
+        c.clearError().problem(500, "Internal Server Error", c.error())
+    }
+}
+
+@apiInfo(title = "Acme Production API", version = "2.0.0", description = "Production microservice blueprint powered by uplift", server = "https://api.acme.example.com")
+@route.group("/api/v2", tag = "v2")
+@middleware("api-key")
+@intercept("json-envelope")
+class AcmeV2Group {}
+
+@route.group("/orders", parent = AcmeV2Group, tag = "orders")
+class OrdersController {
+    @get("/")
+    @apiSummary("List orders for the authenticated tenant")
+    func list(c: Context) -> nil {
+        c.json("[{\"id\":\"ord-1\",\"total\":4900,\"tenant\":\"" + c.local("tenant", "") + "\"},{\"id\":\"ord-2\",\"total\":12500,\"tenant\":\"" + c.local("tenant", "") + "\"}]")
+    }
+
+    @get("/:id")
+    @apiSummary("Fetch a single order by ID")
+    func getOne(c: Context) -> nil {
+        oid = c.param("id")
+        if oid == "boom" {
+            throw "simulated downstream database timeout"
+        }
+        c.json("{\"id\":\"" + oid + "\",\"status\":\"paid\",\"tenant\":\"" + c.local("tenant", "") + "\"}")
+    }
+}
+
+func buildProductionApp() -> UpliftApp {
+    corsCfg = CorsConfig()
+        .withOrigins(["https://dashboard.acme.example.com", "https://*.acme.example.com"])
+        .withCredentials(true)
+        .withExposedHeaders(["X-Request-Id", "X-RateLimit-Remaining"])
+
+    secCfg = SecurityHeadersConfig()
+        .withCsp("default-src 'self'")
+        .withHsts(63072000, true, true)
+        .withCrossOriginIsolation("same-origin", "same-origin")
+
+    return UpliftApp()
+        .workers(4)
+        .set("apiKey", "demo-key")
+        .useCorsConfig(corsCfg)
+        .useSecurityHeadersConfig(secCfg)
+        .useCompression(128)
+        .useTrustProxy(true)
+        .useRequestId()
+        .useHealthChecks("/healthz", "/readyz")
+        .useRateLimit(500, 60000)
+        .useOpenApi("/openapi.json", "/docs")
+}
+
+func main() {
+    args = os.args()
+    serveMode = false
+    for i in range(1, len(args)) {
+        if args[i] == "--serve" { serveMode = true }
+    }
+
+    app = buildProductionApp()
+    if serveMode {
+        print("Production API listening on http://127.0.0.1:8080")
+        print("OpenAPI docs: http://127.0.0.1:8080/docs")
+        print("Health probes: /healthz and /readyz")
+        app.listen("127.0.0.1", 8080)
+        return
+    }
+
+    tapp = TestApp(app)
+    print("Liveness :", tapp.get("/healthz").body)
+    print("Readiness:", tapp.get("/readyz").body)
+
+    rList = tapp.send(
+        TestRequest("GET", "/api/v2/orders")
+            .header("X-API-Key", "demo-key")
+            .header("Origin", "https://dashboard.acme.example.com")
+    )
+    print("Orders   :", rList.statusCode, rList.body)
+    print("CORS     :", rList.headerOr("access-control-allow-origin", ""))
+
+    rErr = tapp.send(TestRequest("GET", "/api/v2/orders/boom").header("X-API-Key", "demo-key"))
+    print("Intercepted error (RFC 9457):", rErr.statusCode, rErr.body)
+
+    spec = tapp.get("/openapi.json")
+    print("OpenAPI 3.1.0 generated:", spec.statusCode, "bytes:", len(spec.body))
+
+    # Companion MCP server exposing service metadata to AI agents
+    mcp = McpServer("acme-orders-mcp", "2.0.0")
+    mcp.registerTool(McpToolSpec("orders_health", "Returns service health", "{\"type\":\"object\"}"))
+    mcp.registerResource(McpResourceSpec("acme://openapi.json", "Acme OpenAPI Spec", "Live OpenAPI 3.1.0 JSON", "application/json", spec.body))
+    mcpInit = mcp.handleHttpPost("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/list\"}", "")
+    print("MCP tools/list status:", mcpInit.statusCode, "has orders_health:", mcpInit.body.contains("orders_health"))
+}
