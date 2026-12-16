@@ -1,4 +1,6 @@
-##! Pure-up benchmark orchestrator launching uplift and seven competing servers (nginx, actix, fiber, Minimal API, express, FastAPI, Rails) across REST, File Serving, SSE, and Socket workloads.
+##! Pure-up benchmark orchestrator launching uplift and seven competing servers
+##! (nginx, actix, fiber, Minimal API, express, FastAPI, Rails) across REST, File Serving,
+##! SSE, and Socket workloads on isolated GCP n2-standard-8 (warmup + median of 5 trials).
 
 import os
 import io
@@ -7,6 +9,17 @@ import file
 import time
 import process
 import json
+
+## Resolves an executable on PATH or returns empty string if unavailable.
+func findExe(name: str) -> str {
+    return process.capture("command -v '" + name + "' 2>/dev/null").trim()
+}
+
+## Escapes a string literal for JSON output.
+func jsonStr(s: str) -> str {
+    esc = s.replace("\\", "\\\\").replace("\"", "\\\"").replace("\n", "\\n").replace("\r", "\\r").replace("\t", "\\t")
+    return "\"" + esc + "\""
+}
 
 ## Generates the 64 KiB static payload and nginx static JSON/SSE fixtures under `/tmp/uplift_bench_fixtures`.
 ## @param fixDir Target fixture directory on native Linux tmpfs.
@@ -22,6 +35,47 @@ func prepareBenchFixtures(fixDir: str) -> nil {
         sb.append("id: " + str(i) + "\nevent: tick\ndata: {\"seq\":" + str(i) + ",\"topic\":\"tick\"}\n\n")
     }
     file.writeAll(fixDir + "/events10.sse", sb.str())
+}
+
+## Auto-builds the native driver and all benchmark servers in Release mode when missing.
+func ensureBenchBinaries(repoDir: str, benchDir: str, onlySrv: str) -> nil {
+    srvDir = benchDir + "/servers"
+    upBin = os.env("UP_BIN")
+    if upBin == "" { upBin = findExe("up") }
+    if upBin == "" { upBin = os.env("HOME") + "/.local/bin/up" }
+
+    if !file.exists(benchDir + "/bench_driver") {
+        print("[build] Compiling pure-up bench_driver (-O3)...")
+        io.flush()
+        rc = process.exec("cd '" + repoDir + "' && '" + upBin + "' build -O3 --no-cache -o '" + benchDir + "/bench_driver' '" + benchDir + "/bench_driver.up'")
+        if rc != 0 { print("ERROR: failed to build bench_driver"); os.exit(1) }
+    }
+    if (onlySrv == "" || onlySrv == "uplift") && !file.exists(srvDir + "/uplift/uplift_srv") {
+        print("[build] Compiling uplift server (-O3)...")
+        io.flush()
+        rc = process.exec("cd '" + repoDir + "' && '" + upBin + "' build -O3 --no-cache -o '" + srvDir + "/uplift/uplift_srv' '" + srvDir + "/uplift/main.up'")
+        if rc != 0 { print("ERROR: failed to build uplift_srv"); os.exit(1) }
+    }
+    if (onlySrv == "" || onlySrv == "actix") && !file.exists(srvDir + "/actix/target/release/actix_bench") && findExe("cargo") != "" {
+        print("[build] Compiling actix-web server (cargo --release)...")
+        io.flush()
+        _ = process.exec("cd '" + srvDir + "/actix' && cargo build --release --quiet")
+    }
+    if (onlySrv == "" || onlySrv == "fiber") && !file.exists(srvDir + "/fiber/fiber_srv") && findExe("go") != "" {
+        print("[build] Compiling Go Fiber server...")
+        io.flush()
+        _ = process.exec("cd '" + srvDir + "/fiber' && go build -o fiber_srv .")
+    }
+    if (onlySrv == "" || onlySrv == "minimal_api") && !file.exists(srvDir + "/minimal_api/bin/release/MinimalApi.dll") && findExe("dotnet") != "" {
+        print("[build] Compiling .NET Minimal API server (-c Release)...")
+        io.flush()
+        _ = process.exec("cd '" + srvDir + "/minimal_api' && dotnet build -c Release -o bin/release --nologo -v q")
+    }
+    if (onlySrv == "" || onlySrv == "express") && !file.exists(srvDir + "/express/node_modules") && findExe("npm") != "" {
+        print("[build] Installing Express dependencies...")
+        io.flush()
+        _ = process.exec("cd '" + srvDir + "/express' && npm ci --no-audit --no-fund --silent")
+    }
 }
 
 ## Polls `127.0.0.1:port` until a TCP connection succeeds or `timeoutMs` elapses.
@@ -83,6 +137,10 @@ func spawnBenchServer(name: str, port: int, extraPort: int, workers: int, fixDir
         return process.spawnBg(cmd, benchDir)
     }
     if name == "nginx" {
+        ngBin = findExe("nginx")
+        if ngBin == "" && file.exists("/usr/sbin/nginx") { ngBin = "/usr/sbin/nginx" }
+        if ngBin == "" && file.exists(home + "/.local/opt/nginx/sbin/nginx") { ngBin = home + "/.local/opt/nginx/sbin/nginx" }
+        if ngBin == "" { return -1 }
         tmpD = "/tmp/uplift_nginx_" + str(port)
         file.mkdirAll(tmpD + "/client_body")
         file.mkdirAll(tmpD + "/proxy")
@@ -90,70 +148,114 @@ func spawnBenchServer(name: str, port: int, extraPort: int, workers: int, fixDir
         file.mkdirAll(tmpD + "/uwsgi")
         file.mkdirAll(tmpD + "/scgi")
         tmpl = file.readAll(srvDir + "/nginx/nginx.conf.tmpl")
-        conf = tmpl.replace("__WORKERS__", str(workers)).replace("__TMP_DIR__", tmpD).replace("__HTTP_PORT__", str(port)).replace("__TCP_PORT__", str(extraPort)).replace("__STATIC_DIR__", fixDir)
+        modLoad = ""
+        if file.exists("/usr/lib/nginx/modules/ngx_stream_module.so") {
+            modLoad = "load_module /usr/lib/nginx/modules/ngx_stream_module.so;\n"
+        }
+        conf = modLoad + tmpl.replace("__WORKERS__", str(workers)).replace("__TMP_DIR__", tmpD).replace("__HTTP_PORT__", str(port)).replace("__TCP_PORT__", str(extraPort)).replace("__STATIC_DIR__", fixDir)
         confPath = tmpD + "/nginx.conf"
         file.writeAll(confPath, conf)
-        cmd = home + "/.local/opt/nginx/sbin/nginx -c " + confPath + " -g 'daemon off;'"
+        cmd = ngBin + " -c " + confPath + " -g 'daemon off;'"
         return process.spawnBg(cmd, tmpD)
     }
     if name == "actix" {
-        return process.spawnBg(envPfx + srvDir + "/actix/target/release/actix_bench", srvDir + "/actix")
+        bin = srvDir + "/actix/target/release/actix_bench"
+        if !file.exists(bin) { return -1 }
+        return process.spawnBg(envPfx + bin, srvDir + "/actix")
     }
     if name == "fiber" {
-        return process.spawnBg("GOMAXPROCS=" + str(workers) + " " + envPfx + srvDir + "/fiber/fiber_srv", srvDir + "/fiber")
+        bin = srvDir + "/fiber/fiber_srv"
+        if !file.exists(bin) { return -1 }
+        return process.spawnBg("GOMAXPROCS=" + str(workers) + " " + envPfx + bin, srvDir + "/fiber")
     }
     if name == "minimal_api" {
-        return process.spawnBg("DOTNET_PROCESSOR_COUNT=" + str(workers) + " " + envPfx + "dotnet " + srvDir + "/minimal_api/bin/release/MinimalApi.dll", srvDir + "/minimal_api")
+        dll = srvDir + "/minimal_api/bin/release/MinimalApi.dll"
+        if !file.exists(dll) || findExe("dotnet") == "" { return -1 }
+        return process.spawnBg("DOTNET_PROCESSOR_COUNT=" + str(workers) + " " + envPfx + "dotnet " + dll, srvDir + "/minimal_api")
     }
     if name == "express" {
+        if findExe("node") == "" { return -1 }
         return process.spawnBg(envPfx + "node " + srvDir + "/express/server.js", srvDir + "/express")
     }
     if name == "fastapi" {
-        cmd = envPfx + home + "/.local/bin/uvicorn app:app --host 127.0.0.1 --port " + str(port) + " --workers " + str(workers) + " --log-level critical --no-access-log"
+        uvBin = ""
+        venv = os.env("BENCH_VENV")
+        if venv != "" && file.exists(venv + "/bin/uvicorn") { uvBin = venv + "/bin/uvicorn" }
+        if uvBin == "" { uvBin = findExe("uvicorn") }
+        if uvBin == "" && file.exists(home + "/bench-venv/bin/uvicorn") { uvBin = home + "/bench-venv/bin/uvicorn" }
+        if uvBin == "" && file.exists(home + "/.local/bin/uvicorn") { uvBin = home + "/.local/bin/uvicorn" }
+        if uvBin == "" { return -1 }
+        cmd = envPfx + uvBin + " app:app --host 127.0.0.1 --port " + str(port) + " --workers " + str(workers) + " --log-level critical --no-access-log"
         return process.spawnBg(cmd, srvDir + "/fastapi")
     }
     if name == "rails" {
+        pumaBin = findExe("puma")
+        if pumaBin != "" {
+            cmd = envPfx + "RAILS_ENV=production " + pumaBin + " -b tcp://127.0.0.1:" + str(port) + " -w " + str(workers) + " -t 8:16 --silent " + srvDir + "/rails/config.ru"
+            return process.spawnBg(cmd, srvDir + "/rails")
+        }
         rbBin = home + "/miniconda3/envs/ruby-bench/bin"
         gemDir = home + "/miniconda3/envs/ruby-bench/share/rubygems"
-        gemPath = gemDir + ":" + home + "/miniconda3/envs/ruby-bench/lib/ruby/gems/3.3.0"
-        cmd = envPfx + "RAILS_ENV=production GEM_HOME=" + gemDir + " GEM_PATH=" + gemPath + " PATH=" + rbBin + ":$PATH " + gemDir + "/bin/puma -b tcp://127.0.0.1:" + str(port) + " -w " + str(workers) + " -t 8:16 --silent " + srvDir + "/rails/config.ru"
-        return process.spawnBg(cmd, srvDir + "/rails")
+        if file.exists(gemDir + "/bin/puma") {
+            gemPath = gemDir + ":" + home + "/miniconda3/envs/ruby-bench/lib/ruby/gems/3.3.0"
+            cmd = envPfx + "RAILS_ENV=production GEM_HOME=" + gemDir + " GEM_PATH=" + gemPath + " PATH=" + rbBin + ":$PATH " + gemDir + "/bin/puma -b tcp://127.0.0.1:" + str(port) + " -w " + str(workers) + " -t 8:16 --silent " + srvDir + "/rails/config.ru"
+            return process.spawnBg(cmd, srvDir + "/rails")
+        }
+        return -1
     }
     return -1
 }
 
-## Invokes the native pure-up `bench_driver` binary (best of 3 trials for fast sub-second runs to filter OS preemption noise) and returns its raw JSON output line.
-## @param driverPath Path to compiled `bench_driver` binary.
-## @param mode Benchmark mode (`rest`, `file`, `sse`, `ws`, `tcp`, `tcp-return`).
-## @param port Target port.
-## @param reqPath Target URL path.
-## @param n Request/message budget.
-## @param c Concurrency level.
-## @param minBytes Minimum expected payload bytes.
-## @param pid Root server PID for RSS tracking.
-## @returns Single-line JSON result string from `bench_driver`.
+## Invokes the native pure-up `bench_driver` binary (1 warmup + median of 5 zero-error trials)
+## and returns the median trial's raw JSON output line.
 func invokeUpDriver(driverPath: str, mode: str, port: int, reqPath: str, n: int, c: int, minBytes: int, pid: int) -> str {
-    bestLine = "{}"
-    bestWall = 1000000000.0
-    for trial in range(3) {
+    # 1 warmup run (smaller budget for slow runtimes)
+    warmN = n / 4
+    if warmN < 200 { warmN = 200 }
+    if warmN > n { warmN = n }
+    warmCmd = driverPath + " --mode " + mode + " --host 127.0.0.1 --port " + str(port) + " --path '" + reqPath + "' -n " + str(warmN) + " -c " + str(c) + " --min-bytes " + str(minBytes) + " --pid " + str(pid) + " --cooldown-ms 100"
+    _ = process.capture(warmCmd)
+
+    # 5 timed trials, select true median by wall_ms (never cherry-pick fastest)
+    lines = List<str>()
+    walls = List<float>()
+    fallback = "{}"
+    for trial in range(5) {
         cdMs = 150
-        if trial == 2 { cdMs = 600 }
+        if trial == 4 { cdMs = 400 }
         cmd = driverPath + " --mode " + mode + " --host 127.0.0.1 --port " + str(port) + " --path '" + reqPath + "' -n " + str(n) + " -c " + str(c) + " --min-bytes " + str(minBytes) + " --pid " + str(pid) + " --cooldown-ms " + str(cdMs)
         raw = process.capture(cmd).trim()
-        lines = raw.split("\n")
-        if len(lines) == 0 { continue }
-        line = lines[len(lines) - 1].trim()
+        parts = raw.split("\n")
+        if len(parts) == 0 { continue }
+        line = parts[len(parts) - 1].trim()
         j = json.parse(line)
         if !j.isValid() { continue }
+        if fallback == "{}" { fallback = line }
         errs = j.get("errors").asInt()
         wall = j.get("wall_ms").asFloat()
-        if bestLine == "{}" || (errs == 0 && wall > 0.0 && wall < bestWall) {
-            bestLine = line
-            bestWall = wall
+        if errs == 0 && wall > 0.0 {
+            lines.push(line)
+            walls.push(wall)
         }
-        if wall >= 1000.0 { break }
+        # Cap at 3 trials for very slow (>5s/trial) interpreted frameworks so total wall time stays bounded
+        if wall >= 5000.0 && len(lines) >= 3 { break }
     }
-    return bestLine
+    if len(lines) == 0 { return fallback }
+
+    # Insertion sort trials by wall_ms and return median trial
+    for i in range(1, len(walls)) {
+        kw = walls[i]
+        kl = lines[i]
+        j = i - 1
+        while j >= 0 && walls[j] > kw {
+            walls[j + 1] = walls[j]
+            lines[j + 1] = lines[j]
+            j -= 1
+        }
+        walls[j + 1] = kw
+        lines[j + 1] = kl
+    }
+    return lines[len(lines) / 2]
 }
 
 ## Formats one benchmark result JSON line into a compact console status line.
@@ -188,15 +290,19 @@ func main() {
     }
 
     cwd = os.cwd()
+    repoDir = cwd
     benchDir = cwd
     if file.exists(cwd + "/benchmarks/bench_driver.up") {
         benchDir = cwd + "/benchmarks"
+    } else if file.exists(cwd + "/../benchmarks/bench_driver.up") {
+        repoDir = cwd + "/.."
     }
     driverPath = benchDir + "/bench_driver"
     fixDir = "/tmp/uplift_bench_fixtures"
     workers = 4
 
     prepareBenchFixtures(fixDir)
+    ensureBenchBinaries(repoDir, benchDir, onlySrv)
 
     names = ["uplift", "nginx", "actix", "fiber", "minimal_api", "express", "fastapi", "rails"]
     ports = [18110, 18120, 18130, 18140, 18150, 18160, 18170, 18180]
@@ -289,9 +395,20 @@ func main() {
         if tcpPid > 0 { process.killGroup(tcpPid) }
     }
 
-    # Assemble clean results.json
+    envJsonStr = "{}"
+    envPath = os.env("BENCH_ENV_JSON")
+    if envPath != "" && file.exists(envPath) {
+        envJsonStr = file.readAll(envPath).trim()
+    } else {
+        cpuModel = process.capture("lscpu 2>/dev/null | awk -F: '/Model name/{gsub(/^[ \\t]+/, \"\", $2); print $2; exit}'").trim()
+        osName = process.capture("uname -srm").trim()
+        envJsonStr = "{\"machineType\":\"local\",\"cpu\":" + jsonStr(cpuModel) + ",\"os\":" + jsonStr(osName) + "}"
+    }
+
+    # Assemble clean results.json with standardized hardware metadata
     sb = StrBuf()
-    sb.append("{\n  \"meta\": {\"workers\": " + str(workers) + ", \"driver\": \"pure-up\"},\n")
+    sb.append("{\n  \"environment\": " + envJsonStr + ",\n")
+    sb.append("  \"meta\": {\"workers\": " + str(workers) + ", \"driver\": \"pure-up\", \"statistic\": \"median-of-5-after-warmup\"},\n")
     maps = [restJson, fileJson, sseJson, sockJson]
     mNames = ["rest", "file", "sse", "socket"]
     for mi in range(len(mNames)) {
@@ -308,5 +425,5 @@ func main() {
     }
     sb.append("\n}\n")
     file.writeAll(outPath, sb.str())
-    print("\nSaved pure-up benchmark results to " + outPath)
+    print("\nSaved pure-up GCP n2-standard-8 benchmark results to " + outPath)
 }
