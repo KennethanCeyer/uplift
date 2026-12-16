@@ -577,7 +577,7 @@ test "socket WsConn/WsSession/WsHub/TcpSocket and sse SseStream/SseBroker edge b
     srvConn = WsConn("c1", pWs[1])
     assert(srvConn.sendBinary("BIN_DATA") > 0)
     assert(srvConn.sendClose(1000, "bye") > 0)
-    binRaw = net.readFd(peerFd, 4096)
+    binRaw = readUntilContains(peerFd, "bye", 20)
     assert(binRaw.contains("BIN_DATA") && binRaw.contains("bye"))
 
     # Feed pong (opcode 10) + first half of text frame, then second half, then close frame (opcode 8)
