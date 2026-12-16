@@ -177,6 +177,7 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference = "Stop"
+          $env:UP_NO_SPLIT = "1"
           & up.exe build -O3 -o uplift.exe src/main.up
           if ($LASTEXITCODE -ne 0) { throw "Failed to build uplift.exe (exit $LASTEXITCODE)" }
           & .\uplift.exe version
@@ -202,6 +203,7 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference = "Stop"
+          $env:UP_NO_SPLIT = "1"
           $UpExe = (Get-Command up.exe).Source
           $OutLog = Join-Path $env:RUNNER_TEMP "uplift-test.out.log"
           $ErrLog = Join-Path $env:RUNNER_TEMP "uplift-test.err.log"
