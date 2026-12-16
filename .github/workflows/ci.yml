@@ -184,53 +184,36 @@ jobs:
           & .\uplift.exe info
           if ($LASTEXITCODE -ne 0) { throw "uplift.exe info failed (exit $LASTEXITCODE)" }
 
-      - name: Run test suite (Unix)
+      - name: Run test suite with coverage gate (Unix)
         if: runner.os != 'Windows'
         shell: bash
         run: |
-          set -uo pipefail
-          failed=""
-          for f in tests/*_test.up; do
-            echo "=== Running $f ==="
-            if command -v timeout >/dev/null 2>&1; then
-              if ! timeout 60 up test "$f"; then
-                failed="$failed $f"
-              fi
-            else
-              if ! up test "$f"; then
-                failed="$failed $f"
-              fi
-            fi
-          done
-          if [ -n "$failed" ]; then
-            echo "Failed test files:$failed"
-            exit 1
+          set -euo pipefail
+          if command -v timeout >/dev/null 2>&1; then
+            timeout 180 up test --coverage --min-coverage 95 --no-cache tests/
+          elif command -v python3 >/dev/null 2>&1; then
+            python3 -c 'import subprocess, sys; sys.exit(subprocess.run(sys.argv[1:], timeout=180).returncode)' up test --coverage --min-coverage 95 --no-cache tests/
+          else
+            up test --coverage --min-coverage 95 --no-cache tests/
           fi
 
-      - name: Run test suite (Windows)
+      - name: Run test suite with coverage gate (Windows)
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
-          $ErrorActionPreference = "Continue"
-          $Failed = @()
+          $ErrorActionPreference = "Stop"
           $UpExe = (Get-Command up.exe).Source
-          Get-ChildItem tests\*_test.up | Sort-Object Name | ForEach-Object {
-            Write-Host "=== Running $($_.Name) ==="
-            $OutLog = Join-Path $env:RUNNER_TEMP "$($_.BaseName).out.log"
-            $ErrLog = Join-Path $env:RUNNER_TEMP "$($_.BaseName).err.log"
-            $Proc = Start-Process -FilePath $UpExe -ArgumentList @("test", "--no-cache", $_.FullName) -NoNewWindow -PassThru -RedirectStandardOutput $OutLog -RedirectStandardError $ErrLog
-            $Exited = $Proc.WaitForExit(90000)
-            if (-not $Exited) {
-              Write-Host "TIMEOUT (>90s): $($_.Name)"
-              try { $Proc.Kill($true) } catch {}
-              $Proc.WaitForExit(5000) | Out-Null
-            }
-            if (Test-Path $OutLog) { Get-Content -Path $OutLog | ForEach-Object { Write-Host $_ }; Remove-Item $OutLog -Force -ErrorAction SilentlyContinue }
-            if (Test-Path $ErrLog) { Get-Content -Path $ErrLog | ForEach-Object { Write-Host $_ }; Remove-Item $ErrLog -Force -ErrorAction SilentlyContinue }
-            if (-not $Exited -or $Proc.ExitCode -ne 0) {
-              $Failed += $_.Name
-            }
+          $OutLog = Join-Path $env:RUNNER_TEMP "uplift-test.out.log"
+          $ErrLog = Join-Path $env:RUNNER_TEMP "uplift-test.err.log"
+          $Proc = Start-Process -FilePath $UpExe -ArgumentList @("test", "--coverage", "--min-coverage", "95", "--no-cache", "tests/") -NoNewWindow -PassThru -RedirectStandardOutput $OutLog -RedirectStandardError $ErrLog
+          $Exited = $Proc.WaitForExit(180000)
+          if (-not $Exited) {
+            Write-Host "TIMEOUT (>180s): uplift test suite"
+            try { $Proc.Kill($true) } catch {}
+            $Proc.WaitForExit(5000) | Out-Null
           }
-          if ($Failed.Count -gt 0) {
-            throw "Failed test files: $($Failed -join ', ')"
+          if (Test-Path $OutLog) { Get-Content -Path $OutLog | ForEach-Object { Write-Host $_ }; Remove-Item $OutLog -Force -ErrorAction SilentlyContinue }
+          if (Test-Path $ErrLog) { Get-Content -Path $ErrLog | ForEach-Object { Write-Host $_ }; Remove-Item $ErrLog -Force -ErrorAction SilentlyContinue }
+          if (-not $Exited -or $Proc.ExitCode -ne 0) {
+            throw "uplift test suite failed on Windows (exit $($Proc.ExitCode))"
           }
