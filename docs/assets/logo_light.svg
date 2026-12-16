@@ -1,23 +1,18 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 660 144" width="660" height="144" role="img" aria-label="uplift logo">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 604 132" width="604" height="132" role="img" aria-label="uplift logo">
   <style>
     @import url('https://fonts.googleapis.com/css2?family=Roboto+Mono:wght@400;500;700&amp;display=swap');
-    .m { font-family: 'Roboto Mono', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 14px; font-weight: 500; white-space: pre; }
+    .g { font-family: 'Roboto Mono', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 15px; font-weight: 500; white-space: pre; }
   </style>
-  <rect x="1" y="1" width="658" height="142" rx="20" ry="20" fill="#ffffff" stroke="#e4e4e7" stroke-width="1.5"/>
-  <text x="330.0" y="42.5" class="m" fill="#9ca3af" text-anchor="middle" xml:space="preserve">                      ╗     ╗       ╗    ╗        ╗        ╗         ╗</text>
-  <text x="330.0" y="42.5" class="m" fill="#09090b" text-anchor="middle" xml:space="preserve">      ▄██▄          ██    ██  ██████   ██       ██  ███████  ████████ </text>
-  <text x="330.0" y="56.3" class="m" fill="#9ca3af" text-anchor="middle" xml:space="preserve">                      ║     ║   ╔══  ╗   ║        ║   ╔════╝ ╚══  ╔══╝</text>
-  <text x="330.0" y="56.3" class="m" fill="#09090b" text-anchor="middle" xml:space="preserve">    ▄██▀▀██▄        ██    ██  ██   ██  ██       ██  ██          ██    </text>
-  <text x="330.0" y="70.1" class="m" fill="#6e6e6e" text-anchor="middle" xml:space="preserve">       ▄▄                                                             </text>
-  <text x="330.0" y="70.1" class="m" fill="#9ca3af" text-anchor="middle" xml:space="preserve">                      ║     ║       ╔╝   ║        ║      ╗        ║   </text>
-  <text x="330.0" y="70.1" class="m" fill="#09090b" text-anchor="middle" xml:space="preserve">  ▄██▀    ▀██▄      ██    ██  ██████   ██       ██  █████       ██    </text>
-  <text x="330.0" y="83.9" class="m" fill="#6e6e6e" text-anchor="middle" xml:space="preserve">     ▄█▀▀█▄                                                           </text>
-  <text x="330.0" y="83.9" class="m" fill="#9ca3af" text-anchor="middle" xml:space="preserve">                      ║     ║   ╔═══╝    ║        ║   ╔══╝        ║   </text>
-  <text x="330.0" y="83.9" class="m" fill="#09090b" text-anchor="middle" xml:space="preserve">▄██▀        ▀██▄    ██    ██  ██       ██       ██  ██          ██    </text>
-  <text x="330.0" y="97.7" class="m" fill="#6e6e6e" text-anchor="middle" xml:space="preserve">   ▄█▀    ▀█▄                                                         </text>
-  <text x="330.0" y="97.7" class="m" fill="#9ca3af" text-anchor="middle" xml:space="preserve">                    ╚      ╔╝   ║             ╗   ║   ║           ║   </text>
-  <text x="330.0" y="97.7" class="m" fill="#09090b" text-anchor="middle" xml:space="preserve">       ██            ██████   ██       ███████  ██  ██          ██    </text>
-  <text x="330.0" y="111.5" class="m" fill="#6e6e6e" text-anchor="middle" xml:space="preserve">  ▀▀        ▀▀                                                        </text>
-  <text x="330.0" y="111.5" class="m" fill="#9ca3af" text-anchor="middle" xml:space="preserve">                     ╚═════╝  ╚═╝      ╚══════╝ ╚═╝ ╚═╝         ╚═╝   </text>
-  <text x="330.0" y="111.5" class="m" fill="#09090b" text-anchor="middle" xml:space="preserve">       ██                                                             </text>
+  <rect width="604" height="132" fill="#ffffff" />
+  <g transform="translate(28 20.4) scale(3.8)" fill="none">
+    <path d="M3 13L12 4L21 13" stroke="#0a0a0a" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" />
+    <path d="M12 15.25V20" stroke="#0a0a0a" stroke-width="2.1" stroke-linecap="round" />
+    <path d="M6.25 16.5L12 10.75L17.75 16.5" stroke="#6e6e6e" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" />
+  </g>
+  <text x="144" y="34.5" class="g" fill="#0a0a0a" xml:space="preserve">██   ██  ██████▄  ██       ██  ███████  ████████</text>
+  <text x="144" y="49.125" class="g" fill="#0a0a0a" xml:space="preserve">██   ██  ██   ██  ██       ██  ██          ██   </text>
+  <text x="144" y="63.75" class="g" fill="#0a0a0a" xml:space="preserve">██   ██  ██████▀  ██       ██  █████       ██   </text>
+  <text x="144" y="78.375" class="g" fill="#0a0a0a" xml:space="preserve">██   ██  ██       ██       ██  ██          ██   </text>
+  <text x="144" y="93" class="g" fill="#0a0a0a" xml:space="preserve">██   ██  ██       ██       ██  ██          ██   </text>
+  <text x="144" y="107.625" class="g" fill="#0a0a0a" xml:space="preserve"> ▀███▀   ██       ███████  ██  ██          ██   </text>
 </svg>

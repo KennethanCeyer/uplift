@@ -1,6 +1,6 @@
 <p align="center">
-  <img src="./docs/assets/logo_dark.svg#gh-dark-mode-only" width="420" alt="uplift logo" />
-  <img src="./docs/assets/logo_light.svg#gh-light-mode-only" width="420" alt="uplift logo" />
+  <img src="./docs/assets/logo_dark.svg#gh-dark-mode-only" width="440" alt="uplift logo" />
+  <img src="./docs/assets/logo_light.svg#gh-light-mode-only" width="440" alt="uplift logo" />
 </p>
 
 <p align="center">

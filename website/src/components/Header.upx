@@ -1,12 +1,6 @@
 import { SiteHeader } from 'wrapup'
 import { DOC_CHAPTERS, DOC_GROUPS } from '../data/docs.upx'
-
-func BrandLogo() {
-    return <svg viewBox="0 0 28 28" width="24" height="24" fill="none">
-        <path d="M14 3.5L23.5 13H18.5V19.5H9.5V13H4.5L14 3.5Z" stroke="currentColor" strokeWidth="2.1" strokeLinejoin="round" />
-        <path d="M8.5 23.5H19.5" stroke="var(--text-tertiary)" strokeWidth="2.2" strokeLinecap="round" />
-    </svg>
-}
+import { UpliftMark } from './UpliftMark.upx'
 
 export func Header({ route, navigate, theme, toggleTheme, onOpenSearch }) {
     const startAndCore = DOC_CHAPTERS.filter((c) => c.group === DOC_GROUPS[0] || c.group === DOC_GROUPS[1])
@@ -35,7 +29,7 @@ export func Header({ route, navigate, theme, toggleTheme, onOpenSearch }) {
     ]
 
     return <SiteHeader
-        brand={{ name: "uplift", badge: "v0.1.0", href: "/", ariaLabel: "uplift home", logoNode: <BrandLogo /> }}
+        brand={{ name: "uplift", badge: "v0.1.0", href: "/", ariaLabel: "uplift home", logoNode: <UpliftMark /> }}
         navItems={[
             { label: "Install", href: "/install" },
             { label: "Docs", href: "/docs", isDocs: true },

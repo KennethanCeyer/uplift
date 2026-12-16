@@ -1,5 +1,13 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" fill="none">
-  <rect width="32" height="32" rx="6" fill="#101216"/>
-  <path d="M16 6L25 15H20.5V22H11.5V15H7L16 6Z" fill="#FFFFFF"/>
-  <rect x="9" y="24" width="14" height="2.5" fill="#FFFFFF"/>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" role="img" aria-label="uplift">
+  <style>
+    .p { stroke: #0a0a0a; }
+    .s { stroke: #6e6e6e; }
+    @media (prefers-color-scheme: dark) {
+      .p { stroke: #ffffff; }
+      .s { stroke: #8c8c8c; }
+    }
+  </style>
+  <path class="p" d="M3 13L12 4L21 13" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" />
+  <path class="p" d="M12 15.25V20" stroke-width="2.1" stroke-linecap="round" />
+  <path class="s" d="M6.25 16.5L12 10.75L17.75 16.5" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" />
 </svg>
