@@ -737,7 +737,7 @@ export func OpenApiPreview({ compact }) {
 
                     <div className="oapi-doc-resps">
                         <span className="oapi-sub-label">Documented Responses</span>
-                        <table className="docs-table" style={{ margin: "6px 0 0 0" }}>
+                        <div className="table-wrap"><table className="docs-table" style={{ margin: "6px 0 0 0" }}>
                             <thead>
                                 <tr>
                                     <th>Status</th>
@@ -768,7 +768,7 @@ export func OpenApiPreview({ compact }) {
                                     </td>
                                 </tr>)}
                             </tbody>
-                        </table>
+                        </table></div>
                     </div>
                 </div>}
             </div>
