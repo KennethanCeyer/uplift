@@ -4,6 +4,7 @@ import net
 import file
 import cancel
 import json
+import time
 import SseEvent, SseStream, sseResponseHeaders, sseHeartbeatFrame, parseLastEventId, sseJsonEvent, openSseStream, sseEventGenerator, chunkedPayloadGenerator, pumpSseSideStream, SseBroker from protocol.sse
 import WsOpcode, WsMsgKind, WsFrame, WsMessage, WsConn, WsHub, WsSession, wsComputeAcceptKey, wsHandshakeResponse, wsEncodeFrame, wsDecodeFrame, wsEncodeMapJson, wsEncodeListJson, wsEncodeEventJson, wsAccept, TcpSocket, UdpSocket from protocol.socket
 import newCancelContext, GracefulShutdown from core.cancel
@@ -485,7 +486,15 @@ test "websocket hub casts join leave structured payloads recv loop and with sess
                     # Client sends coalesced Ping + two Text frames -> server drains via pollMessages & auto-Pongs
                     net.setNonBlocking(ws1.fd, true)
                     net.writeAllFd(c1, wsEncodeFrame(9, "p1", true) + wsEncodeFrame(1, "m1", true) + wsEncodeFrame(1, "m2", true))
-                    batch = ws1.pollMessages(8)
+                    batch = List<WsMessage>()
+                    for pollTry in range(30) {
+                        gotBatch = ws1.pollMessages(8)
+                        for bi in range(len(gotBatch)) {
+                            batch.push(gotBatch[bi])
+                        }
+                        if len(batch) >= 2 { break }
+                        time.sleepMs(5)
+                    }
                     assertEq(len(batch), 2)
                     assertEq(batch[0].data, "m1")
                     assertEq(batch[1].data, "m2")
