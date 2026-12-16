@@ -111,7 +111,7 @@ func main() {
 
 When OpenAPI is enabled, `GET /docs` renders a self-contained, zero-CDN interactive API console backed by live `/openapi.json` output and `components.securitySchemes`:
 
-- **Two-column layout with search:** Filter endpoints, tags, and schemas in real time from the left sidebar and jump directly to any operation or schema card.
+- **2 column layout with search:** Filter endpoints, tags, and schemas in real time from the left sidebar and jump directly to any operation or schema card.
 - **Authorize panel:** Click `Authorize` in the top bar to acquire an HS256 JWT access token in one click via `POST /oauth/token` (Client Credentials) or paste an existing Bearer token. The panel decodes and displays the active JWT payload claims (`sub`, `scope`, `exp`) and injects `Authorization: Bearer ...` automatically on protected requests.
 - **Live Try-It-Out execution:** Expand any endpoint to edit path, query, and header parameters (pre-filled with `@apiParam` examples) and edit JSON request bodies (auto-populated from `$ref` schemas). Click `Send Request` to execute a real `fetch()` request against the running server and inspect the status badge, latency in milliseconds, payload byte size, syntax-highlighted JSON response body, response headers, and a copyable `cURL` command.
 - **Schema inspector:** Expand any DTO under `Schemas` to inspect property types, required flags, example values, and raw JSON Schema 2020-12 output.

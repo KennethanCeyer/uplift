@@ -4,7 +4,7 @@
 
 ## Built-In Endpoints
 
-Every `uplift` HTTP server exposes OAuth 2.0 and JWT inspection routes out of the box:
+Every `uplift` HTTP server exposes OAuth 2.0 and JWT inspection routes by default:
 
 | Method | Path | Standard | Purpose |
 | --- | --- | --- | --- |

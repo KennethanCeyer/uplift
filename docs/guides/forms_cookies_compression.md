@@ -85,7 +85,7 @@ func submitContact(c: Context) -> nil {
 
 ## 3. Multipart File Uploads (`multipart/form-data`) & Downloads
 
-Parse RFC 7578 multipart submissions — including multiple text fields and binary-safe file parts — with `c.multipart()` and `c.formFile(fieldName)`:
+Parse RFC 7578 multipart form uploads (both text fields and binary file parts) with `c.multipart()` and `c.formFile(fieldName)`:
 
 ```up
 import file

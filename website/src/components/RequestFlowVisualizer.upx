@@ -193,7 +193,7 @@ export func RequestFlowVisualizer() {
 
                     <div className="flow-visual">
                         {stageIdx === 0 && <div>
-                            <svg viewBox="0 0 520 220" className="flow-svg" role="img" aria-label="Four epoll worker loops receiving balanced connections via curved arrows">
+                            <svg viewBox="0 0 520 220" className="flow-svg" role="img" aria-label="4 epoll worker loops receiving balanced connections via curved arrows">
                                 <defs>
                                     <marker id="uplift-flow-arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
                                         <path d="M 1.5 1.5 L 8.5 5 L 1.5 8.5" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" />

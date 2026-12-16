@@ -21,7 +21,7 @@
 
 ## Built-In Server Capabilities
 
-Out of the box, `createBuiltInUpliftMcpServer` registers:
+By default, `createBuiltInUpliftMcpServer` registers:
 
 - **Tools:** `uplift_health`, `uplift_list_routes`, `uplift_openapi_spec`, and `uplift_echo`
 - **Resources:** `uplift://openapi.json` (`application/json`) and `uplift://routes` (`application/json`)

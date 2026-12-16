@@ -1,6 +1,6 @@
 # HTTPS, Native TLS 1.2 / 1.3, ALPN & Reverse Proxies
 
-`uplift` includes native TLS 1.2 and TLS 1.3 termination (`src/protocol/tls.up`) powered by lazy-loaded OpenSSL via `up`'s C ABI interop (`import c`). You can serve HTTPS directly from a single `uplift` binary with ALPN HTTP/2 (`h2`) and HTTP/1.1 negotiation, mutual TLS (mTLS), encrypted static files, and automatic HTTP-to-HTTPS redirects — or terminate TLS at a reverse proxy (nginx, Caddy, Envoy, Cloudflare) with `useTrustProxy(true)`.
+`uplift` includes native TLS 1.2 and TLS 1.3 termination (`src/protocol/tls.up`) powered by lazy-loaded OpenSSL via `up`'s C ABI interop (`import c`). You can serve HTTPS directly from a single `uplift` binary with ALPN HTTP/2 (`h2`) and HTTP/1.1 negotiation, mutual TLS (mTLS), encrypted static files, and automatic HTTP-to-HTTPS redirects, or terminate TLS at a reverse proxy (nginx, Caddy, Envoy, Cloudflare) with `useTrustProxy(true)`.
 
 ## Quick Start: HTTPS in `UpliftApp`
 
@@ -152,7 +152,7 @@ When `httpsPort` is `443`, the `Location` header omits the port (`https://api.ex
 
 ## Outbound TLS Client (`tlsConnect`)
 
-`src/protocol/tls.up` also provides a zero-dependency OpenSSL client with SNI, ALPN, and CA verification — useful for integration tests and service-to-service HTTPS calls:
+`src/protocol/tls.up` also provides a zero-dependency OpenSSL client with SNI, ALPN, and CA verification, useful for integration tests and service-to-service HTTPS calls:
 
 ```up
 import tlsConnect from uplift.protocol.tls

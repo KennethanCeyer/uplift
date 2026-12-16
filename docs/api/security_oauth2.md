@@ -396,7 +396,7 @@ Decodes HTTP Basic Authentication header (`Authorization: Basic base64(id:secret
 | --- | --- |
 | `authHeader` | Raw Authorization header value. |
 
-**Returns:** Two-element list `[id, secret]`, or empty list when not Basic auth.
+**Returns:** 2 element list `[id, secret]`, or empty list when not Basic auth.
 
 ### `pkceComputeS256`
 

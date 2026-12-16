@@ -56,7 +56,7 @@ Enable OWASP-hardened defaults in one call:
 app.useSecurityHeaders()
 ```
 
-Or customize every header — including `Content-Security-Policy`, HSTS `preload`, `X-Frame-Options`, `Referrer-Policy`, `Permissions-Policy`, `Cross-Origin-Opener-Policy`, and `Cross-Origin-Resource-Policy`:
+Or customize every header, including `Content-Security-Policy`, HSTS `preload`, `X-Frame-Options`, `Referrer-Policy`, `Permissions-Policy`, `Cross-Origin-Opener-Policy`, and `Cross-Origin-Resource-Policy`:
 
 ```up
 import SecurityHeadersConfig from uplift.middleware.web_security

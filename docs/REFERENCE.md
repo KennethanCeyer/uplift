@@ -5815,7 +5815,7 @@ Decodes an RFC 7541 N-bit prefix integer starting at `offset`, returning `[value
 | `offset` | Starting byte index. |
 | `prefixBits` | Number of prefix bits (4..8). |
 
-**Returns:** Two-element list `[decodedValue, nextOffset]`.
+**Returns:** 2 element list `[decodedValue, nextOffset]`.
 
 ### `hpackReadStr`
 
@@ -11517,7 +11517,7 @@ Decodes HTTP Basic Authentication header (`Authorization: Basic base64(id:secret
 | --- | --- |
 | `authHeader` | Raw Authorization header value. |
 
-**Returns:** Two-element list `[id, secret]`, or empty list when not Basic auth.
+**Returns:** 2 element list `[id, secret]`, or empty list when not Basic auth.
 
 ### `pkceComputeS256`
 

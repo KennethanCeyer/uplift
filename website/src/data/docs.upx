@@ -449,7 +449,7 @@ func main() {
             {
                 id: "low-level-router",
                 heading: "Low-Level Router & upquery Introspection",
-                body: "Under the hood, `Router` resolves static routes via an O(1) hash map and matches dynamic `:param` and `*wildcard` segments with automatic `405 Method Not Allowed` (`Allow:` header) computation. Query route metadata declaratively with `upquery`.",
+                body: "`Router` resolves static routes via an O(1) hash map and matches dynamic `:param` and `*wildcard` segments with automatic `405 Method Not Allowed` (`Allow:` header) computation. Query route metadata declaratively with `upquery`.",
                 codeTitle: "router_introspect.up",
                 codeLang: "up",
                 code: `import Router, RouteGroup from uplift.routing.router
@@ -567,7 +567,7 @@ class ResponseEnvelope {
                         ["@after", "Global last", "Records latency telemetry and flushes HTTP wire frames via `writev2Fd`."]
                     ]
                 },
-                note: "You can step through every stage interactively—including 401 short-circuits, 429 rate-limit cutoffs, and 502 error recovery—inside the **Playground**."
+                note: "You can step through every stage interactively, including 401 short-circuits, 429 rate-limit cutoffs, and 502 error recovery—inside the **Playground**."
             },
             {
                 id: "middleware-telemetry",
@@ -699,7 +699,7 @@ curl -i -H "Range: bytes=0-63" http://127.0.0.1:8081/static/bundle.bin`
                     "**Hot File Cache & Kernel `sendfile(2)`:** Worker-local `StaticFileCache` caches frequently accessed files under 256 KiB for single-call vectored writes and streams larger files directly from kernel page cache via `net.sendFileFd`.",
                     "**ETag Conditional Caching:** Computes weak ETags and replies `304 Not Modified` with zero body bytes when `If-None-Match` matches.",
                     "**Byte-Range Streaming (`206 Partial Content`):** Parses `Range: bytes=start-end`, returns `416 Range Not Satisfiable` on invalid bounds, and streams only the requested slice.",
-                    "**Automatic MIME Detection:** Resolves `.html`, `.css`, `.js`, `.json`, `.svg`, `.png`, `.woff2`, `.wasm`, `.txt`, and `.bin` out of the box."
+                    "**Automatic MIME Detection:** Resolves `.html`, `.css`, `.js`, `.json`, `.svg`, `.png`, `.woff2`, `.wasm`, `.txt`, and `.bin` by default."
                 ]
             }
         ]
@@ -747,7 +747,7 @@ func handleChat(hub: WsHub, clientFd: int, wsKey: str, userId: str) -> nil {
             },
             {
                 id: "ws-cast-modes",
-                heading: "Seven Targeted Cast Modes",
+                heading: "7 Targeted Cast Modes",
                 body: "Inspect live room state anytime with `hub.members(room)`, `hub.roomsOf(userId)`, `hub.memberCount(room)`, and `hub.roomCount()`.",
                 table: {
                     headers: ["Mode", "Methods", "Use Case"],
@@ -956,16 +956,16 @@ func main() {
             },
             {
                 id: "clean-layers",
-                heading: "Six-Layer Clean Architecture",
+                heading: "6 Layer Architecture",
                 body: "Inner protocol and core layers define pure value types and zero-copy codecs with zero dependency on sockets or OS reactors.",
                 table: {
                     headers: ["Layer", "Directory", "Modules & Responsibilities"],
                     rows: [
-                        ["Core", "`src/core/`", "`types.up`, `extensions.up`, `cancel.up` — config, receiver helpers, hierarchical cancellation."],
-                        ["Protocol", "`src/protocol/`", "`http_parser.up`, `http_codec.up`, `sse.up`, `socket.up` — zero-copy `StrSpan` parser, `writev2`, SSE, RFC 6455 WS."],
-                        ["Routing", "`src/routing/`", "`router.up` — O(1) static map, `:param` / `*wildcard` matcher, 405 detection, `upquery` introspection."],
-                        ["MVC & OpenAPI", "`src/mvc/`", "`mvc.up`, `openapi.up`, `builtin_api.up` — compile-time `@route.group` discovery, OpenAPI 3.1.0 JSON & `/docs`."],
-                        ["Application", "`src/app/`", "`app.up`, `context.up` — `UpliftApp`, fluent `AppGroup`, `Context`, `reflect.invokeId` dispatch, `app.handle(req)`."],
+                        ["Core", "`src/core/`", "`types.up`, `extensions.up`, `cancel.up`: config, receiver helpers, hierarchical cancellation."],
+                        ["Protocol", "`src/protocol/`", "`http_parser.up`, `http_codec.up`, `sse.up`, `socket.up`: zero-copy `StrSpan` parser, `writev2`, SSE, RFC 6455 WS."],
+                        ["Routing", "`src/routing/`", "`router.up`: O(1) static map, `:param` / `*wildcard` matcher, 405 detection, `upquery` introspection."],
+                        ["MVC & OpenAPI", "`src/mvc/`", "`mvc.up`, `openapi.up`, `builtin_api.up`: compile-time `@route.group` discovery, OpenAPI 3.1.0 JSON & `/docs`."],
+                        ["Application", "`src/app/`", "`app.up`, `context.up`: `UpliftApp`, fluent `AppGroup`, `Context`, `reflect.invokeId` dispatch, `app.handle(req)`."],
                         ["Runtime & Security", "`src/runtime/`, `src/security/`, `src/mcp/`", "`StaticFileCache`, `UpliftServer`, `JwtService`, `OAuth2Provider`, `McpServer`, `TestApp`."]
                     ]
                 }
@@ -1051,7 +1051,7 @@ func main() {
             {
                 id: "oauth2-endpoints",
                 heading: "Built-In OAuth 2.0 Endpoints",
-                body: "Every `uplift` HTTP server exposes RFC-compliant discovery, token issuance, introspection, and immediate `jti` revocation endpoints out of the box.",
+                body: "Every `uplift` HTTP server exposes RFC-compliant discovery, token issuance, introspection, and immediate `jti` revocation endpoints by default.",
                 table: {
                     headers: ["Endpoint", "Standard", "Purpose"],
                     rows: [

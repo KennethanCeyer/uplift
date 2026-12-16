@@ -579,7 +579,7 @@ export func OpenApiPreview({ compact }) {
                         <i className={authorized ? "ri-shield-check-line" : "ri-shield-keyhole-line"} aria-hidden="true" />
                         <span>
                             Requires: <code>bearerAuth ({activeEp.scope || "read"})</code>
-                            {authorized ? " — active token attached automatically" : " — click Authorize to attach token"}
+                            {authorized ? " (active token attached automatically)" : " (click Authorize to attach token)"}
                         </span>
                     </div>}
 
@@ -692,7 +692,7 @@ export func OpenApiPreview({ compact }) {
                                 HTTP {lastResp.status} {lastResp.statusText}
                             </span>
                             <span className="oapi-resp-meta">
-                                {lastResp.ms} ms · {lastResp.body.length} B · run #{reqCount}
+                                {lastResp.ms} ms | {lastResp.body.length} B | run #{reqCount}
                             </span>
                         </div>
 

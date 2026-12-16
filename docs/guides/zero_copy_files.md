@@ -65,9 +65,9 @@ with newHttpServer("127.0.0.1", 8081, 4) as srv {
 
 Inside any route handler:
 
-- `c.file(path)` — zero-copy `sendfile(2)` response.
-- `c.sendFile(rootDir, relPath)` — path-traversal-safe static streaming with `ETag` and `Range`.
-- `c.download(path, filename)` — sets `Content-Disposition: attachment; filename="..."` with header-injection sanitization.
+- `c.file(path)`: zero-copy `sendfile(2)` response.
+- `c.sendFile(rootDir, relPath)`: path-traversal-safe static streaming with `ETag` and `Range`.
+- `c.download(path, filename)`: sets `Content-Disposition: attachment; filename="..."` with header-injection sanitization.
 
 ```up
 @get("/downloads/invoice")

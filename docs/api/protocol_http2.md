@@ -420,7 +420,7 @@ Decodes an RFC 7541 N-bit prefix integer starting at `offset`, returning `[value
 | `offset` | Starting byte index. |
 | `prefixBits` | Number of prefix bits (4..8). |
 
-**Returns:** Two-element list `[decodedValue, nextOffset]`.
+**Returns:** 2 element list `[decodedValue, nextOffset]`.
 
 ### `hpackReadStr`
 
