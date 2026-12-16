@@ -21,9 +21,9 @@ func buildCast(title, width, height, events) {
     return lines.join("\n")
 }
 
-export const UPLIFT_SESSION_CAST = buildCast("uplift serve and test", 80, 16, [
+export const UPLIFT_SESSION_CAST = buildCast("uplift quickstart", 80, 16, [
     [0.15, "o", B + "$" + R + " "],
-    [0.45, "o", "up pkg add uplift github.com/KennethanCeyer/uplift@v0.1.0" + CR],
+    [0.45, "o", "up pkg add uplift" + CR],
     [1.00, "o", G + "[pkg] " + R + " resolved uplift v0.1.0 (LLVM 18 native target, 0 extra deps)" + CR + CR],
     [1.90, "o", B + "$" + R + " uplift serve --workers 4 --port 8080" + CR],
     [2.45, "o", G + "[boot]" + R + " 4 epoll workers listening on http://127.0.0.1:8080 (RSS 5.1 MB)" + CR],
@@ -31,10 +31,9 @@ export const UPLIFT_SESSION_CAST = buildCast("uplift serve and test", 80, 16, [
     [3.80, "o", B + "$" + R + " curl -s -H \"x-api-token: dev-42\" http://127.0.0.1:8080/api/v1/tasks/42" + CR],
     [4.35, "o", "{\"ok\":true,\"data\":{\"id\":\"42\",\"caller\":\"dev-42\"}}" + CR],
     [4.70, "o", D + "[http]" + R + " GET /api/v1/tasks/42 -> 200 OK  0.14 ms  (auth -> envelope)" + CR + CR],
-    [5.80, "o", B + "$" + R + " up test tests/" + CR],
-    [6.35, "o", G + "  PASS " + R + " tests/routes_test.up   in-process routes and JWT auth   (1.2 ms)" + CR],
-    [6.75, "o", G + "  PASS " + R + " tests/ws_hub_test.up   WsHub rooms and out{} teardown   (0.9 ms)" + CR],
-    [7.15, "o", G + "  PASS " + R + " tests/sse_test.up      SseBroker Last-Event-ID replay   (0.8 ms)" + CR],
-    [7.60, "o", B + "3 passed, 0 failed" + R + "  (zero-socket TestApp, 0 TCP ports bound, RSS 4.8 MB)" + CR],
-    [9.80, "o", ""]
+    [5.80, "o", B + "$" + R + " curl -sN \"http://127.0.0.1:8080/events?count=2\"" + CR],
+    [6.35, "o", C + "id:" + R + " 1   " + C + "event:" + R + " tick   " + D + "data: {\"seq\":1,\"topic\":\"tick\"}" + R + CR],
+    [6.85, "o", C + "id:" + R + " 2   " + C + "event:" + R + " tick   " + D + "data: {\"seq\":2,\"topic\":\"tick\"}" + R + CR],
+    [7.40, "o", G + "[sse] " + R + " 2 events streamed with Last-Event-ID replay ready" + CR],
+    [9.40, "o", ""]
 ])
