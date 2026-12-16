@@ -53,7 +53,7 @@ func ensureBenchBinaries(repoDir: str, benchDir: str, onlySrv: str) -> nil {
     if (onlySrv == "" || onlySrv == "uplift") && !file.exists(srvDir + "/uplift/uplift_srv") {
         print("[build] Compiling uplift server (-O3)...")
         io.flush()
-        rc = process.exec("cd '" + repoDir + "' && '" + upBin + "' build -O3 --no-cache -o '" + srvDir + "/uplift/uplift_srv' '" + srvDir + "/uplift/main.up'")
+        rc = process.exec("cd '" + repoDir + "' && UP_PATH='" + repoDir + "/src' '" + upBin + "' build -O3 --no-cache -o '" + srvDir + "/uplift/uplift_srv' '" + srvDir + "/uplift/main.up'")
         if rc != 0 { print("ERROR: failed to build uplift_srv"); os.exit(1) }
     }
     if (onlySrv == "" || onlySrv == "actix") && !file.exists(srvDir + "/actix/target/release/actix_bench") && findExe("cargo") != "" {
