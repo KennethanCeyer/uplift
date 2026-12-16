@@ -258,7 +258,7 @@ func mimeTypeForPath(filePath: str) -> str {
         ".html", ".htm" => return "text/html; charset=utf-8"
         ".css" => return "text/css; charset=utf-8"
         ".js", ".mjs" => return "application/javascript; charset=utf-8"
-        ".json" => return "application/json; charset=utf-8"
+        ".json", ".map" => return "application/json; charset=utf-8"
         ".xml" => return "application/xml; charset=utf-8"
         ".txt", ".log", ".md" => return "text/plain; charset=utf-8"
         ".svg" => return "image/svg+xml"

@@ -46,6 +46,7 @@ test "core types enums status reasons and mime detection" {
     assertEq(mimeTypeForPath("/site.css"), "text/css; charset=utf-8")
     assertEq(mimeTypeForPath("/app.js"), "application/javascript; charset=utf-8")
     assertEq(mimeTypeForPath("/data.json"), "application/json; charset=utf-8")
+    assertEq(mimeTypeForPath("/assets/app.js.map"), "application/json; charset=utf-8")
     assertEq(mimeTypeForPath("/feed.xml"), "application/xml; charset=utf-8")
     assertEq(mimeTypeForPath("/readme.txt"), "text/plain; charset=utf-8")
     assertEq(mimeTypeForPath("/logo.svg"), "image/svg+xml")
