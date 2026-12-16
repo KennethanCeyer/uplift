@@ -43,6 +43,7 @@ export const UPLIFT_REF_MODULES = [
                     { sig: "stop(reason: str)", desc: "Triggers cooperative graceful shutdown across all worker loops." },
                     { sig: "close()", desc: "Releases listen socket, cancellation token, and atomic counters idempotently." }
                 ],
+                simPreset: "users_get",
                 example: `import UpliftApp from uplift.app.app
 
 func main() {
@@ -69,9 +70,15 @@ func main() {
                     { sig: "get(subPath: str, handlerKey: str) -> AppGroup", desc: "Registers a GET route bound to an annotated callable key." },
                     { sig: "post / put / patch / delete(subPath: str, handlerKey: str) -> AppGroup", desc: "Registers POST, PUT, PATCH, or DELETE routes on this group." }
                 ],
-                example: `v2 = app.group("/api/v2").tag("v2").use("auth").intercept("envelope")
-tasks = v2.group("/tasks")
-tasks.get("/:id", "TasksRoutes.getOne")`
+                simPreset: "users_get",
+                example: `import UpliftApp from uplift.app.app
+
+func main() {
+    app = UpliftApp()
+    v2 = app.group("/api/v2").tag("v2").use("auth").intercept("envelope")
+    tasks = v2.group("/tasks")
+    tasks.get("/:id", "TasksRoutes.getOne")
+}`
             },
             {
                 kind: "class",
@@ -116,7 +123,10 @@ tasks.get("/:id", "TasksRoutes.getOne")`
                     { sig: "abort(statusCode: int, body: str)", desc: "Short-circuits middleware/handler pipeline with an immediate response." },
                     { sig: "fail(msg: str) / clearError() -> Context / error() -> str", desc: "Marks or recovers an error state handled by @intercept.error hooks." }
                 ],
-                example: `@get("/users/:id")
+                simPreset: "users_get",
+                example: `import Context from uplift.app.context
+
+@get("/users/:id")
 func getUser(c: Context) -> nil {
     id = c.param("id")
     fmt = c.query("format", "full")
@@ -250,12 +260,14 @@ func getUser(c: Context) -> nil {
                 ],
                 example: `import Router, RouteGroup from uplift.routing.router
 
-router = Router()
-api = RouteGroup(router, "/api/v1", "users")
-api.get("/users/:id", 2)
+func main() {
+    router = Router()
+    api = RouteGroup(router, "/api/v1", "users")
+    api.get("/users/:id", 2)
 
-m = router.matchRoute("GET", "/api/v1/users/42")
-if m.matched { print(m.params["id"]) }`
+    m = router.matchRoute("GET", "/api/v1/users/42")
+    if m.matched { print(m.params["id"]) }
+}`
             },
             {
                 kind: "class",
@@ -385,10 +397,12 @@ if m.matched { print(m.params["id"]) }`
                 ],
                 example: `import newCancelContext from uplift.core.cancel
 
-with newCancelContext() as root {
-    with root.deriveTimeout(250) as req {
-        if !req.isCancelled() {
-            print("remaining:", req.remainingMs())
+func main() {
+    with newCancelContext() as root {
+        with root.deriveTimeout(250) as req {
+            if !req.isCancelled() {
+                print("remaining:", req.remainingMs())
+            }
         }
     }
 }`
@@ -480,12 +494,14 @@ with newCancelContext() as root {
                 ],
                 example: `import HttpResponse from uplift.protocol.http_codec
 
-res = HttpResponse()
-    .status(201)
-    .header("X-Version", "1")
-    .etag("v1-42")
-    .json("{\\"created\\":true}")
-res.writeToFd(clientFd)`
+func writeCreated(clientFd: int) -> nil {
+    res = HttpResponse()
+        .status(201)
+        .header("X-Version", "1")
+        .etag("v1-42")
+        .json("{\\"created\\":true}")
+    res.writeToFd(clientFd)
+}`
             }
         ]
     },
@@ -578,14 +594,16 @@ res.writeToFd(clientFd)`
                 ],
                 example: `import WsHub, wsAccept from uplift.protocol.socket
 
-wsOpt = wsAccept(userId, clientFd, wsKey)
-if wsOpt != nil {
-    with hub.openSession(wsOpt.expect("ws"), "lobby") as sess {
-        sess.roomcastOthers("lobby", "{\\"event\\":\\"join\\"}")
-        while sess.isOpen() {
-            msg = sess.recv()
-            if msg == nil { break }
-            sess.roomcastOthers("lobby", msg.expect("msg").data)
+func handleChat(hub: WsHub, userId: str, clientFd: int, wsKey: str) -> nil {
+    wsOpt = wsAccept(userId, clientFd, wsKey)
+    if wsOpt != nil {
+        with hub.openSession(wsOpt.expect("ws"), "lobby") as sess {
+            sess.roomcastOthers("lobby", "{\\"event\\":\\"join\\"}")
+            while sess.isOpen() {
+                msg = sess.recv()
+                if msg == nil { break }
+                sess.roomcastOthers("lobby", msg.expect("msg").data)
+            }
         }
     }
 }`
@@ -642,13 +660,16 @@ if wsOpt != nil {
                     { sig: "broadcastHeartbeat() -> int", desc: "Sends `: heartbeat` keep-alive frames to keep proxies open." },
                     { sig: "unsubscribe(fd: int) / close()", desc: "Removes client subscription and cleans up broker resources." }
                 ],
-                example: `import SseBroker, parseLastEventId from uplift.protocol.sse
+                example: `import HttpRequest from uplift.protocol.http_parser
+import SseBroker, parseLastEventId from uplift.protocol.sse
 
-with SseBroker(128) as broker {
-    lastId = parseLastEventId(req.header("last-event-id"))
-    broker.joinTopic("orders", clientFd, lastId)
-    out { broker.unsubscribe(clientFd) }
-    broker.publishTopic("orders", "shipped", "{\\"id\\":42}")
+func streamOrders(req: HttpRequest, clientFd: int) -> nil {
+    with SseBroker(128) as broker {
+        lastId = parseLastEventId(req.headerOr("last-event-id", ""))
+        broker.joinTopic("orders", clientFd, lastId)
+        out { broker.unsubscribe(clientFd) }
+        broker.publishTopic("orders", "shipped", "{\\"id\\":42}")
+    }
 }`
             },
             {
@@ -742,15 +763,17 @@ with SseBroker(128) as broker {
                     { sig: "bind() -> int", desc: "Binds the primary non-blocking listening socket and resolves ephemeral ports." },
                     { sig: "serveBlocking(watchSignals: bool) -> int", desc: "Runs parallel upflow workers until cancelled or SIGINT/SIGTERM arrives." },
                     { sig: "stop(reason: str)", desc: "Triggers cooperative cancellation and wakes all worker eventfd loops." },
-                    { sig: "stats() -> ServerStats", desc: "Captures a thread-safe snapshot of requestsTotal, activeConns, and RSS." },
+                    { sig: "stats() -> ServerStats", desc: "Captures a thread-safe snapshot of totalRequests, activeConnections, and RSS." },
                     { sig: "close()", desc: "Closes all sockets, eventfds, and atomic telemetry handles idempotently." }
                 ],
                 example: `import newHttpServer from uplift.runtime.server
 
-with newHttpServer("127.0.0.1", 8080, 4) as srv {
-    srv.config.staticRoot = "./public"
-    srv.bind()
-    srv.serveBlocking(true)
+func main() {
+    with newHttpServer("127.0.0.1", 8080, 4) as srv {
+        srv.config.staticRoot = "./public"
+        srv.bind()
+        srv.serveBlocking(true)
+    }
 }`
             },
             {
@@ -862,9 +885,11 @@ with newHttpServer("127.0.0.1", 8080, 4) as srv {
                 ],
                 example: `import McpServer, McpToolSpec from uplift.mcp.mcp
 
-srv = McpServer("orders-mcp", "1.0.0")
-srv.registerTool(McpToolSpec("lookup_order", "Fetch order status", "{\\"type\\":\\"object\\"}"))
-srv.serveStdio()`
+func main() {
+    srv = McpServer("orders-mcp", "1.0.0")
+    srv.registerTool(McpToolSpec("lookup_order", "Fetch order status", "{\\"type\\":\\"object\\"}"))
+    srv.serveStdio()
+}`
             },
             {
                 kind: "class",
@@ -898,11 +923,19 @@ srv.serveStdio()`
                     { sig: "withMock(spy: Mock) -> TestApp", desc: "Records request invocations on an up mock.fn(...) spy handle." },
                     { sig: "get / postJson / putJson / patchJson / delete -> TestResponse", desc: "Executes an in-process request and returns an assertable TestResponse." }
                 ],
-                example: `TestApp(app)
-    .withJwt(jwt, "user:ada", "read write")
-    .get("/api/secure")
-    .assertOk()
-    .assertJsonPathStr("sub", "user:ada")`
+                example: `import UpliftApp from uplift.app.app
+import JwtConfig, JwtService from uplift.security.jwt
+import TestApp from uplift.testing.testing
+
+test "secure endpoint" {
+    app = UpliftApp()
+    jwt = JwtService(JwtConfig("replace-with-32-byte-secret", "https://api.example.com", "my-api"))
+    TestApp(app)
+        .withJwt(jwt, "user:ada", "read write")
+        .get("/api/secure")
+        .assertOk()
+        .assertJsonPathStr("sub", "user:ada")
+}`
             },
             {
                 kind: "class",

@@ -10,7 +10,9 @@ export const SIM_PRESETS = [
         envelopeEnabled: true,
         rateLimitExceeded: false,
         body: "",
-        sourceCode: `@route.group("/api/users", tag = "users")
+        sourceCode: `import Context from uplift.app.context
+
+@route.group("/api/users", tag = "users")
 @middleware("timing")
 @intercept("envelope")
 class UsersRoutes {
@@ -34,8 +36,12 @@ class UsersRoutes {
         envelopeEnabled: true,
         rateLimitExceeded: false,
         body: "{\n  \"sku\": \"up-book-01\",\n  \"qty\": 2\n}",
-        sourceCode: `@middleware("jwt_auth")
+        sourceCode: `import Context from uplift.app.context
+import JwtConfig, JwtService, authenticateBearer from uplift.security.jwt
+
+@middleware("jwt_auth")
 func requireJwt(c: Context) -> nil {
+    jwt = JwtService(JwtConfig("replace-with-32-byte-secret", "https://api.example.com", "my-api"))
     res = authenticateBearer(jwt, c.header("authorization"), ["write"])
     if !res.ok {
         c.abort(401, "{\\"error\\":\\"invalid_token\\"}")
@@ -66,7 +72,9 @@ class OrdersRoutes {
         envelopeEnabled: true,
         rateLimitExceeded: false,
         body: "",
-        sourceCode: `@route.group("/api/admin", tag = "admin")
+        sourceCode: `import Context from uplift.app.context
+
+@route.group("/api/admin", tag = "admin")
 @middleware("jwt_auth")
 @intercept("envelope")
 class AdminRoutes {
@@ -88,7 +96,9 @@ class AdminRoutes {
         envelopeEnabled: true,
         rateLimitExceeded: false,
         body: "{\n  \"orderId\": \"ord_8042\",\n  \"amountCents\": 4900,\n  \"simulateError\": \"gateway_timeout\"\n}",
-        sourceCode: `@interceptor("envelope")
+        sourceCode: `import Context from uplift.app.context
+
+@interceptor("envelope")
 class ResponseEnvelope {
     func after(c: Context) -> nil {
         if !c.written && !c.aborted && c.statusCode() >= 200 && c.statusCode() < 300 {
@@ -106,7 +116,7 @@ class ResponseEnvelope {
 class PaymentRoutes {
     @post("/")
     func charge(c: Context) -> nil {
-        c.fail("gateway_timeout")
+        c.setError("gateway_timeout")
     }
 }`
     }

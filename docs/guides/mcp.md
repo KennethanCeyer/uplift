@@ -112,7 +112,7 @@ prompt = McpPromptSpec(
     "Generate an order triage checklist",
     "Inspect order {{order_id}} for payment and shipping anomalies."
 )
-prompt.args.push(McpPromptArg("order_id", "Order identifier", true))
+prompt.arguments.push(McpPromptArg("order_id", "Order identifier", true))
 srv.registerPrompt(prompt)
 
 // Serve over stdio:

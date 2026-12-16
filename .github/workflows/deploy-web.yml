@@ -46,6 +46,7 @@ jobs:
         run: |
           npm run build
           test -f dist/index.html
+          node ../scripts/verify-website-snippets.mjs --skip-up-check
 
       - name: Authenticate to Google Cloud
         uses: google-github-actions/auth@v2

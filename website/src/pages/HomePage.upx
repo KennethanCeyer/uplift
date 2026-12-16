@@ -46,10 +46,12 @@ func main() {
         file: "auth.up",
         presetId: "orders_post",
         latency: "108 us",
-        code: `import JwtService, authenticateBearer from uplift.security.jwt
+        code: `import Context from uplift.app.context
+import JwtConfig, JwtService, authenticateBearer from uplift.security.jwt
 
 @middleware("auth")
 func requireJwt(c: Context) -> nil {
+    jwt = JwtService(JwtConfig("replace-with-32-byte-secret", "https://api.example.com", "my-api"))
     res = authenticateBearer(jwt, c.header("authorization"), ["read"])
     if !res.ok {
         c.abort(401, "{\\"error\\":\\"unauthorized\\"}")
@@ -99,17 +101,20 @@ func handleChat(hub: WsHub, fd: int, key: str, user: str) -> nil {
         file: "orders_sse.up",
         presetId: "orders_post",
         latency: "84 us",
-        code: `import SseBroker, parseLastEventId from uplift.protocol.sse
+        code: `import HttpRequest from uplift.protocol.http_parser
+import SseBroker, parseLastEventId from uplift.protocol.sse
 
-with SseBroker(128) as broker {
-    lastId = parseLastEventId(req.header("last-event-id"))
-    broker.joinTopic("orders", clientFd, lastId)
-    out { broker.unsubscribe(clientFd) }
+func streamOrders(req: HttpRequest, clientFd: int) -> nil {
+    with SseBroker(128) as broker {
+        lastId = parseLastEventId(req.headerOr("last-event-id", ""))
+        broker.joinTopic("orders", clientFd, lastId)
+        out { broker.unsubscribe(clientFd) }
 
-    ev = Map<str, str>()
-    ev["orderId"] = "ord_42"
-    ev["status"] = "shipped"
-    broker.publishTopicMap("orders", "order.updated", ev)
+        ev = Map<str, str>()
+        ev["orderId"] = "ord_42"
+        ev["status"] = "shipped"
+        broker.publishTopicMap("orders", "order.updated", ev)
+    }
 }`
     }
 ]

@@ -262,7 +262,7 @@ export func runPipelineSimulation(config) {
                 "handler",
                 "error",
                 "c.jsonBody() failed to parse request body JSON.",
-                "c.fail(\"invalid_json_body\")",
+                "c.setError(\"invalid_json_body\")",
                 15
             )
         } else {
@@ -315,7 +315,7 @@ export func runPipelineSimulation(config) {
                 "handler",
                 "error",
                 "Upstream payment processor timed out; marked error on Context.",
-                "c.fail(\"" + errMsg + "\")",
+                "c.setError(\"" + errMsg + "\")",
                 31
             )
         } else {

@@ -330,7 +330,7 @@ class TasksRoutes {
     @post("/")
     func create(c: Context) -> nil {
         payload = c.jsonBody()
-        title = payload.getStr("title", "")
+        title = payload.get("title").asStr()
         if title == "" {
             c.abort(400, "{\\"error\\":\\"title is required\\"}")
             return
@@ -363,7 +363,9 @@ class TasksRoutes {
                 body: "Share authenticated caller metadata from `@middleware` to handlers with `c.setLocal()` / `c.local()`, and read app-wide settings configured via `app.set(key, val)` using `c.config()`.",
                 codeTitle: "locals_config.up",
                 codeLang: "up",
-                code: `@middleware("tenant")
+                code: `import Context from uplift.app.context
+
+@middleware("tenant")
 func attachTenant(c: Context) -> nil {
     tenant = c.headerOr("x-tenant-id", c.config("default_tenant", "public"))
     c.setLocal("tenant", tenant)
@@ -429,16 +431,20 @@ class TasksRoutes {
                 body: "When building dynamic or plugin-driven routers, `UpliftApp.group(...)` provides nestable programmatic route registration without raw integer handler IDs.",
                 codeTitle: "programmatic.up",
                 codeLang: "up",
-                code: `app = UpliftApp().useCors("*")
-v2 = app.group("/api/v2")
-    .tag("v2")
-    .use("auth")
-    .intercept("envelope")
-    .rateLimit(100)
+                code: `import UpliftApp from uplift.app.app
 
-items = v2.group("/items")
-items.get("/:id", "ItemHandlers.show")
-items.post("/", "ItemHandlers.create")`
+func main() {
+    app = UpliftApp().useCors("*")
+    v2 = app.group("/api/v2")
+        .tag("v2")
+        .use("auth")
+        .intercept("envelope")
+        .rateLimit(100)
+
+    items = v2.group("/items")
+    items.get("/:id", "ItemHandlers.show")
+    items.post("/", "ItemHandlers.create")
+}`
             },
             {
                 id: "low-level-router",
@@ -448,23 +454,25 @@ items.post("/", "ItemHandlers.create")`
                 codeLang: "up",
                 code: `import Router, RouteGroup from uplift.routing.router
 
-router = Router()
-router.get("/health", 1)
+func main() {
+    router = Router()
+    router.get("/health", 1)
 
-api = RouteGroup(router, "/api/v1", "users")
-api.get("/users/:id", 2)
-api.post("/users", 3)
-router.addRoute("GET", "/assets/*filepath", 4, "static", 1)
+    api = RouteGroup(router, "/api/v1", "users")
+    api.get("/users/:id", 2)
+    api.post("/users", 3)
+    router.addRoute("GET", "/assets/*filepath", 4, "static", 1)
 
-m = router.matchRoute("GET", "/api/v1/users/42")
-if m.matched {
-    userId = m.params["id"]
-} else if m.methodNotAllowed {
-    # Respond 405 with Allow: m.allowedMethods
-}
+    m = router.matchRoute("GET", "/api/v1/users/42")
+    if m.matched {
+        userId = m.params["id"]
+    } else if m.methodNotAllowed {
+        # Respond 405 with Allow: m.allowedMethods
+    }
 
-getRoutes = router.routesForMethod("GET")
-patterns = router.dynamicPatterns()`
+    getRoutes = router.routesForMethod("GET")
+    patterns = router.dynamicPatterns()
+}`
             },
             {
                 id: "routing-decorators",
@@ -497,7 +505,9 @@ patterns = router.dynamicPatterns()`
                 codeTitle: "middleware.up",
                 codeLang: "up",
                 simPreset: "admin_audit",
-                code: `@middleware("auth")
+                code: `import Context from uplift.app.context
+
+@middleware("auth")
 func requireToken(c: Context) -> nil {
     tok = c.header("x-api-token")
     if tok == "" {
@@ -523,7 +533,9 @@ class AdminRoutes {
                 codeTitle: "interceptor.up",
                 codeLang: "up",
                 simPreset: "pay_error",
-                code: `@interceptor("envelope")
+                code: `import Context from uplift.app.context
+
+@interceptor("envelope")
 class ResponseEnvelope {
     func before(c: Context) -> nil {
         c.setHeader("X-Request-Handled", "uplift")
@@ -550,7 +562,7 @@ class ResponseEnvelope {
                         ["@before", "Global first", "Runs before route-scoped middleware for request IDs, CORS, and parsing."],
                         ["@middleware(\"name\")", "Outer to inner", "Runs group and endpoint guards; `c.abort()` short-circuits downstream stages."],
                         ["@intercept.before(\"name\")", "Outer to inner", "Runs immediately before the matched route handler."],
-                        ["Handler", "Innermost", "Executes route logic and writes response or marks Context fault via `c.fail()`."],
+                        ["Handler", "Innermost", "Executes route logic and writes response or marks Context fault via `c.setError()`."],
                         ["@intercept.after / .error", "Inner to outer", "Wraps 2xx payloads or recovers errors via `c.clearError()`."],
                         ["@after", "Global last", "Records latency telemetry and flushes HTTP wire frames via `writev2Fd`."]
                     ]
@@ -566,19 +578,21 @@ class ResponseEnvelope {
                 code: `import MiddlewarePipeline, MiddlewareContext from uplift.middleware.middleware
 import HttpResponse from uplift.protocol.http_codec
 
-pipe = MiddlewarePipeline()
-    .withCors("*")
-    .withRateLimit(100, 60000)
-    .withMaxBodyBytes(1048576)
+func handleWithPipeline(ctx: MiddlewareContext) -> nil {
+    pipe = MiddlewarePipeline()
+        .withCors("*")
+        .withRateLimit(100, 60000)
+        .withMaxBodyBytes(1048576)
 
-if pipe.runBefore(ctx) {
-    ctx.res.status(200).json("{\\"ok\\":true}")
-}
-rec = pipe.runAfter(ctx, len(ctx.res.body))
+    if pipe.runBefore(ctx) {
+        ctx.res.status(200).json("{\\"ok\\":true}")
+    }
+    rec = pipe.runAfter(ctx, len(ctx.res.body))
 
-# Inspect telemetry with upquery helpers
-slow = pipe.slowestRequests(5000, 10)
-errs = pipe.errorPaths()`
+    # Inspect telemetry with upquery helpers
+    slow = pipe.slowestRequests(5000, 10)
+    errs = pipe.errorPaths()
+}`
             }
         ]
     },
@@ -597,7 +611,9 @@ errs = pipe.errorPaths()`
                 codeTitle: "errors.up",
                 codeLang: "up",
                 simPreset: "pay_error",
-                code: `@interceptor("envelope")
+                code: `import Context from uplift.app.context
+
+@interceptor("envelope")
 class ErrorEnvelope {
     func onError(c: Context) -> nil {
         msg = c.error()
@@ -612,7 +628,7 @@ class ErrorEnvelope {
 @intercept("envelope")
 func charge(c: Context) -> nil {
     body = c.jsonBody()
-    if body.getInt("amount", 0) <= 0 {
+    if body.get("amount").asInt() <= 0 {
         c.abort(400, "{\\"ok\\":false,\\"error\\":\\"amount must be positive\\"}")
         return
     }
@@ -784,23 +800,27 @@ func runWsReactor(hub: WsHub, conns: Map<int, WsConn>, loopId: int) -> nil {
                 body: "`openSseStream` writes `text/event-stream` headers automatically, while `SseBroker` fans out structured JSON/Map events to topic subscribers, sends `: heartbeat` keep-alives, and replays missed events for browsers reconnecting via `EventSource`.",
                 codeTitle: "orders_sse.up",
                 codeLang: "up",
-                code: `import SseBroker, parseLastEventId, sseEventGenerator, pumpSseSideStream from uplift.protocol.sse
+                code: `import CancelContext from uplift.core.cancel
+import HttpRequest from uplift.protocol.http_parser
+import SseBroker, parseLastEventId, sseEventGenerator, pumpSseSideStream from uplift.protocol.sse
 
-with SseBroker(128) as broker {
-    lastId = parseLastEventId(req.header("last-event-id"))
-    broker.joinTopic("orders", clientFd, lastId)
-    out { broker.unsubscribe(clientFd) }
+func streamOrders(req: HttpRequest, clientFd: int, ctx: CancelContext) -> nil {
+    with SseBroker(128) as broker {
+        lastId = parseLastEventId(req.headerOr("last-event-id", ""))
+        broker.joinTopic("orders", clientFd, lastId)
+        out { broker.unsubscribe(clientFd) }
 
-    ev = Map<str, str>()
-    ev["orderId"] = "ord_42"
-    ev["status"] = "shipped"
-    broker.publishTopicMap("orders", "order.updated", ev)
-    broker.broadcastHeartbeat()
-}
+        ev = Map<str, str>()
+        ev["orderId"] = "ord_42"
+        ev["status"] = "shipped"
+        broker.publishTopicMap("orders", "order.updated", ev)
+        broker.broadcastHeartbeat()
+    }
 
-# Or yield lazily from a stackful side coroutine with cooperative cancellation:
-stream = side sseEventGenerator("metrics", 20, 1)
-sent = pumpSseSideStream(clientFd, stream, ctx.handle)`
+    # Or yield lazily from a stackful side coroutine with cooperative cancellation:
+    stream = side sseEventGenerator("metrics", 20, 1)
+    sent = pumpSseSideStream(clientFd, stream, ctx.handle)
+}`
             },
             {
                 id: "raw-tcp-udp",
@@ -811,14 +831,16 @@ sent = pumpSseSideStream(clientFd, stream, ctx.handle)`
                 code: `import newTcpEchoServer from uplift.runtime.server
 import UdpSocket from uplift.protocol.socket
 
-with newTcpEchoServer("127.0.0.1", 9000, 4) as srv {
-    srv.bind()
-    srv.serveBlocking(true)
-}
+func main() {
+    with newTcpEchoServer("127.0.0.1", 9000, 4) as srv {
+        srv.bind()
+        srv.serveBlocking(true)
+    }
 
-with UdpSocket("127.0.0.1", 9100) as udp {
-    pkt = udp.recv(1024)
-    udp.sendTo("127.0.0.1", 9101, pkt)
+    with UdpSocket("127.0.0.1", 9100) as udp {
+        pkt = udp.recv(1024)
+        udp.sendTo("127.0.0.1", 9101, pkt)
+    }
 }`
             }
         ]
@@ -921,13 +943,15 @@ func handleRequest(gs: GracefulShutdown) -> int {
                 code: `import os
 import newHttpServer from uplift.runtime.server
 
-with newHttpServer("127.0.0.1", 8080, os.cpuCount()) as srv {
-    srv.config.keepAliveTimeoutMs = 30000
-    srv.config.maxBodyBytes = 1048576
-    srv.bind()
-    stats = srv.stats()
-    print("reqs=" + str(stats.requestsTotal) + " active=" + str(stats.activeConns))
-    srv.serveBlocking(true)
+func main() {
+    with newHttpServer("127.0.0.1", 8080, os.cpuCount()) as srv {
+        srv.config.keepAliveTimeoutMs = 30000
+        srv.config.maxBodyBytes = 1048576
+        srv.bind()
+        stats = srv.stats()
+        print("reqs=" + str(stats.totalRequests) + " active=" + str(stats.activeConnections))
+        srv.serveBlocking(true)
+    }
 }`
             },
             {
@@ -982,19 +1006,21 @@ with newHttpServer("127.0.0.1", 8080, os.cpuCount()) as srv {
                 simPreset: "orders_post",
                 code: `import JwtConfig, JwtClaims, JwtService, authenticateBearer from uplift.security.jwt
 
-cfg = JwtConfig("your-32-byte-secret", "https://api.example.com", "my-api")
-cfg.defaultTtlSec = 3600
-cfg.clockSkewSec = 10
-jwt = JwtService(cfg)
+func main() {
+    cfg = JwtConfig("your-32-byte-secret", "https://api.example.com", "my-api")
+    cfg.defaultTtlSec = 3600
+    cfg.clockSkewSec = 10
+    jwt = JwtService(cfg)
 
-claims = JwtClaims("user:42")
-claims.scope = "read write"
-claims.roles.push("admin")
-token = jwt.sign(claims)
+    claims = JwtClaims("user:42")
+    claims.scope = "read write"
+    claims.roles.push("admin")
+    token = jwt.sign(claims)
 
-res = authenticateBearer(jwt, "Bearer " + token, ["read"])
-if res.ok {
-    caller = res.claims.sub
+    res = authenticateBearer(jwt, "Bearer " + token, ["read"])
+    if res.ok {
+        caller = res.claims.sub
+    }
 }`
             },
             {
@@ -1003,21 +1029,24 @@ if res.ok {
                 body: "Configure `UPLIFT_JWT_SECRET` in production and register machine-to-machine (`client_credentials`) or public SPA (`authorization_code` + PKCE `S256`) clients on `OAuth2Provider`.",
                 codeTitle: "oauth_clients.up",
                 codeLang: "up",
-                code: `import OAuth2Provider, OAuthClient from uplift.security.oauth2
+                code: `import JwtConfig, JwtService from uplift.security.jwt
+import OAuth2Provider, OAuthClient from uplift.security.oauth2
 
-provider = OAuth2Provider("https://api.example.com", jwt)
+func main() {
+    jwt = JwtService(JwtConfig("your-32-byte-secret", "https://api.example.com", "my-api"))
+    provider = OAuth2Provider("https://api.example.com", jwt)
 
-svc = OAuthClient("billing-worker", "secret-key", true)
-svc.allowedGrants = ["client_credentials"]
-svc.allowedScopes = ["read", "billing:write"]
-provider.registerClient(svc)
+    svc = OAuthClient("billing-worker", "secret-key", true)
+    svc.grantTypes = ["client_credentials"]
+    svc.allowedScopes = ["read", "billing:write"]
+    provider.registerClient(svc)
 
-spa = OAuthClient("web-app", "", false)
-spa.requirePkce = true
-spa.allowedGrants = ["authorization_code", "refresh_token"]
-spa.allowedScopes = ["read", "write"]
-spa.redirectUris = ["https://app.example.com/callback"]
-provider.registerClient(spa)`
+    spa = OAuthClient("web-app", "", false)
+    spa.grantTypes = ["authorization_code", "refresh_token"]
+    spa.allowedScopes = ["read", "write"]
+    spa.redirectUris = ["https://app.example.com/callback"]
+    provider.registerClient(spa)
+}`
             },
             {
                 id: "oauth2-endpoints",
@@ -1070,7 +1099,10 @@ curl -s -X POST http://127.0.0.1:8080/oauth/revoke -d "token=$TOKEN"`
                 body: "Attach OpenAPI metadata directly onto DTO classes, fields, and route handlers so documentation stays synchronized with compiled code.",
                 codeTitle: "openapi_app.up",
                 codeLang: "up",
-                code: `@apiSchema(description = "Task record")
+                code: `import UpliftApp from uplift.app.app
+import Context from uplift.app.context
+
+@apiSchema(description = "Task record")
 class TaskDto {
     @schemaField(type = "string", required = true, example = "t-42")
     id: str
@@ -1124,24 +1156,26 @@ func main() {
                 codeLang: "up",
                 code: `import McpServer, McpToolSpec, McpResourceSpec, McpPromptSpec, McpPromptArg from uplift.mcp.mcp
 
-srv = McpServer("orders-mcp", "1.0.0")
-srv.registerTool(McpToolSpec(
-    "lookup_order",
-    "Fetch order status by ID",
-    "{\\"type\\":\\"object\\",\\"properties\\":{\\"order_id\\":{\\"type\\":\\"string\\"}},\\"required\\":[\\"order_id\\"]}"
-))
-srv.registerResource(McpResourceSpec(
-    "orders://schema",
-    "Order Schema",
-    "JSON Schema for order documents",
-    "application/json",
-    "{\\"type\\":\\"object\\"}"
-))
-prompt = McpPromptSpec("triage_order", "Order triage checklist", "Inspect order {{order_id}}.")
-prompt.args.push(McpPromptArg("order_id", "Order identifier", true))
-srv.registerPrompt(prompt)
+func main() {
+    srv = McpServer("orders-mcp", "1.0.0")
+    srv.registerTool(McpToolSpec(
+        "lookup_order",
+        "Fetch order status by ID",
+        "{\\"type\\":\\"object\\",\\"properties\\":{\\"order_id\\":{\\"type\\":\\"string\\"}},\\"required\\":[\\"order_id\\"]}"
+    ))
+    srv.registerResource(McpResourceSpec(
+        "orders://schema",
+        "Order Schema",
+        "JSON Schema for order documents",
+        "application/json",
+        "{\\"type\\":\\"object\\"}"
+    ))
+    prompt = McpPromptSpec("triage_order", "Order triage checklist", "Inspect order {{order_id}}.")
+    prompt.arguments.push(McpPromptArg("order_id", "Order identifier", true))
+    srv.registerPrompt(prompt)
 
-srv.serveStdio()`
+    srv.serveStdio()
+}`
             },
             {
                 id: "mcp-cli",

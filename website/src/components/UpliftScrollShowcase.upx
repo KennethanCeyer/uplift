@@ -15,7 +15,9 @@ const TOUR_CHAPTERS = [
         kind: "code",
         file: "tasks_api.up",
         badge: "LLVM switch",
-        code: `@interceptor("envelope")
+        code: `import Context from uplift.app.context
+
+@interceptor("envelope")
 class ResponseEnvelope {
     func after(c: Context) -> nil {
         if !c.written && c.statusCode() < 300 {
@@ -145,7 +147,7 @@ import TestApp from uplift.testing.testing
 
 test "in-process routes and JWT auth" {
     app = UpliftApp()
-    jwt = JwtService(JwtConfig(secret, iss, aud))
+    jwt = JwtService(JwtConfig("replace-with-32-byte-secret", "https://api.example.com", "my-api"))
 
     with mock.fn("app.requests") as spy {
         TestApp(app).withMock(spy)

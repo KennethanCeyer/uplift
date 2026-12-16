@@ -234,7 +234,7 @@ import SseBroker, parseLastEventId from uplift.protocol.sse
 
 with SseBroker(128) as broker {
     # Subscribe a client to the "orders" topic and replay missed events automatically
-    lastId = parseLastEventId(req.header("last-event-id"))
+    lastId = parseLastEventId(req.headerOr("last-event-id", ""))
     replayed = broker.joinTopic("orders", clientFd, lastId)
     out { broker.unsubscribe(clientFd) }
 

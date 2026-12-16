@@ -105,13 +105,12 @@ Register custom OAuth 2.0 clients on an `OAuth2Provider`:
 provider = OAuth2Provider("https://api.example.com", jwt)
 
 svc = OAuthClient("billing-worker", "secret-key", true)
-svc.allowedGrants = ["client_credentials"]
+svc.grantTypes = ["client_credentials"]
 svc.allowedScopes = ["read", "billing:write"]
 provider.registerClient(svc)
 
 spa = OAuthClient("web-app", "", false)
-spa.requirePkce = true
-spa.allowedGrants = ["authorization_code", "refresh_token"]
+spa.grantTypes = ["authorization_code", "refresh_token"]
 spa.allowedScopes = ["read", "write"]
 spa.redirectUris = ["https://app.example.com/callback"]
 provider.registerClient(spa)

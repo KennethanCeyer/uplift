@@ -256,7 +256,7 @@ export func RequestFlowVisualizer() {
                                     </div>
                                 })}
                             </div>
-                            <div className="flow-caption tnum">c.abort() short-circuits safely | c.fail() unwinds @interceptor.onError</div>
+                            <div className="flow-caption tnum">c.abort() short-circuits safely | c.setError() unwinds @interceptor.onError</div>
                         </div>}
 
                         {stageIdx === 3 && <div>

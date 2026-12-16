@@ -43,7 +43,7 @@ Read lock-free server counters safely across workers at any time:
 
 ```up
 stats = srv.stats()
-print("reqs=" + str(stats.requestsTotal) + " active=" + str(stats.activeConns))
+print("reqs=" + str(stats.totalRequests) + " active=" + str(stats.activeConnections))
 ```
 
 See [examples/01_hello_rest.up](../../examples/01_hello_rest.up) for a complete runnable server.

@@ -204,8 +204,8 @@ export func ReferencePage({ slug, navigate, openPlaygroundWith }) {
                     title={sym.name + ".up"}
                     lang="up"
                     code={sym.example}
-                    actionLabel={openPlaygroundWith ? "Try in Playground" : undefined}
-                    onAction={openPlaygroundWith ? () => openPlaygroundWith("users_get", "pipeline") : undefined}
+                    actionLabel={sym.simPreset && openPlaygroundWith ? "Try in Playground" : undefined}
+                    onAction={sym.simPreset && openPlaygroundWith ? () => openPlaygroundWith(sym.simPreset, "pipeline") : undefined}
                 />}
             </section>)}
         </article>
