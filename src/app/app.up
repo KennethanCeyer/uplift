@@ -788,6 +788,7 @@ func runAppWorkerLoop(listenFd: int, cfgJson: str, cancelHandle: int, reqCountHa
             }
 
             shouldClose = false
+            detachedFd = false
             isTlsFd = tlsConns.has(tagFd)
             {
                 chunk = ""
@@ -902,6 +903,11 @@ func runAppWorkerLoop(listenFd: int, cfgJson: str, cancelHandle: int, reqCountHa
                             }
                             handled += 1
                             if reqCountHandle != 0 { atomic.add(reqCountHandle, 1) }
+                            if ctx.detached {
+                                detachedFd = true
+                                shouldClose = true
+                                break
+                            }
                             if !ctx.keepAlive {
                                 shouldClose = true
                                 break
@@ -918,7 +924,9 @@ func runAppWorkerLoop(listenFd: int, cfgJson: str, cancelHandle: int, reqCountHa
                     tlsConns[tagFd].close()
                     tlsConns.delete(tagFd)
                 }
-                net.closeFd(tagFd)
+                if !detachedFd {
+                    net.closeFd(tagFd)
+                }
                 bufs.delete(tagFd)
                 if h2Sessions.has(tagFd) { h2Sessions.delete(tagFd) }
             }

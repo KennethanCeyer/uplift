@@ -26,6 +26,7 @@ Unified request and response context passed to every uplift route handler and mi
 | `locals` | `locals: Map<str,str>` |
 | `aborted` | `aborted: bool` |
 | `written` | `written: bool` |
+| `detached` | `detached: bool` |
 | `keepAlive` | `keepAlive: bool` |
 | `hasError` | `hasError: bool` |
 | `errMsg` | `errMsg: str` |
@@ -694,6 +695,17 @@ Marks the response as already streamed directly to `clientFd` (e.g. from a strea
 | `keepOpen` | True if the socket may remain open for HTTP/1.1 Keep-Alive. |
 
 **Returns:** This `Context` for fluent chaining.
+
+#### `detach`
+
+```up
+func detach() -> int
+```
+
+Detaches ownership of the raw `clientFd` socket from the worker event loop so a background `up` task can stream long-lived responses (such as SSE or upstream proxies) without blocking the reactor.
+The caller becomes responsible for calling `net.closeFd(fd)` once streaming finishes.
+
+**Returns:** Raw client socket descriptor (`-1` in zero-socket test mode).
 
 #### `writeRaw`
 

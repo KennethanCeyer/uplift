@@ -20,6 +20,7 @@ class Context {
     locals: Map<str, str>
     aborted: bool
     written: bool
+    detached: bool
     keepAlive: bool
     hasError: bool
     errMsg: str
@@ -39,6 +40,7 @@ class Context {
         this.locals = Map<str, str>()
         this.aborted = false
         this.written = false
+        this.detached = false
         this.keepAlive = req.keepAlive
         this.hasError = false
         this.errMsg = ""
@@ -453,6 +455,16 @@ class Context {
         this.written = true
         this.keepAlive = keepOpen
         return this
+    }
+
+    ## Detaches ownership of the raw `clientFd` socket from the worker event loop so a background `up` task can stream long-lived responses (such as SSE or upstream proxies) without blocking the reactor.
+    ## The caller becomes responsible for calling `net.closeFd(fd)` once streaming finishes.
+    ## @returns Raw client socket descriptor (`-1` in zero-socket test mode).
+    func detach() -> int {
+        this.written = true
+        this.keepAlive = false
+        this.detached = true
+        return this.clientFd
     }
 
     ## Writes raw wire bytes directly to `clientFd` and marks the response as written.

@@ -22,6 +22,18 @@ import UpliftApp, AppEngine, processAppH2Buffer from app.app
 import Context from app.context
 import TestClient, encodeMaskedClientWsFrame from testing.testing
 
+## Background stream helper proving `Context.detach()` hands off a live socket without blocking a single-worker `UpliftApp`.
+## @param cfd Detached client socket descriptor.
+## @returns `1` after writing and closing `cfd`.
+func pumpDetachedStream(cfd: int) -> int {
+    time.sleepMs(60)
+    body = "DETACHED_STREAM_OK"
+    hdr = "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: " + str(len(body)) + "\r\nConnection: close\r\n\r\n"
+    net.writeAllFd(cfd, hdr + body)
+    net.closeFd(cfd)
+    return 1
+}
+
 @controller("/rt-edge")
 class RuntimeEdgeController {
     @get("/hello")
@@ -38,6 +50,15 @@ class RuntimeEdgeController {
     func liveFile(c: Context) -> nil {
         root = c.config("staticRoot", "")
         c.sendFile(root, "/live.txt")
+    }
+
+    @get("/detached-stream")
+    func detachedStream(c: Context) -> nil {
+        cfd = c.detach()
+        if cfd >= 0 {
+            pumpFlow = up pumpDetachedStream(cfd)
+            pumpFlow.detach()
+        }
     }
 }
 
@@ -269,6 +290,18 @@ func runAppEdgeClient(port: int, cancelHandle: int) -> int {
         if badMcpRes.statusCode == 200 { passed += 1 }
         if tc.wsEcho("/rt-edge/hello", "hi") == "" { passed += 1 }
 
+        # 6. Detached streaming socket must not block concurrent requests on this 1-worker UpliftApp
+        fdDet = net.connectTimeout("127.0.0.1", port, 1500)
+        if fdDet >= 0 {
+            net.setTimeout(fdDet, 1500, 1500)
+            net.writeAllFd(fdDet, "GET /rt-edge/detached-stream HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
+            time.sleepMs(10)
+            concurrentResp = tc.get("/rt-edge/hello")
+            detResp = readUntilContains(fdDet, "DETACHED_STREAM_OK", 30)
+            if concurrentResp.statusCode == 200 && detResp.contains("DETACHED_STREAM_OK") { passed += 1 }
+            net.closeFd(fdDet)
+        }
+
         # Leave one idle connection briefly so shutdown cleans active sockets
         fdIdle = net.connectTimeout("127.0.0.1", port, 1500)
         time.sleepMs(15)
@@ -348,7 +381,7 @@ test "app engine processAppH2Buffer and live UpliftApp H2/h2c/HTTP1/SPA/sendFile
     file.remove(tmpBase + "/live.txt")
     file.remove(tmpBase + "/empty.txt")
     file.remove(tmpBase)
-    assert_eq(passedChecks, 9)
+    assert_eq(passedChecks, 10)
 
     # 6. serveBlocking(true) single-worker and multi-worker + listen() bind failure
     appSig1 = UpliftApp()
