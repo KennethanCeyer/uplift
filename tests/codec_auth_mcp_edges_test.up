@@ -1,0 +1,566 @@
+##! Unit tests covering HTTP/2 HPACK/frame edge cases, HTTP/3 QPACK/QUIC edge cases, HTTP/1.1 chunked parser errors, JWT/OAuth2 error paths, MCP overwrite/error branches, router edge cases, middleware ring buffer, MVC annotated interceptors, OpenAPI class security/empty schema, and Context offline methods.
+
+import crypto
+import json
+import net
+import file
+import os
+import HttpResponse from protocol.http_codec
+import HttpRequest, decodeChunkedBody, findHeaderEnd, parseHttpRequest from protocol.http_parser
+import H2HeaderField, h2EncodeFrame, h2DecodeFrame, h2EncodeGoaway, h2EncodeRstStream, h2cUpgradeResponse, hpackHuffCode, hpackHuffLen, hpackDecodeHuffman, hpackStaticEntry, hpackPutInt, hpackPutStr, hpackReadInt, hpackReadStr, hpackLookup, hpackDynamicInsert, hpackDecodeBlock, hpackEncodeRequestHeaders, hpackEncodeResponseHeaders, h2EncodeResponseFrames, h2ExtractHeaderFragment, h2FieldsToRequest, H2Session from protocol.http2
+import quicEncodeVarint, quicParseHeader, h3EncodeFrame, h3DecodeFrame, qpackStaticEntry, qpackEncodeRequestHeaders, qpackEncodeResponseHeaders, qpackDecodeFieldSection, h3DecodeRequestStream, h3EncodeResponseStream from protocol.http3
+import base64UrlEncode, JwtConfig, JwtService from security.jwt
+import urlDecodeForm, parseOAuthBody, pkceVerify, OAuthClient, OAuthTokenResponse, createDefaultOAuth2Provider from security.oauth2
+import McpServer, McpToolSpec, McpResourceSpec, McpPromptSpec, McpPromptArg, createBuiltInUpliftMcpServer from mcp.mcp
+import Router from routing.router
+import MiddlewareContext, MiddlewarePipeline from middleware.middleware
+import UpliftApp, AppEngine from app.app
+import Context from app.context
+import TestRequest from testing.testing
+
+@apiSchema("EmptyTag")
+class EmptyTagDto {
+}
+
+@interceptor("annotated-ic")
+class AnnotatedInterceptor {
+    @before
+    func beforeHook(c: Context) -> nil {
+        c.setHeader("X-Ann-Before", "1")
+    }
+
+    @after
+    func afterHook(c: Context) -> nil {
+        c.setHeader("X-Ann-After", "1")
+    }
+
+    @onError
+    func errorHook(c: Context) -> nil {
+        c.setHeader("X-Ann-Err", c.error())
+    }
+}
+
+@intercept.error("passthrough-err")
+func passthroughErrorHook(c: Context) -> nil {
+    c.setHeader("X-Pass-Err", "seen")
+}
+
+@controller("/sec-edge")
+@apiSecurity("bearerAuth", "read")
+class SecEdgeController {
+    @get("/ping")
+    @intercept("annotated-ic")
+    func ping(c: Context) -> nil {
+        c.json("{\"ok\":true,\"body\":\"" + c.body() + "\",\"cfg\":\"" + c.config("missing_key", "def") + "\",\"err\":" + str(c.hasErr()) + "}")
+    }
+
+    @get("/boom")
+    @intercept("annotated-ic")
+    @intercept("passthrough-err")
+    func boom(c: Context) -> nil {
+        throw "edge-boom"
+    }
+
+    @get("/offline-file")
+    func offlineFile(c: Context) -> nil {
+        c.sendFile("/tmp/root", "/demo.txt")
+    }
+
+    @get("/offline-raw")
+    func offlineRaw(c: Context) -> nil {
+        c.writeRaw("RAW_OFFLINE_OK")
+    }
+}
+
+test "http2 hpack huffman, dynamic table, padding, status codes, and session edges" {
+    # Oversized frame rejected when exceeding both maxFrameSize and 1MB guard
+    badHdr = StrBuf()
+    badHdr.appendByte(byte(17))
+    badHdr.appendByte(byte(0))
+    badHdr.appendByte(byte(0))
+    badHdr.appendByte(byte(0))
+    badHdr.appendByte(byte(0))
+    badHdr.appendByte(byte(0))
+    badHdr.appendByte(byte(0))
+    badHdr.appendByte(byte(0))
+    badHdr.appendByte(byte(1))
+    badFr = h2DecodeFrame(badHdr.str(), 16384)
+    assert(!badFr.valid)
+
+    # GOAWAY, RST_STREAM, and h2c upgrade response
+    gaFr = h2DecodeFrame(h2EncodeGoaway(5, 2), 16384)
+    assert(gaFr.valid && gaFr.complete && gaFr.frameType == 7 && gaFr.streamId == 0)
+    rstFr = h2DecodeFrame(h2EncodeRstStream(7, 8), 16384)
+    assert(rstFr.valid && rstFr.complete && rstFr.frameType == 3 && rstFr.streamId == 7)
+    assert(h2cUpgradeResponse().contains("101 Switching Protocols"))
+    assert(h2cUpgradeResponse().contains("Upgrade: h2c"))
+
+    # Huffman code/len edge lookups (123..126, invalid symbol, tab 24-bit, invalid bit stream)
+    assert_eq(hpackHuffCode(123), 32766)
+    assert_eq(hpackHuffCode(124), 2044)
+    assert_eq(hpackHuffCode(125), 16381)
+    assert_eq(hpackHuffCode(126), 8189)
+    assert_eq(hpackHuffCode(200), -1)
+    assert_eq(hpackHuffLen(200), 0)
+
+    # Tab (0x09) 24-bit Huffman code = 16777210 (0xFFFFFA)
+    tabSb = StrBuf()
+    tabSb.appendByte(byte(255))
+    tabSb.appendByte(byte(255))
+    tabSb.appendByte(byte(250))
+    assert_eq(hpackDecodeHuffman(tabSb.str()), "\t")
+
+    # 30-bit all-ones sequence triggers invalid non-ASCII guard (> 25 bits without match)
+    badHuff = StrBuf()
+    badHuff.appendByte(byte(255))
+    badHuff.appendByte(byte(255))
+    badHuff.appendByte(byte(255))
+    badHuff.appendByte(byte(255))
+    assert_eq(hpackDecodeHuffman(badHuff.str()), "")
+
+    # HPACK static table 55..61 and out-of-range
+    assert_eq(hpackStaticEntry(55).name, "set-cookie")
+    assert_eq(hpackStaticEntry(56).name, "strict-transport-security")
+    assert_eq(hpackStaticEntry(57).name, "transfer-encoding")
+    assert_eq(hpackStaticEntry(58).name, "user-agent")
+    assert_eq(hpackStaticEntry(59).name, "vary")
+    assert_eq(hpackStaticEntry(60).name, "via")
+    assert_eq(hpackStaticEntry(61).name, "www-authenticate")
+    assert_eq(hpackStaticEntry(99).name, "")
+
+    # Multi-byte integer encode/decode (>= 128) and offset >= len guard
+    intSb = StrBuf()
+    hpackPutInt(intSb, 0, 5, 1337)
+    decInt = hpackReadInt(intSb.str(), 0, 5)
+    assert_eq(decInt[0], 1337)
+    oobInt = hpackReadInt("x", 5, 5)
+    assert_eq(oobInt[0], 0)
+
+    # hpackReadStr truncated string & Huffman-flagged string
+    truncSb = StrBuf()
+    truncSb.appendByte(byte(10))
+    truncSb.append("abc")
+    pBox = [0]
+    assert_eq(hpackReadStr(truncSb.str(), pBox), "")
+
+    huffStrSb = StrBuf()
+    huffStrSb.appendByte(byte(128 | 12))
+    for b in [241, 227, 194, 229, 242, 58, 107, 160, 171, 144, 244, 255] {
+        huffStrSb.appendByte(byte(b))
+    }
+    pBox2 = [0]
+    assert_eq(hpackReadStr(huffStrSb.str(), pBox2), "www.example.com")
+
+    # Incremental indexing (new name + static name ref), dynamic table lookup, overflow cap > 63, and size update = 0
+    dynN = List<str>()
+    dynV = List<str>()
+    for di in range(66) {
+        hpackDynamicInsert(dynN, dynV, "x-k" + str(di), "v" + str(di))
+    }
+    assert_eq(len(dynN), 64)
+    assert_eq(hpackLookup(62, dynN, dynV).name, "x-k65")
+    assert_eq(hpackLookup(500, dynN, dynV).name, "")
+
+    blk = StrBuf()
+    # Dynamic table size update to 0 (0x20 | 0)
+    blk.appendByte(byte(32))
+    # Literal with incremental indexing, new name (0x40, idx=0)
+    blk.appendByte(byte(64))
+    hpackPutStr(blk, "x-custom")
+    hpackPutStr(blk, "alpha")
+    # Literal with incremental indexing, static name ref (0x40 | 58 -> user-agent)
+    blk.appendByte(byte(64 | 58))
+    hpackPutStr(blk, "uplift-test")
+    # Indexed lookup into dynamic table idx=62 (user-agent) and idx=63 (x-custom)
+    hpackPutInt(blk, 128, 7, 62)
+    hpackPutInt(blk, 128, 7, 63)
+
+    decFields = hpackDecodeBlock(blk.str(), dynN, dynV)
+    assert_eq(len(decFields), 4)
+    assert_eq(decFields[0].name, "x-custom")
+    assert_eq(decFields[0].value, "alpha")
+    assert_eq(decFields[1].name, "user-agent")
+    assert_eq(decFields[2].name, "user-agent")
+    assert_eq(decFields[3].name, "x-custom")
+
+    # Custom HTTP method encoding (PATCH)
+    patchBlk = hpackEncodeRequestHeaders("PATCH", "/items?sort=asc", "host.local", "https", ["x-req"], ["yes"])
+    patchFields = hpackDecodeBlock(patchBlk, List<str>(), List<str>())
+    reqFromH2 = h2FieldsToRequest(patchFields, "")
+    assert_eq(reqFromH2.method, "PATCH")
+    assert_eq(reqFromH2.path, "/items")
+    assert_eq(reqFromH2.rawQuery, "sort=asc")
+    assert_eq(reqFromH2.headers["x-req"], "yes")
+
+    # All response status codes + hop-by-hop filtering + HEAD/204/304 empty-body single frame
+    for sc in [204, 206, 304, 400, 404, 500, 201] {
+        r = HttpResponse().status(sc)
+        r.header("Connection", "keep-alive")
+        r.header("Transfer-Encoding", "chunked")
+        r.header("Upgrade", "h2c")
+        r.header("X-Custom-Status", str(sc))
+        if sc != 204 && sc != 304 {
+            r.text("body")
+        }
+        hb = hpackEncodeResponseHeaders(r, len(r.body))
+        df = hpackDecodeBlock(hb, List<str>(), List<str>())
+        assert_eq(df[0].name, ":status")
+        assert_eq(df[0].value, str(sc))
+    }
+    r204 = HttpResponse().status(204).text("ignored")
+    f204 = h2EncodeResponseFrames(3, r204)
+    dec204 = h2DecodeFrame(f204, 16384)
+    assert(dec204.valid && dec204.complete && dec204.frameType == 1 && dec204.flags == 5)
+    assert_eq(dec204.consumedBytes, len(f204))
+
+    # Padded and priority HEADERS extraction + empty padded guard
+    assert_eq(h2ExtractHeaderFragment(8, ""), "")
+    padPay = StrBuf()
+    padPay.appendByte(byte(2))
+    padPay.append("12345")
+    padPay.append("HDR")
+    padPay.append("PP")
+    assert_eq(h2ExtractHeaderFragment(8 | 32, padPay.str()), "HDR")
+
+    # H2Session onData with padding (non-empty and all-pad), pending stream, and onReset
+    sess = H2Session()
+    hdrP = hpackEncodeRequestHeaders("POST", "/upload?a=1", "localhost", "http", List<str>(), List<str>())
+    rWait = sess.onHeaders(1, 4, hdrP)
+    assert(!rWait.complete)
+
+    # Padded DATA frame without END_STREAM -> pending
+    d1 = StrBuf()
+    d1.appendByte(byte(2))
+    d1.append("hi")
+    d1.append("00")
+    rMid = sess.onData(1, 8, d1.str())
+    assert(!rMid.complete)
+
+    # Padded DATA frame whose padLen covers entire payload + END_STREAM
+    d2 = StrBuf()
+    d2.appendByte(byte(3))
+    d2.append("000")
+    rDone = sess.onData(1, 8 | 1, d2.str())
+    assert(rDone.complete)
+    assert_eq(rDone.body, "hi")
+    assert_eq(rDone.rawQuery, "a=1")
+
+    # Reset pending stream cleans both header and body maps
+    sess.onHeaders(3, 4, hdrP)
+    sess.onData(3, 0, "partial")
+    sess.onReset(3)
+    assert(!sess.streamReqHeaders.has(3))
+    assert(!sess.streamReqBody.has(3))
+}
+
+test "http3 quic short header, qpack methods/statuses/headers, and malformed stream edges" {
+    # Short Header 1-RTT (0x40 set) vs invalid fixed bit (0x00)
+    shSb = StrBuf()
+    shSb.appendByte(byte(64))
+    shSb.append("payload")
+    sh = quicParseHeader(shSb.str())
+    assert(sh.valid && !sh.isLongHeader && sh.packetType == 4 && sh.headerBytes == 1)
+
+    badShSb = StrBuf()
+    badShSb.appendByte(byte(0))
+    badSh = quicParseHeader(badShSb.str())
+    assert(!badSh.valid)
+
+    # H3 frame with payload length > 16MB rejected
+    bigH3 = quicEncodeVarint(0) + quicEncodeVarint(16777217)
+    assert(!h3DecodeFrame(bigH3).valid)
+
+    # QPACK static entry 95 & out-of-range
+    assert_eq(qpackStaticEntry(95).name, "user-agent")
+    assert_eq(qpackStaticEntry(999).name, "")
+
+    # QPACK request methods PUT, DELETE, HEAD, OPTIONS, PATCH + extra headers + query string
+    for m in ["PUT", "DELETE", "HEAD", "OPTIONS", "PATCH"] {
+        qHdr = qpackEncodeRequestHeaders(m, "/api/res?v=2", "api.local", "https", ["X-Mode"], ["fast"])
+        req = h3DecodeRequestStream(h3EncodeFrame(1, qHdr))
+        assert(req.valid && req.complete)
+        assert_eq(req.method, m)
+        assert_eq(req.path, "/api/res")
+        assert_eq(req.rawQuery, "v=2")
+        assert_eq(req.headers["x-mode"], "fast")
+    }
+
+    # Missing HEADERS frame in H3 stream
+    noHdrReq = h3DecodeRequestStream(h3EncodeFrame(0, "orphan-body"))
+    assert(!noHdrReq.valid && !noHdrReq.complete)
+
+    # Unknown prefix byte (0x00) in QPACK field section stops cleanly
+    unkQ = StrBuf()
+    unkQ.appendByte(byte(0))
+    unkQ.appendByte(byte(0))
+    unkQ.appendByte(byte(0))
+    assert_eq(len(qpackDecodeFieldSection(unkQ.str())), 0)
+
+    # QPACK response statuses 204, 304, 400, 404, 500, 503, 201 + hop-by-hop skip + empty body stream
+    for sc in [204, 304, 400, 404, 500, 503, 201] {
+        res = HttpResponse().status(sc)
+        res.header("Connection", "close")
+        res.header("Keep-Alive", "timeout=5")
+        res.header("X-H3-Test", str(sc))
+        qRes = qpackEncodeResponseHeaders(res, 0)
+        fields = qpackDecodeFieldSection(qRes)
+        assert_eq(fields[0].name, ":status")
+        assert_eq(fields[0].value, str(sc))
+    }
+    s204 = h3EncodeResponseStream(HttpResponse().status(204).text("ignored"))
+    f1 = h3DecodeFrame(s204)
+    assert(f1.valid && f1.complete && f1.frameType == 1 && f1.consumedBytes == len(s204))
+}
+
+test "http1 chunked parser, header end, malformed request line, and http_codec error paths" {
+    # Missing CRLF in chunk size line -> incomplete
+    c1 = decodeChunkedBody("5", 0)
+    assert(!c1.complete && c1.valid)
+    # Invalid hex digits -> invalid
+    c2 = decodeChunkedBody("ZZ\r\n", 0)
+    assert(!c2.valid)
+    # Zero chunk missing trailing CRLF -> incomplete
+    c3 = decodeChunkedBody("0\r\n", 0)
+    assert(!c3.complete && c3.valid)
+    # Zero chunk bad trailing bytes -> invalid
+    c4 = decodeChunkedBody("0\r\nXX", 0)
+    assert(!c4.valid)
+    # Chunk data shorter than declared size -> incomplete
+    c5 = decodeChunkedBody("5\r\nhi", 0)
+    assert(!c5.complete && c5.valid)
+    # Chunk data missing trailing CRLF -> invalid
+    c6 = decodeChunkedBody("2\r\nhiXX", 0)
+    assert(!c6.valid)
+    # Empty body at offset -> incomplete (loop ends without 0 chunk)
+    c7 = decodeChunkedBody("", 0)
+    assert(!c7.complete && c7.valid)
+
+    # findHeaderEnd returns -1 when no CRLFCRLF present
+    rawNoEnd = "GET / HTTP/1.1\r\nHost: a"
+    assert_eq(findHeaderEnd(rawNoEnd.readN(0, len(rawNoEnd))), -1)
+
+    # Request line missing CRLF before \r\n\r\n (actually "\r\n\r\n" right after "\r" with non-LF)
+    badReqLine = "GET / HTTP/1.1\rX\r\n\r\n"
+    assert(!parseHttpRequest(badReqLine, 1024).valid)
+
+    # Incomplete chunked HTTP request returns valid=true, complete=false
+    incChunkReq = parseHttpRequest("POST /up HTTP/1.1\r\nHost: a\r\nTransfer-Encoding: chunked\r\n\r\n5\r\nhi", 1024)
+    assert(incChunkReq.valid && !incChunkReq.complete)
+
+    # HttpResponse.file writeToFd missing file fallback (404) & write failure on invalid fd
+    lfd = net.listen("127.0.0.1", 0, 4)
+    assert(lfd >= 0)
+    port = net.port(lfd)
+    cfd = net.connectTimeout("127.0.0.1", port, 1500)
+    assert(cfd >= 0)
+    sfd = net.accept(lfd)
+    assert(sfd >= 0)
+    net.setTimeout(cfd, 1000, 1000)
+    net.setTimeout(sfd, 1000, 1000)
+
+    missingRes = HttpResponse().file("/nonexistent/uplift/missing_file.bin", -1)
+    assert(missingRes.writeToFd(sfd) > 0)
+    got404 = net.readFd(cfd, 4096)
+    assert(got404.contains("404 Not Found"))
+
+    # Existing temp file written to invalid fd (-1) hits writeAllFd failure branch
+    tmpFile = file.tempDir().replace("\\", "/") + "/uplift_codec_edge_" + str(os.pid()) + ".txt"
+    file.writeAll(tmpFile, "hello-file")
+    okFileRes = HttpResponse().file(tmpFile, 10)
+    assert_eq(okFileRes.writeToFd(-1), -1)
+    file.remove(tmpFile)
+
+    net.closeFd(sfd)
+    net.closeFd(cfd)
+    net.closeFd(lfd)
+}
+
+test "jwt invalid payload json and oauth2 error/introspect/revoke edge cases" {
+    # Valid JWT signature over non-JSON payload hits jwtClaimsFromJson nil branch
+    secret = "edge-jwt-secret"
+    svc = JwtService(JwtConfig(secret, "iss", "aud"))
+    hB64 = base64UrlEncode("{\"alg\":\"HS256\",\"typ\":\"JWT\"}")
+    pB64 = base64UrlEncode("not-valid-json")
+    sigHex = crypto.hmacSha256(secret, hB64 + "." + pB64)
+    # Decode hex to bytes
+    sbSig = StrBuf()
+    si = 0
+    while si + 1 < len(sigHex) {
+        c1 = sigHex.byteAt(si)
+        c2 = sigHex.byteAt(si + 1)
+        v1 = 0
+        if c1 >= 48 && c1 <= 57 { v1 = c1 - 48 }
+        else if c1 >= 97 && c1 <= 102 { v1 = c1 - 87 }
+        else { v1 = c1 - 55 }
+        v2 = 0
+        if c2 >= 48 && c2 <= 57 { v2 = c2 - 48 }
+        else if c2 >= 97 && c2 <= 102 { v2 = c2 - 87 }
+        else { v2 = c2 - 55 }
+        sbSig.appendByte(byte((v1 << 4) | v2))
+        si += 2
+    }
+    badPayloadTok = hB64 + "." + pB64 + "." + base64UrlEncode(sbSig.str())
+    assert_eq(svc.verifyAt(badPayloadTok, 1700000000).error, "invalid jwt payload")
+
+    # urlDecodeForm lowercase hex + malformed percent escape
+    assert_eq(urlDecodeForm("a%2fb%3ac%zz"), "a/b:c%zz")
+
+    # parseOAuthBody JSON non-string value + form segment without '='
+    jm = parseOAuthBody("{\"count\":42,\"flag\":true,\"name\":\"ok\"}")
+    assert_eq(jm["count"], "42")
+    assert_eq(jm["flag"], "true")
+    fm = parseOAuthBody("barekey&k=v")
+    assert_eq(fm["barekey"], "")
+    assert_eq(fm["k"], "v")
+
+    # pkceVerify unknown method
+    assert(!pkceVerify("verifier", "challenge", "MD5"))
+
+    # OAuthTokenResponse error JSON serialization
+    errResp = OAuthTokenResponse(false, 400, "invalid_request", "missing field")
+    assert(errResp.toJson().contains("missing field"))
+
+    # OAuth2Provider authorize and token error branches
+    prov = createDefaultOAuth2Provider("http://127.0.0.1:8080", "oauth-edge-secret")
+    ccOnly = OAuthClient("cc-only", "cc-sec", false)
+    ccOnly.grantTypes.push("client_credentials")
+    ccOnly.allowedScopes.push("read")
+    prov.registerClient(ccOnly)
+
+    assert(!ccOnly.allowsGrant("authorization_code"))
+    assert(!ccOnly.allowsRedirect("http://127.0.0.1/nope"))
+
+    assert_eq(prov.authorize("unknown-client", "http://127.0.0.1/cb", "read", "s", "u", "", "").error, "unauthorized_client")
+    assert_eq(prov.authorize("cc-only", "http://127.0.0.1/cb", "read", "s", "u", "", "").error, "unauthorized_client")
+    assert_eq(prov.authorize("uplift-demo", "http://evil.invalid/cb", "read", "s", "u", "", "").error, "invalid_request")
+    assert_eq(prov.authorize("uplift-demo", "http://127.0.0.1:8080/callback", "nonexistent_scope", "s", "u", "", "").error, "invalid_scope")
+
+    # Missing grant_type, unknown client, disallowed grant_type, unsupported grant_type
+    assert_eq(prov.exchangeToken(parseOAuthBody("foo=bar"), "").error, "invalid_request")
+    assert_eq(prov.exchangeToken(parseOAuthBody("grant_type=client_credentials&client_id=ghost&client_secret=x"), "").error, "invalid_client")
+    assert_eq(prov.exchangeToken(parseOAuthBody("grant_type=refresh_token&client_id=cc-only&client_secret=cc-sec"), "").error, "unauthorized_client")
+
+    # Add a client that allows a fake grant to exercise unsupported_grant_type at end of exchangeToken()
+    weirdCl = OAuthClient("weird", "wsec", false)
+    weirdCl.grantTypes.push("device_code")
+    prov.registerClient(weirdCl)
+    assert_eq(prov.exchangeToken(parseOAuthBody("grant_type=device_code&client_id=weird&client_secret=wsec"), "").error, "unsupported_grant_type")
+
+    # authorization_code errors: unknown code, client mismatch, redirect_uri mismatch
+    assert_eq(prov.exchangeToken(parseOAuthBody("grant_type=authorization_code&client_id=uplift-demo&client_secret=uplift-secret&code=nope"), "").error, "invalid_grant")
+    ar = prov.authorize("uplift-demo", "http://127.0.0.1:8080/callback", "read", "st", "alice", "", "")
+    assert(ar.ok)
+    assert_eq(prov.exchangeToken(parseOAuthBody("grant_type=authorization_code&client_id=uplift-spa&code=" + ar.code + "&redirect_uri=http://127.0.0.1:8080/callback"), "").error, "invalid_grant")
+    ar2 = prov.authorize("uplift-demo", "http://127.0.0.1:8080/callback", "read", "st", "alice", "", "")
+    assert(ar2.ok)
+    assert_eq(prov.exchangeToken(parseOAuthBody("grant_type=authorization_code&client_id=uplift-demo&client_secret=uplift-secret&code=" + ar2.code + "&redirect_uri=http://wrong/cb"), "").error, "invalid_grant")
+
+    # Issue valid refresh token, test unknown refresh_token, introspect active refresh_token, introspect empty, revoke empty/invalid
+    ar3 = prov.authorize("uplift-demo", "http://127.0.0.1:8080/callback", "read", "st", "alice", "", "")
+    tokRes = prov.exchangeToken(parseOAuthBody("grant_type=authorization_code&client_id=uplift-demo&client_secret=uplift-secret&code=" + ar3.code + "&redirect_uri=http://127.0.0.1:8080/callback"), "")
+    assert(tokRes.ok && tokRes.refreshToken != "")
+    assert_eq(prov.exchangeToken(parseOAuthBody("grant_type=refresh_token&client_id=uplift-demo&client_secret=uplift-secret&refresh_token=rt_missing"), "").error, "invalid_grant")
+
+    assert(prov.introspect("").contains("\"active\":false"))
+    rtInfo = prov.introspect(tokRes.refreshToken)
+    assert(rtInfo.contains("\"active\":true") && rtInfo.contains("\"refresh_token\""))
+    assert(!prov.revoke(""))
+    assert(!prov.revoke("not-a-valid-token"))
+    assert(prov.revoke(tokRes.refreshToken))
+}
+
+test "mcp overwrite/unavailable, router segment mismatches, pipeline wrap, and mvc/openapi/context edges" {
+    # MCP overwrite existing tool/resource/prompt and unavailable resource error
+    mcp = createBuiltInUpliftMcpServer("{}", "[]")
+    mcp.registerTool(McpToolSpec("uplift_echo", "Updated echo", "{\"type\":\"object\"}"))
+    mcp.registerResource(McpResourceSpec("uplift://openapi.json", "OpenAPI", "Updated", "application/json", "openapi"))
+    mcp.registerResource(McpResourceSpec("uplift://empty-res", "Empty", "Empty resource", "text/plain", ""))
+    mcp.registerPrompt(McpPromptSpec("uplift_api_guide", "Updated guide", "Guide template"))
+    unavail = mcp.handleRawMessage("{\"jsonrpc\":\"2.0\",\"id\":7,\"method\":\"resources/read\",\"params\":{\"uri\":\"uplift://empty-res\"}}")
+    assert_eq(unavail.contains("resource unavailable"), true)
+
+    # Router mismatch when path has fewer or more segments than route pattern
+    rt = Router()
+    rt.get("/a/:id/c", 10)
+    assert_eq(rt.matchRoute("GET", "/a/1").matched, false)
+    assert_eq(rt.matchRoute("GET", "/a/1/c/extra").matched, false)
+    assert_eq(rt.matchRoute("GET", "/a/1/c").matched, true)
+
+    # MiddlewarePipeline records rollover when hitting maxRecords
+    pipe = MiddlewarePipeline()
+    pipe.maxRecords = 2
+    req = HttpRequest()
+    req.method = "GET"
+    req.path = "/t"
+    res = HttpResponse().status(200).text("ok")
+    mctx = MiddlewareContext(req, res, "c1")
+    pipe.runAfter(mctx, 2)
+    pipe.runAfter(mctx, 2)
+    pipe.runAfter(mctx, 2)
+    assert_eq(len(pipe.records), 1)
+}
+
+test "mvc annotated interceptor, openapi class security, rate limit, context offline, and http3 app stream" {
+    # MVC annotated class interceptor, multi-error-interceptor loop, OpenAPI class security & empty schema, Context offline methods
+    app = UpliftApp()
+    app.useOpenApi("/openapi.json", "/docs")
+    app.openApiInfo("EdgeApp", "0.1.0", "Edge API", "http://127.0.0.1")
+    app.useHttp3AltSvc(443, 3600)
+    app.useRateLimit(2, 60000)
+
+    eng = AppEngine(app.buildConfigJson())
+    oaCtx = eng.execute(-1, TestRequest("GET", "/openapi.json").toHttpRequest(), 0)
+    assert_eq(oaCtx.res.statusCode, 200)
+    assert_eq(oaCtx.res.body.contains("EmptyTagDto"), true)
+    assert_eq(oaCtx.res.body.contains("bearerAuth"), true)
+
+    r1Ctx = eng.execute(-1, TestRequest("GET", "/sec-edge/ping").body("payload").toHttpRequest(), 0)
+    r1 = r1Ctx.res
+    assert_eq(r1.statusCode, 200)
+    assert_eq(r1.body.contains("\"body\":\"payload\""), true)
+    assert_eq(r1.body.contains("\"cfg\":\"def\""), true)
+    assert_eq(r1.body.contains("\"err\":false"), true)
+    foundAltSvc = false
+    foundAnnBefore = false
+    foundAnnAfter = false
+    for i in range(len(r1.headerKeys)) {
+        if r1.headerKeys[i] == "Alt-Svc" { foundAltSvc = true }
+        if r1.headerKeys[i] == "X-Ann-Before" { foundAnnBefore = true }
+        if r1.headerKeys[i] == "X-Ann-After" { foundAnnAfter = true }
+    }
+    assert_eq(foundAltSvc, true)
+    assert_eq(foundAnnBefore, true)
+    assert_eq(foundAnnAfter, true)
+
+    # Third request on same AppEngine exceeds global rate limit (2 req/min) -> 429
+    r3Ctx = eng.execute(-1, TestRequest("GET", "/sec-edge/ping").toHttpRequest(), 0)
+    assert_eq(r3Ctx.res.statusCode, 429)
+
+    # Fresh app without rate limit for multi-error interceptor, offline sendFile, writeRaw, and HTTP/3 stream dispatch
+    app2 = UpliftApp()
+    r2 = app2.handle(TestRequest("GET", "/sec-edge/boom").toHttpRequest())
+    assert_eq(r2.statusCode, 500)
+    assert_eq(r2.body.contains("edge-boom"), true)
+
+    rFile = app2.handle(TestRequest("GET", "/sec-edge/offline-file").toHttpRequest())
+    assert_eq(rFile.staticFilePath, "/tmp/root/demo.txt")
+
+    rRaw = app2.handle(TestRequest("GET", "/sec-edge/offline-raw").toHttpRequest())
+    assert_eq(rRaw.body, "RAW_OFFLINE_OK")
+
+    # handleHttp3Stream valid & invalid (decode binary HTTP/3 frames rather than raw string contains over NUL QPACK prefix)
+    qPing = qpackEncodeRequestHeaders("GET", "/sec-edge/ping", "localhost", "https", List<str>(), List<str>())
+    h3Ok = app2.handleHttp3Stream(h3EncodeFrame(1, qPing))
+    okF1 = h3DecodeFrame(h3Ok)
+    assert(okF1.valid && okF1.complete && okF1.frameType == 1)
+    okF2 = h3DecodeFrame(h3Ok.readN(okF1.consumedBytes, len(h3Ok) - okF1.consumedBytes).toStr())
+    assert(okF2.valid && okF2.complete && okF2.frameType == 0)
+    assert(okF2.payload.contains("\"ok\":true"))
+
+    h3Bad = app2.handleHttp3Stream(h3EncodeFrame(0, "no-headers"))
+    badF1 = h3DecodeFrame(h3Bad)
+    assert(badF1.valid && badF1.complete && badF1.frameType == 1)
+    badF2 = h3DecodeFrame(h3Bad.readN(badF1.consumedBytes, len(h3Bad) - badF1.consumedBytes).toStr())
+    assert(badF2.valid && badF2.complete && badF2.frameType == 0)
+    assert(badF2.payload.contains("malformed http3 stream"))
+}

@@ -1,0 +1,708 @@
+##! Live loopback and runtime edge-case tests covering UpliftApp HTTP/2 + h2c + malformed/pipelined HTTP/1.1 + live sendFile + SPA HEAD/empty + serveBlocking/listen, event_loop H2/WS/SSE/multi-worker/reuseport paths, and WsConn/WsHub/SseStream/SseBroker edge cases.
+
+import net
+import file
+import os
+import time
+import asyncio
+import cancel
+import atomic
+import ServerConfig, TransportMode from core.types
+import HttpResponse from protocol.http_codec
+import HttpRequest, parseHttpRequest from protocol.http_parser
+import h2ClientPreface, h2EncodeFrame, h2DecodeFrame, h2EncodeSettings, h2EncodeGoaway, h2EncodeRstStream, hpackEncodeRequestHeaders, H2Session from protocol.http2
+import wsEncodeFrame, wsDecodeFrame, TcpSocket, WsMessage, WsConn, WsHub, WsSession from protocol.socket
+import SseStream, openSseStream, sseEventGenerator, pumpSseSideStream, SseBroker from protocol.sse
+import createDefaultOAuth2Provider from security.oauth2
+import createBuiltInUpliftMcpServer from mcp.mcp
+import StaticFileCache from runtime.static_files
+import ConnState, buildDefaultRouter, resolveMultiplexedHttpResponse, dispatchHttpRequestFull, processH2ConnectionBuffer, tryFastHttpGet, runAsyncWorkerLoop, runReusePortWorker from runtime.event_loop
+import UpliftServer, newHttpServer from runtime.server
+import UpliftApp, AppEngine, processAppH2Buffer from app.app
+import Context from app.context
+import TestClient, encodeMaskedClientWsFrame from testing.testing
+
+@controller("/rt-edge")
+class RuntimeEdgeController {
+    @get("/hello")
+    func hello(c: Context) -> nil {
+        c.json("{\"ok\":true,\"path\":\"/rt-edge/hello\"}")
+    }
+
+    @post("/echo")
+    func echo(c: Context) -> nil {
+        c.json("{\"echo\":\"" + c.body() + "\"}")
+    }
+
+    @get("/live-file")
+    func liveFile(c: Context) -> nil {
+        root = c.config("staticRoot", "")
+        c.sendFile(root, "/live.txt")
+    }
+}
+
+## Helper worker that cancels `cancelHandle` after `delayMs` milliseconds.
+## @param cancelHandle Shared cancellation handle.
+## @param delayMs Sleep duration before cancellation.
+## @returns `1` when triggered.
+func cancelAfterMs(cancelHandle: int, delayMs: int) -> int {
+    time.sleepMs(delayMs)
+    cancel.triggerReason(cancelHandle, "edge_done")
+    return 1
+}
+
+## Helper worker that signals `wakeFd` and cancels `cancelHandle` after `delayMs` milliseconds.
+## @param cancelHandle Shared cancellation handle.
+## @param wakeFd Asyncio wakeup handle.
+## @param delayMs Sleep duration before cancellation.
+## @returns `1` when triggered.
+func cancelAndWakeAfterMs(cancelHandle: int, wakeFd: int, delayMs: int) -> int {
+    time.sleepMs(delayMs)
+    cancel.triggerReason(cancelHandle, "edge_done")
+    asyncio.wakeSignal(wakeFd)
+    return 1
+}
+
+## Creates a connected loopback TCP socket pair `[clientFd, serverFd]` with bounded timeouts.
+## @returns Two-element list `[clientFd, serverFd]`.
+func makeLoopbackPair() -> List<int> {
+    lfd = net.listen("127.0.0.1", 0, 4)
+    assert(lfd >= 0)
+    port = net.port(lfd)
+    cfd = net.connectTimeout("127.0.0.1", port, 1500)
+    assert(cfd >= 0)
+    sfd = net.accept(lfd)
+    assert(sfd >= 0)
+    net.closeFd(lfd)
+    net.setTimeout(cfd, 1500, 1500)
+    net.setTimeout(sfd, 1500, 1500)
+    return [cfd, sfd]
+}
+
+## Reads raw bytes from `fd` until `marker` appears or `maxAttempts` reads finish.
+## @param fd Connected socket descriptor.
+## @param marker Substring to wait for.
+## @param maxAttempts Maximum read iterations.
+## @returns Accumulated bytes read from `fd`.
+func readUntilContains(fd: int, marker: str, maxAttempts: int) -> str {
+    buf = ""
+    for i in range(maxAttempts) {
+        ch = net.readFd(fd, 8192)
+        if len(ch) > 0 {
+            buf = buf + ch
+            if buf.contains(marker) { return buf }
+        } else {
+            st = net.lastStatus()
+            if st != -2 { break }
+            time.sleepMs(5)
+        }
+    }
+    return buf
+}
+
+## Encodes a masked RFC 6455 client frame with an arbitrary opcode (text, ping, close, etc.).
+## @param opcode WebSocket frame opcode (`1`, `8`, `9`, `10`).
+## @param payload Unmasked payload bytes.
+## @returns Wire-encoded masked WebSocket client frame.
+func encodeMaskedWsOpcode(opcode: int, payload: str) -> str {
+    sb = StrBuf()
+    sb.appendByte(byte(128 | (opcode & 15)))
+    n = len(payload)
+    sb.appendByte(byte(128 | (n & 127)))
+    m0 = 55
+    m1 = 102
+    m2 = 153
+    m3 = 204
+    sb.appendByte(byte(m0))
+    sb.appendByte(byte(m1))
+    sb.appendByte(byte(m2))
+    sb.appendByte(byte(m3))
+    for i in range(n) {
+        mk = m0
+        rem = i % 4
+        if rem == 1 { mk = m1 }
+        else if rem == 2 { mk = m2 }
+        else if rem == 3 { mk = m3 }
+        sb.appendByte(byte((payload.byteAt(i) & 255) ^ mk))
+    }
+    return sb.str()
+}
+
+## Reads HTTP/2 frames from `fd` (skipping an optional leading HTTP/1.1 `101` header block) until a DATA frame containing `needle` arrives.
+## @param fd Connected TCP socket descriptor.
+## @param skipHttp101 True if an initial HTTP/1.1 `101 Switching Protocols` header block precedes HTTP/2 frames.
+## @param needle Substring expected inside a received DATA frame payload.
+## @param maxAttempts Maximum read iterations.
+## @returns True if a matching HTTP/2 DATA payload was observed (and 101 header when `skipHttp101` is true).
+func readH2UntilPayload(fd: int, skipHttp101: bool, needle: str, maxAttempts: int) -> bool {
+    rx = ""
+    stripped101 = !skipHttp101
+    for i in range(maxAttempts) {
+        ch = net.readFd(fd, 16384)
+        if len(ch) > 0 { rx = rx + ch }
+        if !stripped101 {
+            sep = rx.indexOf("\r\n\r\n")
+            if sep >= 0 {
+                if !rx.contains("101 Switching Protocols") { return false }
+                stripped101 = true
+                remOff = sep + 4
+                if remOff >= len(rx) { rx = "" }
+                else { rx = rx.readN(remOff, len(rx) - remOff).toStr() }
+            }
+        }
+        if stripped101 {
+            while len(rx) >= 9 {
+                fr = h2DecodeFrame(rx, 16384)
+                if !fr.valid { return false }
+                if !fr.complete { break }
+                if fr.consumedBytes >= len(rx) { rx = "" }
+                else { rx = rx.readN(fr.consumedBytes, len(rx) - fr.consumedBytes).toStr() }
+                if fr.frameType == 0 && fr.payload.contains(needle) {
+                    return true
+                }
+            }
+        }
+        if len(ch) == 0 {
+            st = net.lastStatus()
+            if st != -2 { break }
+            time.sleepMs(5)
+        }
+    }
+    return false
+}
+
+## Client driver exercising HTTP/2 prior-knowledge, h2c upgrade, malformed/pipelined/split HTTP/1.1, SPA HEAD/empty, live sendFile, and TestClient edges against a live UpliftApp.
+## @param port Bound UpliftApp server port.
+## @param cancelHandle Cancellation handle to stop the server when checks complete.
+## @returns Count of passing assertions.
+func runAppEdgeClient(port: int, cancelHandle: int) -> int {
+    out cancel.triggerReason(cancelHandle, "app_edge_done")
+    passed = 0
+    try {
+        time.sleepMs(25)
+
+        # 1. HTTP/2 prior-knowledge sent with split partial preface + SETTINGS + PING + GET + POST(DATA) + RST_STREAM + GOAWAY
+        fdH2 = net.connectTimeout("127.0.0.1", port, 1500)
+        if fdH2 >= 0 {
+            net.setTimeout(fdH2, 1000, 1000)
+            pre = h2ClientPreface()
+            net.writeAllFd(fdH2, pre.readN(0, 12).toStr())
+            time.sleepMs(15)
+            hGet = hpackEncodeRequestHeaders("GET", "/rt-edge/hello", "127.0.0.1:" + str(port), "http", List<str>(), List<str>())
+            hPost = hpackEncodeRequestHeaders("POST", "/rt-edge/echo", "127.0.0.1:" + str(port), "http", List<str>(), List<str>())
+            pktH2 = pre.readN(12, len(pre) - 12).toStr()
+                + h2EncodeSettings(64, 65535, 16384)
+                + h2EncodeFrame(6, 0, 0, "abcdefgh")
+                + h2EncodeFrame(1, 5, 1, hGet)
+                + h2EncodeFrame(1, 4, 3, hPost)
+                + h2EncodeFrame(0, 1, 3, "h2-body")
+                + h2EncodeRstStream(5, 0)
+            net.writeAllFd(fdH2, pktH2)
+
+            rx = ""
+            gotS1 = false
+            gotS3 = false
+            gotPing = false
+            for attempt in range(25) {
+                ch = net.readFd(fdH2, 16384)
+                if len(ch) > 0 { rx = rx + ch }
+                while len(rx) >= 9 {
+                    fr = h2DecodeFrame(rx, 16384)
+                    if !fr.complete { break }
+                    if fr.consumedBytes >= len(rx) { rx = "" }
+                    else { rx = rx.readN(fr.consumedBytes, len(rx) - fr.consumedBytes).toStr() }
+                    if fr.frameType == 6 && (fr.flags & 1) != 0 && fr.payload == "abcdefgh" { gotPing = true }
+                    if fr.frameType == 0 && fr.streamId == 1 && fr.payload.contains("/rt-edge/hello") { gotS1 = true }
+                    if fr.frameType == 0 && fr.streamId == 3 && fr.payload.contains("h2-body") { gotS3 = true }
+                }
+                if gotS1 && gotS3 && gotPing { break }
+                time.sleepMs(10)
+            }
+            if gotPing && gotS1 && gotS3 { passed += 1 }
+            net.writeAllFd(fdH2, h2EncodeGoaway(3, 0))
+            time.sleepMs(15)
+            net.closeFd(fdH2)
+        }
+
+        # 2. HTTP/1.1 Upgrade: h2c followed by H2 preface + stream 3 on upgraded connection
+        fdUp = net.connectTimeout("127.0.0.1", port, 1500)
+        if fdUp >= 0 {
+            net.setTimeout(fdUp, 500, 500)
+            net.writeAllFd(fdUp, "GET /rt-edge/hello HTTP/1.1\r\nHost: localhost\r\nConnection: Upgrade, HTTP2-Settings\r\nUpgrade: h2c\r\nHTTP2-Settings: AAMAAABkAAQAAP__\r\n\r\n")
+            if readH2UntilPayload(fdUp, true, "/rt-edge/hello", 10) { passed += 1 }
+            hGet2 = hpackEncodeRequestHeaders("GET", "/rt-edge/hello", "127.0.0.1:" + str(port), "http", List<str>(), List<str>())
+            net.writeAllFd(fdUp, h2ClientPreface() + h2EncodeFrame(1, 5, 3, hGet2))
+            if readH2UntilPayload(fdUp, false, "/rt-edge/hello", 10) { passed += 1 }
+            net.closeFd(fdUp)
+        }
+
+        # 3. Malformed HTTP/1.1 request -> 400 JSON
+        fdBad = net.connectTimeout("127.0.0.1", port, 1500)
+        if fdBad >= 0 {
+            net.setTimeout(fdBad, 1000, 1000)
+            net.writeAllFd(fdBad, "BAD_REQUEST_LINE\r\n\r\n")
+            badResp = readUntilContains(fdBad, "400 Bad Request", 10)
+            if badResp.contains("Malformed HTTP request") { passed += 1 }
+            net.closeFd(fdBad)
+        }
+
+        # 4. Pipelined HTTP/1.1 + split request + SPA HEAD + SPA 0-byte empty file + live ctx.sendFile
+        fdP = net.connectTimeout("127.0.0.1", port, 1500)
+        if fdP >= 0 {
+            net.setTimeout(fdP, 1000, 1000)
+            net.writeAllFd(fdP, "GET /rt-edge/hello HTTP/1.1\r\nHost: localhost\r\n\r\nHEAD /live.txt HTTP/1.1\r\nHost: localhost\r\n\r\n")
+            pResp = readUntilContains(fdP, "Content-Length: 16", 15)
+            if pResp.contains("/rt-edge/hello") { passed += 1 }
+            net.writeAllFd(fdP, "GET /empty.txt HTTP/1.1\r\nHost: localhost\r\n\r\n")
+            eResp = readUntilContains(fdP, "Content-Length: 0", 15)
+            if eResp.contains("200 OK") { passed += 1 }
+            net.writeAllFd(fdP, "GET /rt-edge/live-")
+            time.sleepMs(10)
+            net.writeAllFd(fdP, "file HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
+            if readUntilContains(fdP, "LIVE_SENDFILE_OK", 15).contains("LIVE_SENDFILE_OK") { passed += 1 }
+            net.closeFd(fdP)
+        }
+
+        # 5. TestClient edge branches: mcpCallTool with invalid JSON args & wsEcho against non-101 endpoint
+        tc = TestClient("127.0.0.1", port)
+        badMcpRes = tc.mcpCallTool("missing_tool", "{invalid-json")
+        if badMcpRes.statusCode == 200 { passed += 1 }
+        if tc.wsEcho("/rt-edge/hello", "hi") == "" { passed += 1 }
+
+        # Leave one idle connection briefly so shutdown cleans active sockets
+        fdIdle = net.connectTimeout("127.0.0.1", port, 1500)
+        time.sleepMs(15)
+        cancel.triggerReason(cancelHandle, "app_edge_done")
+        time.sleepMs(20)
+        if fdIdle >= 0 { net.closeFd(fdIdle) }
+    } catch e {
+        return passed
+    }
+    return passed
+}
+
+## Client driver sending a health check to a multi-worker UpliftServer and stopping it cleanly.
+## @param port Bound UpliftServer port.
+## @param cancelHandle Cancellation handle to stop the server.
+## @returns `1` when the health check succeeded, `0` otherwise.
+func runMwHealthClient(port: int, cancelHandle: int) -> int {
+    out cancel.triggerReason(cancelHandle, "mw_done")
+    ok = 0
+    try {
+        time.sleepMs(25)
+        fdMw = net.connectTimeout("127.0.0.1", port, 1500)
+        if fdMw >= 0 {
+            net.setTimeout(fdMw, 1000, 1000)
+            net.writeAllFd(fdMw, "GET /health HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
+            if readUntilContains(fdMw, "\"status\":\"ok\"", 15).contains("\"status\":\"ok\"") { ok = 1 }
+            net.closeFd(fdMw)
+        }
+    } catch e {
+        return ok
+    }
+    return ok
+}
+
+test "app engine processAppH2Buffer and live UpliftApp H2/h2c/HTTP1/SPA/sendFile/serveBlocking/TestClient edges" {
+    # Prepare temp static directory with a non-empty file and a 0-byte empty file
+    tmpBase = file.tempDir().replace("\\", "/") + "/uplift_app_edge_" + str(os.pid())
+    file.mkdirAll(tmpBase)
+    file.writeAll(tmpBase + "/live.txt", "LIVE_SENDFILE_OK")
+    file.writeAll(tmpBase + "/empty.txt", "")
+
+    app = UpliftApp()
+    app.workers(1)
+    app.set("staticRoot", tmpBase)
+    app.useStaticSpa(tmpBase, "")
+
+    # Direct processAppH2Buffer edge checks (partial preface, non-preface fallback, RST_STREAM, GOAWAY, invalid frame)
+    pair0 = makeLoopbackPair()
+    cfd0 = pair0[0]
+    sfd0 = pair0[1]
+    eng0 = AppEngine(app.buildConfigJson())
+    sess0 = H2Session()
+    sess0.awaitingPreface = true
+    rcBox = [0]
+    assert_eq(processAppH2Buffer(sfd0, sess0, "PRI * HT", eng0, 0, rcBox), "PRI * HT")
+    # Non-preface clears awaitingPreface and returns remaining buffer
+    assert_eq(processAppH2Buffer(sfd0, sess0, "short", eng0, 0, rcBox), "short")
+    assert(!sess0.awaitingPreface)
+    # RST_STREAM + GOAWAY
+    assert_eq(processAppH2Buffer(sfd0, sess0, h2EncodeRstStream(9, 0) + h2EncodeGoaway(0, 0), eng0, 0, rcBox), "__CLOSE__")
+    # Invalid frame triggers GOAWAY and __CLOSE__
+    sessBad = H2Session()
+    badH2 = StrBuf()
+    badH2.appendByte(byte(17))
+    for zi in range(8) { badH2.appendByte(byte(0)) }
+    assert_eq(processAppH2Buffer(sfd0, sessBad, badH2.str(), eng0, 0, rcBox), "__CLOSE__")
+    net.closeFd(sfd0)
+    net.closeFd(cfd0)
+
+    # Live UpliftApp single-worker server exercising H2 prior-knowledge, h2c upgrade, malformed HTTP/1.1, pipelining, SPA HEAD/empty, live sendFile, and TestClient edge errors
+    port = app.bind("127.0.0.1", 0)
+    assert(port > 0)
+    cliFlow = up runAppEdgeClient(port, app.cancelHandle)
+    app.serveBlocking(false)
+    passedChecks = down cliFlow
+    app.close()
+    file.remove(tmpBase + "/live.txt")
+    file.remove(tmpBase + "/empty.txt")
+    file.remove(tmpBase)
+    assert_eq(passedChecks, 9)
+
+    # 6. serveBlocking(true) single-worker and multi-worker + listen() bind failure
+    appSig1 = UpliftApp()
+    appSig1.workers(1)
+    assert(appSig1.bind("127.0.0.1", 0) > 0)
+    fCancel1 = up cancelAfterMs(appSig1.cancelHandle, 25)
+    appSig1.serveBlocking(true)
+    down fCancel1
+    appSig1.close()
+
+    appSig2 = UpliftApp()
+    appSig2.workers(2)
+    assert(appSig2.bind("127.0.0.1", 0) > 0)
+    fCancel2 = up cancelAfterMs(appSig2.cancelHandle, 25)
+    appSig2.serveBlocking(true)
+    down fCancel2
+    appSig2.close()
+
+    appBadListen = UpliftApp()
+    assert_eq(appBadListen.listen("", 8080), -1)
+
+    appOkListen = UpliftApp()
+    appOkListen.workers(1)
+    fCancelListen = up cancelAfterMs(appOkListen.cancelHandle, 25)
+    assert(appOkListen.listen("127.0.0.1", 0) >= 0)
+    down fCancelListen
+}
+
+test "event_loop direct helpers, live H2/h2c/WS-split/SSE-4KB, multi-worker fdq, and reusePort worker" {
+    # ConnState constructor
+    cs = ConnState(10, 1, 12345)
+    assert_eq(cs.fd, 10)
+    assert_eq(cs.mode, 1)
+
+    # resolveMultiplexedHttpResponse across all built-in and routed branches
+    rt = buildDefaultRouter(false)
+    rt.get("/custom-h2", 999)
+    for path in ["/api/json", "/openapi.json", "/docs", "/api/routes", "/api/users/7", "/custom-h2"] {
+        rq = HttpRequest()
+        rq.method = "GET"
+        rq.path = path
+        rq.version = "HTTP/2.0"
+        rs = resolveMultiplexedHttpResponse(rq, rt)
+        assert_eq(rs.statusCode, 200)
+    }
+    rq405 = HttpRequest()
+    rq405.method = "DELETE"
+    rq405.path = "/custom-h2"
+    assert_eq(resolveMultiplexedHttpResponse(rq405, rt).statusCode, 405)
+    rq404 = HttpRequest()
+    rq404.method = "GET"
+    rq404.path = "/does-not-exist"
+    assert_eq(resolveMultiplexedHttpResponse(rq404, rt).statusCode, 404)
+
+    # dispatchHttpRequestFull on loopback pair: /static, /oauth/authorize error, MCP notification empty body
+    tmpStatic = file.tempDir().replace("\\", "/") + "/uplift_el_static_" + str(os.pid())
+    file.mkdirAll(tmpStatic)
+    file.writeAll(tmpStatic + "/hello.txt", "STATIC_EL_OK")
+
+    pair = makeLoopbackPair()
+    cfd = pair[0]
+    sfd = pair[1]
+    oauthProv = createDefaultOAuth2Provider("http://127.0.0.1", "el-sec")
+    mcpSrv = createBuiltInUpliftMcpServer("{}", "[]")
+    rtStatic = buildDefaultRouter(true)
+
+    rqStatic = parseHttpRequest("GET /static/hello.txt HTTP/1.1\r\nHost: localhost\r\n\r\n", 65536)
+    dispatchHttpRequestFull(sfd, rqStatic, rtStatic, tmpStatic, 0, 0, 0, oauthProv, mcpSrv)
+    assert(readUntilContains(cfd, "STATIC_EL_OK", 10).contains("STATIC_EL_OK"))
+
+    rqOauthErr = parseHttpRequest("GET /oauth/authorize?client_id=ghost&redirect_uri=http://x HTTP/1.1\r\nHost: localhost\r\n\r\n", 65536)
+    dispatchHttpRequestFull(sfd, rqOauthErr, rtStatic, tmpStatic, 0, 0, 0, oauthProv, mcpSrv)
+    assert(readUntilContains(cfd, "unauthorized_client", 10).contains("unauthorized_client"))
+
+    mcpNotifBody = "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}"
+    rqMcpNotif = parseHttpRequest("POST /mcp HTTP/1.1\r\nHost: localhost\r\nContent-Length: " + str(len(mcpNotifBody)) + "\r\n\r\n" + mcpNotifBody, 65536)
+    dispatchHttpRequestFull(sfd, rqMcpNotif, rtStatic, tmpStatic, 0, 0, 0, oauthProv, mcpSrv)
+    assert(readUntilContains(cfd, "202 Accepted", 10).contains("202 Accepted"))
+
+    # tryFastHttpGet returns 0 when cancellation token is already triggered
+    chCancelled = cancel.new()
+    cancel.triggerReason(chCancelled, "already_done")
+    fc = StaticFileCache(tmpStatic, 1024)
+    assert_eq(tryFastHttpGet(sfd, "GET /events?count=5 HTTP/1.1\r\nHost: localhost\r\n\r\n", fc, tmpStatic, chCancelled), 0)
+    cancel.free(chCancelled)
+
+    # Direct processH2ConnectionBuffer edge cases (partial preface, preface+frame, non-preface, invalid frame, RST_STREAM, GOAWAY)
+    h2s = H2Session()
+    h2s.awaitingPreface = true
+    cntBox = [0]
+    assert_eq(processH2ConnectionBuffer(sfd, h2s, "PRI * H", rt, cntBox), "PRI * H")
+    assert_eq(processH2ConnectionBuffer(sfd, h2s, h2ClientPreface(), rt, cntBox), "")
+    h2s2 = H2Session()
+    h2s2.awaitingPreface = true
+    assert_eq(processH2ConnectionBuffer(sfd, h2s2, "abc", rt, cntBox), "abc")
+    assert_eq(processH2ConnectionBuffer(sfd, h2s, h2EncodeRstStream(7, 0) + h2EncodeGoaway(0, 0), rt, cntBox), "__CLOSE__")
+    badFrBuf = StrBuf()
+    badFrBuf.appendByte(byte(17))
+    for bi in range(8) { badFrBuf.appendByte(byte(0)) }
+    assert_eq(processH2ConnectionBuffer(sfd, h2s2, badFrBuf.str(), rt, cntBox), "__CLOSE__")
+
+    net.closeFd(sfd)
+    net.closeFd(cfd)
+    file.remove(tmpStatic + "/hello.txt")
+    file.remove(tmpStatic)
+
+    # Live runAsyncWorkerLoop covering: h2c upgrade + cMode 5, partial H2 preface, WS partial frame -> cMode 4 (text/ping/close/invalid), SSE > 4KB multi-flush
+    lfd = net.listenReuse("127.0.0.1", 0, 64)
+    assert(lfd >= 0)
+    port = net.port(lfd)
+    wfd = asyncio.wakeNew()
+    ch = cancel.new()
+    rcH = atomic.new(0)
+    acH = atomic.new(0)
+    ccH = atomic.new(0)
+    worker = up runAsyncWorkerLoop(0, lfd, wfd, 0, 1048576, 5000, "", ch, rcH, acH, ccH)
+    out {
+        cancel.triggerReason(ch, "cleanup")
+        asyncio.wakeSignal(wfd)
+        down worker
+        net.closeFd(lfd)
+        net.closeFd(wfd)
+        cancel.free(ch)
+        atomic.free(rcH)
+        atomic.free(acH)
+        atomic.free(ccH)
+    }
+    time.sleepMs(25)
+
+    # A. h2c upgrade + subsequent H2 stream on cMode == 5 + GOAWAY close
+    fdH2c = net.connectTimeout("127.0.0.1", port, 1500)
+    assert(fdH2c >= 0)
+    net.setTimeout(fdH2c, 500, 500)
+    net.writeAllFd(fdH2c, "GET /health HTTP/1.1\r\nHost: localhost\r\nConnection: Upgrade, HTTP2-Settings\r\nUpgrade: h2c\r\nHTTP2-Settings: AAMAAABkAAQAAP__\r\n\r\n")
+    assert(readH2UntilPayload(fdH2c, true, "HTTP/2.0", 10))
+    hHealth = hpackEncodeRequestHeaders("GET", "/api/json", "127.0.0.1:" + str(port), "http", List<str>(), List<str>())
+    net.writeAllFd(fdH2c, h2ClientPreface() + h2EncodeFrame(1, 5, 3, hHealth))
+    assert(readH2UntilPayload(fdH2c, false, "Hello from uplift", 10))
+    net.writeAllFd(fdH2c, h2EncodeGoaway(3, 0))
+    time.sleepMs(15)
+    net.closeFd(fdH2c)
+
+    # B. Partial H2 preface sent in two separate TCP writes
+    fdPartH2 = net.connectTimeout("127.0.0.1", port, 1500)
+    assert(fdPartH2 >= 0)
+    net.setTimeout(fdPartH2, 500, 500)
+    pre2 = h2ClientPreface()
+    net.writeAllFd(fdPartH2, pre2.readN(0, 10).toStr())
+    time.sleepMs(15)
+    net.writeAllFd(fdPartH2, pre2.readN(10, len(pre2) - 10).toStr() + h2EncodeFrame(1, 5, 1, hHealth))
+    assert(readH2UntilPayload(fdPartH2, false, "Hello from uplift", 10))
+    net.closeFd(fdPartH2)
+
+    # C. WebSocket partial frame -> cMode == 4 handling split text + ping + close
+    fdWs = net.connectTimeout("127.0.0.1", port, 1500)
+    assert(fdWs >= 0)
+    net.setTimeout(fdWs, 1000, 1000)
+    net.writeAllFd(fdWs, "GET /ws HTTP/1.1\r\nHost: localhost\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n")
+    assert(readUntilContains(fdWs, "101 Switching Protocols", 15).contains("101 Switching Protocols"))
+    wsText = encodeMaskedClientWsFrame("split-ws-payload")
+    # Send first 4 bytes to force cMode 3 -> 4 (incomplete frame)
+    net.writeAllFd(fdWs, wsText.readN(0, 4).toStr())
+    time.sleepMs(15)
+    # Send remainder + ping + second text + close in one batch so cMode 4 loops through all opcodes
+    wsRest = wsText.readN(4, len(wsText) - 4).toStr()
+        + encodeMaskedWsOpcode(9, "pk")
+        + encodeMaskedClientWsFrame("second-msg")
+        + encodeMaskedWsOpcode(8, "")
+    net.writeAllFd(fdWs, wsRest)
+    wsRx = readUntilContains(fdWs, "second-msg", 20)
+    assert(wsRx.contains("split-ws-payload") && wsRx.contains("second-msg"))
+    net.closeFd(fdWs)
+
+    # D. SSE > 4KB batch flush (count=200 emits > 10KB across multiple 4096-byte chunks)
+    fdSse = net.connectTimeout("127.0.0.1", port, 1500)
+    assert(fdSse >= 0)
+    net.setTimeout(fdSse, 1500, 1500)
+    net.writeAllFd(fdSse, "GET /events?count=200 HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
+    sseAll = readUntilContains(fdSse, "\"seq\":200", 30)
+    assert(sseAll.contains("\"seq\":1") && sseAll.contains("\"seq\":200"))
+    net.closeFd(fdSse)
+
+    # E. Multi-worker UpliftServer exercising fdqPop (workers=2) + unbound auto-bind in serveBlocking + deinit
+    srv2 = newHttpServer("127.0.0.1", 0, 2)
+    mwPort = srv2.bind()
+    assert(mwPort > 0)
+    fMwCli = up runMwHealthClient(mwPort, srv2.cancelHandle)
+    srv2.serveBlocking(false)
+    assert_eq(down fMwCli, 1)
+    # Explicitly invoke deinit() without calling close() first so deinit cleanup branches run
+    srv2.deinit()
+
+    srvAuto = newHttpServer("127.0.0.1", 0, 1)
+    fAutoStop = up cancelAfterMs(srvAuto.cancelHandle, 25)
+    srvAuto.serveBlocking(false)
+    down fAutoStop
+    srvAuto.deinit()
+
+    # F. runReusePortWorker briefly started and stopped cleanly
+    wfdR = asyncio.wakeNew()
+    chR = cancel.new()
+    fCancelR = up cancelAndWakeAfterMs(chR, wfdR, 20)
+    runReusePortWorker(0, "127.0.0.1", 0, 16, 0, 65536, 5000, "", chR, 0, 0, 0, wfdR)
+    down fCancelR
+    net.closeFd(wfdR)
+    cancel.free(chR)
+}
+
+test "socket WsConn/WsSession/WsHub/TcpSocket and sse SseStream/SseBroker edge branches" {
+    # wsDecodeFrame incomplete payload guard
+    fullWs = wsEncodeFrame(1, "abcdef", true)
+    incWs = wsDecodeFrame(fullWs.readN(0, 3).toStr())
+    assert(incWs.valid && !incWs.complete)
+
+    # TcpSocket.writeAll
+    pTcp = makeLoopbackPair()
+    ts = TcpSocket(pTcp[1])
+    assert_eq(ts.writeAll("TCP_EDGE_OK"), 11)
+    assert_eq(net.readFd(pTcp[0], 64), "TCP_EDGE_OK")
+    ts.close()
+    net.closeFd(pTcp[0])
+
+    # WsConn sendBinary, sendClose, recv (pong skipped, split text reassembled, close frame), WsSession recv/pollMessages, WsHub join/dead-prune/close
+    pWs = makeLoopbackPair()
+    peerFd = pWs[0]
+    srvConn = WsConn("c1", pWs[1])
+    assert(srvConn.sendBinary("BIN_DATA") > 0)
+    assert(srvConn.sendClose(1000, "bye") > 0)
+    binRaw = net.readFd(peerFd, 4096)
+    assert(binRaw.contains("BIN_DATA") && binRaw.contains("bye"))
+
+    # Feed pong (opcode 10) + first half of text frame, then second half, then close frame (opcode 8)
+    hub = WsHub()
+    sess = WsSession(hub, srvConn, "room-a")
+    hub.join("c1", "room-b")
+    fPong = wsEncodeFrame(10, "p", true)
+    fTxt = wsEncodeFrame(1, "hello-ws", true)
+    net.writeAllFd(peerFd, fPong + fTxt.readN(0, 4).toStr())
+    # First poll sees pong (skipped) + incomplete text -> nil
+    net.setNonBlocking(pWs[1], true)
+    assert(sess.recv().isNil())
+    # Send remainder of text frame -> recv returns WsMessage("hello-ws")
+    net.writeAllFd(peerFd, fTxt.readN(4, len(fTxt) - 4).toStr())
+    net.setNonBlocking(pWs[1], false)
+    net.setTimeout(pWs[1], 1000, 1000)
+    mOpt = sess.recv()
+    assert(!mOpt.isNil())
+    assert_eq(mOpt.data, "hello-ws")
+
+    # pollMessages on WsSession + close frame handling (opcode 8), bounded retry for macOS/Windows loopback delivery
+    net.writeAllFd(peerFd, wsEncodeFrame(1, "batch1", true) + wsEncodeFrame(8, "", true))
+    batch = List<WsMessage>()
+    for pi in range(25) {
+        gotB = sess.pollMessages(4)
+        for gi in range(len(gotB)) {
+            batch.push(gotB[gi])
+        }
+        if len(batch) >= 1 && !srvConn.isOpen() { break }
+        time.sleepMs(5)
+    }
+    assert_eq(len(batch), 1)
+    assert_eq(batch[0].data, "batch1")
+    assert(!srvConn.isOpen())
+    net.closeFd(peerFd)
+
+    # WsHub dead connection pruning on deliverWireFrame + close()
+    pDead = makeLoopbackPair()
+    deadHub = WsHub()
+    deadHub.connectFd("live-1", pDead[1])
+    deadHub.connectFd("bad-fd", -1)
+    deadHub.join("live-1", "r1")
+    deadHub.join("bad-fd", "r1")
+    # Close peer side so live-1 becomes peerClosed or fails write
+    net.closeFd(pDead[0])
+    time.sleepMs(10)
+    deadHub.broadcast("ping-all")
+    assert(!deadHub.hasConn("bad-fd"))
+    # Add a fresh valid connection to exercise hub.close() clearing all maps
+    pLive2 = makeLoopbackPair()
+    deadHub.connectFd("k1", pLive2[1])
+    deadHub.join("k1", "r2")
+    deadHub.close()
+    assert_eq(deadHub.connectionCount(), 0)
+    assert_eq(deadHub.roomCount(), 0)
+    net.closeFd(pLive2[0])
+    net.closeFd(pLive2[1])
+    net.closeFd(pDead[1])
+
+    # SseStream closed/invalid fd error branches + peerClosed detection
+    badSse = openSseStream(-1, "")
+    assert(!badSse.isOpen())
+    rawBad1 = SseStream(-1, false)
+    rawBad1.fd = -99
+    assert(!rawBad1.sendWithId("1", "e", "d"))
+    rawBad2 = SseStream(-1, false)
+    rawBad2.fd = -99
+    assert(!rawBad2.sendMap("e", Map<str, str>()))
+    rawBad3 = SseStream(-1, false)
+    rawBad3.fd = -99
+    assert(!rawBad3.sendRetry(1000))
+    rawBad4 = SseStream(-1, false)
+    rawBad4.fd = -99
+    assert(!rawBad4.heartbeat())
+
+    pSseDead = makeLoopbackPair()
+    stDead = SseStream(pSseDead[1], false)
+    net.closeFd(pSseDead[0])
+    deadDetected = false
+    for di in range(25) {
+        if !stDead.isOpen() {
+            deadDetected = true
+            break
+        }
+        time.sleepMs(5)
+    }
+    assert(deadDetected)
+    net.closeFd(pSseDead[1])
+
+    # pumpSseSideStream multi-batch write (> 8KB crosses 4096-byte batch flush twice, hitting line 283)
+    pPump = makeLoopbackPair()
+    gen = side sseEventGenerator("tick", 200, 1)
+    sentCnt = pumpSseSideStream(pPump[1], gen, 0)
+    assert_eq(sentCnt, 200)
+    pumpOut = readUntilContains(pPump[0], "\"seq\":200", 30)
+    assert(pumpOut.contains("\"seq\":1") && pumpOut.contains("\"seq\":200"))
+    net.closeFd(pPump[1])
+    net.closeFd(pPump[0])
+
+    # SseBroker duplicate joinTopic, leaveTopic keeping remaining sub, unsubscribe, and dead topic cleanup
+    pB1 = makeLoopbackPair()
+    pB2 = makeLoopbackPair()
+    brk = SseBroker(8)
+    brk.subscribe(pB1[1], 0)
+    brk.subscribe(pB2[1], 0)
+    brk.joinTopicRaw("news", pB1[1], 0)
+    brk.joinTopicRaw("news", pB1[1], 0)
+    brk.joinTopicRaw("news", pB2[1], 0)
+    assert_eq(brk.topicSubscriberCount("news"), 2)
+    assert(brk.leaveTopic("news", pB1[1]))
+    assert_eq(brk.topicSubscriberCount("news"), 1)
+    brk.unsubscribe(pB2[1])
+    assert_eq(brk.subscriberCount(), 1)
+    assert_eq(brk.topicSubscriberCount("news"), 0)
+
+    # Dead subscribers in topic get deleted cleanly on publishTopic and broadcastHeartbeat
+    brk.joinTopicRaw("ghost", -1, 0)
+    assert_eq(brk.publishTopic("ghost", "ev", "hi"), 0)
+    assert_eq(brk.topicSubscriberCount("ghost"), 0)
+    brk.joinTopicRaw("ghost2", -1, 0)
+    brk.broadcastHeartbeat()
+    assert_eq(brk.topicSubscriberCount("ghost2"), 0)
+    brk.close()
+    net.closeFd(pB1[0])
+    net.closeFd(pB1[1])
+    net.closeFd(pB2[0])
+    net.closeFd(pB2[1])
+}

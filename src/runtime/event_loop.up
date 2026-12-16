@@ -954,7 +954,6 @@ func runWorkerCore(workerId: int, listenFd: int, fdqHandle: int, wakeFd: int, mo
                                 }
                                 if h2IsPartialPreface(curHttp) {
                                     readBufs[tagFd] = curHttp
-                                    curHttp = ""
                                 } else if h2IsPreface(curHttp) {
                                     fdModes[tagFd] = 5
                                     sess = H2Session()
@@ -978,64 +977,64 @@ func runWorkerCore(workerId: int, listenFd: int, fdqHandle: int, wakeFd: int, mo
                                             readBufs.delete(tagFd)
                                         }
                                     }
-                                    curHttp = ""
-                                }
-                                while len(curHttp) > 0 {
-                                    req = parseHttpRequest(curHttp, maxBodyBytes)
-                                    if !req.valid {
-                                        res400 = HttpResponse().status(400).setKeepAlive(false).json("{\"error\":\"malformed http request\"}")
-                                        res400.writeToFd(tagFd)
-                                        shouldClose = true
-                                        break
-                                    }
-                                    if !req.complete { break }
-
-                                    if req.consumedBytes >= len(curHttp) {
-                                        curHttp = ""
-                                    } else {
-                                        curHttp = curHttp.readN(req.consumedBytes, len(curHttp) - req.consumedBytes).toStr()
-                                    }
-
-                                    if req.isWebSocketUpgrade && req.wsKey != "" {
-                                        hs = wsHandshakeResponse(req.wsKey)
-                                        if net.writeAllFd(tagFd, hs) < 0 {
-                                            shouldClose = true
-                                        } else {
-                                            fdModes[tagFd] = 3
-                                        }
-                                        break
-                                    }
-
-                                    if req.headers.has("upgrade") && req.headers["upgrade"].toLower() == "h2c" {
-                                        sessUp = H2Session()
-                                        sessUp.lastStreamId = 1
-                                        sessUp.awaitingPreface = true
-                                        h2Sessions[tagFd] = sessUp
-                                        req.version = "HTTP/2.0"
-                                        resUp = resolveMultiplexedHttpResponse(req, router)
-                                        wireUp = h2cUpgradeResponse() + h2EncodeSettings(128, 65535, 16384) + h2EncodeResponseFrames(1, resUp)
-                                        if net.writeAllFd(tagFd, wireUp) < 0 {
-                                            shouldClose = true
-                                        } else {
-                                            fdModes[tagFd] = 5
-                                            localReqs += 1
-                                            pendingReqs += 1
-                                        }
-                                        break
-                                    }
-
-                                    keepOpen = dispatchHttpRequestLazy(tagFd, req, router, staticRoot, cancelHandle, 0, cancelCountHandle, services)
-                                    localReqs += 1
-                                    pendingReqs += 1
-                                    if !keepOpen {
-                                        shouldClose = true
-                                        break
-                                    }
-                                }
-                                if shouldClose || len(curHttp) == 0 {
-                                    if readBufs.has(tagFd) { readBufs.delete(tagFd) }
                                 } else {
-                                    readBufs[tagFd] = curHttp
+                                    while len(curHttp) > 0 {
+                                        req = parseHttpRequest(curHttp, maxBodyBytes)
+                                        if !req.valid {
+                                            res400 = HttpResponse().status(400).setKeepAlive(false).json("{\"error\":\"malformed http request\"}")
+                                            res400.writeToFd(tagFd)
+                                            shouldClose = true
+                                            break
+                                        }
+                                        if !req.complete { break }
+
+                                        if req.consumedBytes >= len(curHttp) {
+                                            curHttp = ""
+                                        } else {
+                                            curHttp = curHttp.readN(req.consumedBytes, len(curHttp) - req.consumedBytes).toStr()
+                                        }
+
+                                        if req.isWebSocketUpgrade && req.wsKey != "" {
+                                            hs = wsHandshakeResponse(req.wsKey)
+                                            if net.writeAllFd(tagFd, hs) < 0 {
+                                                shouldClose = true
+                                            } else {
+                                                fdModes[tagFd] = 3
+                                            }
+                                            break
+                                        }
+
+                                        if req.headers.has("upgrade") && req.headers["upgrade"].toLower() == "h2c" {
+                                            sessUp = H2Session()
+                                            sessUp.lastStreamId = 1
+                                            sessUp.awaitingPreface = true
+                                            h2Sessions[tagFd] = sessUp
+                                            req.version = "HTTP/2.0"
+                                            resUp = resolveMultiplexedHttpResponse(req, router)
+                                            wireUp = h2cUpgradeResponse() + h2EncodeSettings(128, 65535, 16384) + h2EncodeResponseFrames(1, resUp)
+                                            if net.writeAllFd(tagFd, wireUp) < 0 {
+                                                shouldClose = true
+                                            } else {
+                                                fdModes[tagFd] = 5
+                                                localReqs += 1
+                                                pendingReqs += 1
+                                            }
+                                            break
+                                        }
+
+                                        keepOpen = dispatchHttpRequestLazy(tagFd, req, router, staticRoot, cancelHandle, 0, cancelCountHandle, services)
+                                        localReqs += 1
+                                        pendingReqs += 1
+                                        if !keepOpen {
+                                            shouldClose = true
+                                            break
+                                        }
+                                    }
+                                    if shouldClose || len(curHttp) == 0 {
+                                        if readBufs.has(tagFd) { readBufs.delete(tagFd) }
+                                    } else {
+                                        readBufs[tagFd] = curHttp
+                                    }
                                 }
                             }
                         }
