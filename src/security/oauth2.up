@@ -3,7 +3,7 @@
 import crypto
 import json
 import time
-import base64UrlEncode, JwtClaims, JwtConfig, JwtService, JwtVerifyResult, extractBearerToken from security.jwt
+import base64UrlEncode, base64UrlEncodeHex, JwtClaims, JwtConfig, JwtService, JwtVerifyResult, extractBearerToken from security.jwt
 
 ## Converts an ASCII hex digit byte into its integer value (0..15), or `-1` if invalid.
 ## @param b ASCII byte code.
@@ -101,7 +101,7 @@ func parseBasicAuth(authHeader: str) -> List<str> {
 ## @param codeVerifier Plaintext PKCE code verifier string.
 ## @returns Base64url-encoded SHA-256 code challenge.
 func pkceComputeS256(codeVerifier: str) -> str {
-    return base64UrlEncode(crypto.hexDecode(crypto.sha256(codeVerifier)))
+    return base64UrlEncodeHex(crypto.sha256(codeVerifier))
 }
 
 ## Verifies a PKCE `code_verifier` against stored `code_challenge` and `method` (`S256` or `plain`).

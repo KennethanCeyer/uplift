@@ -5,11 +5,16 @@ import file
 import json
 import os
 import process
-import base64UrlEncode, base64UrlDecode, JwtClaims, jwtClaimsFromJson, JwtConfig, JwtService, extractBearerToken, authenticateBearer from security.jwt
+import base64UrlEncode, base64UrlEncodeHex, base64UrlDecode, JwtClaims, jwtClaimsFromJson, JwtConfig, JwtService, extractBearerToken, authenticateBearer from security.jwt
 import urlDecodeForm, parseOAuthBody, parseBasicAuth, pkceComputeS256, pkceVerify, OAuthClient, OAuth2Provider, createDefaultOAuth2Provider from security.oauth2
 
 test "JWT HS256 signing, constant-time verification, RFC 7519 interop, claims, and failure cases" {
     assertEq(base64UrlDecode(base64UrlEncode("uplift+jwt/test=")), "uplift+jwt/test=")
+    # Binary-safe hex -> base64url preserves embedded 0x00 NUL bytes across all remainder lengths
+    assertEq(base64UrlEncodeHex("000102"), "AAEC")
+    assertEq(base64UrlEncodeHex("00010200FF"), "AAECAP8")
+    assertEq(base64UrlEncodeHex("00"), "AA")
+    assertEq(base64UrlEncodeHex("zz"), "AA")
 
     cfg = JwtConfig("super-secret-hs256-key", "https://auth.uplift.local", "uplift-api")
     cfg.clockSkewSec = 5
