@@ -27,7 +27,6 @@ export func Footer({ navigate }) {
             { label: "Reference", href: "/reference" },
             { label: "Benchmarks", href: "/benchmarks" },
             { label: "Playground", href: "/playground" },
-            { label: "Code signing policy", href: "/install#code-signing-policy" },
             { label: "GitHub", href: "https://github.com/KennethanCeyer/uplift", external: true }
         ]}
         ecosystemSites={ECOSYSTEM_SITES}

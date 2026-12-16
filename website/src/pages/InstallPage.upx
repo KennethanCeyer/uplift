@@ -102,38 +102,6 @@ curl -s http://127.0.0.1:8080/api/tasks/42`}
                 <strong>HTTPS / TLS:</strong> Place <code>uplift</code> behind nginx, Caddy, or Envoy in production. See the <a href="/docs/deployment-cli" className="inline-link" onClick={(e) => go(e, "/docs/deployment-cli")}>CLI &amp; Deployment guide</a> for reverse proxy configs.
             </div>
 
-            <section id="code-signing-policy" className="dl-section">
-                <h2 className="dl-section-title">Code signing policy</h2>
-                <div className="dl-policy-card">
-                    <p className="dl-policy-lead">
-                        Free code signing provided by{" "}
-                        <a href="https://signpath.io/" target="_blank" rel="noopener noreferrer" className="inline-link">SignPath.io</a>,
-                        certificate by{" "}
-                        <a href="https://signpath.org/" target="_blank" rel="noopener noreferrer" className="inline-link">SignPath Foundation</a>.
-                    </p>
-                    <dl className="dl-policy-grid">
-                        <div className="dl-policy-row">
-                            <dt>Committers and reviewers</dt>
-                            <dd>
-                                <a href="https://github.com/KennethanCeyer" target="_blank" rel="noopener noreferrer" className="inline-link">@KennethanCeyer</a>
-                            </dd>
-                        </div>
-                        <div className="dl-policy-row">
-                            <dt>Approvers</dt>
-                            <dd>
-                                <a href="https://github.com/KennethanCeyer" target="_blank" rel="noopener noreferrer" className="inline-link">@KennethanCeyer</a>
-                            </dd>
-                        </div>
-                        <div className="dl-policy-row">
-                            <dt>Privacy policy</dt>
-                            <dd>
-                                This program will not transfer any information to other networked systems unless specifically requested by the user or the person installing or operating it.
-                            </dd>
-                        </div>
-                    </dl>
-                </div>
-            </section>
-
             <div className="btn-row" style={{ marginTop: "28px" }}>
                 <a href="/docs/quickstart" className="btn-primary" onClick={(e) => go(e, "/docs/quickstart")}>
                     <span>Quickstart</span>

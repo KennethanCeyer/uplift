@@ -299,14 +299,6 @@ Full methodology, architecture notes, and reproduction steps are in [docs/BENCHM
 
 Configure request body size limits (`maxBody`), explicit CORS allowlists (`CorsConfig`), security headers (`SecurityHeadersConfig`), CSRF protection (`useCsrf`), rate limits (`useRateLimit`), and `staticRoot` directories according to your deployment requirements.
 
-## Code signing policy
-
-Free code signing provided by [SignPath.io](https://signpath.io/), certificate by [SignPath Foundation](https://signpath.org/).
-
-- **Committers and reviewers**: [@KennethanCeyer](https://github.com/KennethanCeyer)
-- **Approvers**: [@KennethanCeyer](https://github.com/KennethanCeyer)
-- **Privacy policy**: This program will not transfer any information to other networked systems unless specifically requested by the user or the person installing or operating it.
-
 ## License
 
 `uplift` is released under the [Apache License 2.0](LICENSE).
