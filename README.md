@@ -1,7 +1,9 @@
 <p align="center">
-  <img src="./docs/assets/logo_dark.svg#gh-dark-mode-only" width="440" alt="uplift logo" />
-  <img src="./docs/assets/logo_light.svg#gh-light-mode-only" width="440" alt="uplift logo" />
+  <img src="./docs/assets/logo_dark.svg#gh-dark-mode-only" width="72" alt="uplift icon" />
+  <img src="./docs/assets/logo_light.svg#gh-light-mode-only" width="72" alt="uplift icon" />
 </p>
+
+<h1 align="center">uplift</h1>
 
 <p align="center">
   A lightweight, fast web framework for <a href="https://github.com/KennethanCeyer/up"><strong>up</strong></a>.
