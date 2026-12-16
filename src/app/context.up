@@ -21,6 +21,7 @@ class Context {
     aborted: bool
     written: bool
     detached: bool
+    upstreamFd: int
     keepAlive: bool
     hasError: bool
     errMsg: str
@@ -41,6 +42,7 @@ class Context {
         this.aborted = false
         this.written = false
         this.detached = false
+        this.upstreamFd = -1
         this.keepAlive = req.keepAlive
         this.hasError = false
         this.errMsg = ""
@@ -465,6 +467,17 @@ class Context {
         this.keepAlive = false
         this.detached = true
         return this.clientFd
+    }
+
+    ## Registers a connected upstream TCP socket `ufd` with the worker epoll reactor so upstream response bytes stream non-blockingly directly to `clientFd` without spawning threads or blocking the event loop.
+    ## Both `ufd` and `clientFd` are closed automatically when either peer finishes or disconnects.
+    ## @param ufd Connected upstream socket descriptor (request already written).
+    ## @returns This `Context` for fluent chaining.
+    func pipeUpstream(ufd: int) -> Context {
+        this.upstreamFd = ufd
+        this.written = true
+        this.keepAlive = false
+        return this
     }
 
     ## Writes raw wire bytes directly to `clientFd` and marks the response as written.

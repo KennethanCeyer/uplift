@@ -60,6 +60,20 @@ class RuntimeEdgeController {
             pumpFlow.detach()
         }
     }
+
+    @get("/pipe-proxy")
+    func pipeProxy(c: Context) -> nil {
+        uPort = c.config("pipeUpstreamPort", "0").toInt()
+        if uPort > 0 {
+            ufd = net.connect("127.0.0.1", uPort)
+            if ufd >= 0 {
+                net.writeAllFd(ufd, "GET /" + c.query("mode", "ok") + " HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n")
+                c.pipeUpstream(ufd)
+                return
+            }
+        }
+        c.status(502).text("bad upstream")
+    }
 }
 
 ## Helper worker that cancels `cancelHandle` after `delayMs` milliseconds.
@@ -302,6 +316,30 @@ func runAppEdgeClient(port: int, cancelHandle: int) -> int {
             net.closeFd(fdDet)
         }
 
+        # 7. Non-blocking epoll pipeUpstream: concurrent stream + empty upstream 502 + early client disconnect
+        fdPipe1 = net.connectTimeout("127.0.0.1", port, 1500)
+        if fdPipe1 >= 0 {
+            net.setTimeout(fdPipe1, 1500, 1500)
+            net.writeAllFd(fdPipe1, "GET /rt-edge/pipe-proxy?mode=stream HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
+            part1 = readUntilContains(fdPipe1, "PIPE_CHUNK_1", 20)
+            # While fdPipe1 is held open by slow upstream, /rt-edge/hello responds immediately on this 1-worker loop
+            concPipe = tc.get("/rt-edge/hello")
+            part2 = readUntilContains(fdPipe1, "PIPE_CHUNK_2", 30)
+            net.closeFd(fdPipe1)
+            if part1.contains("PIPE_CHUNK_1") && concPipe.statusCode == 200 && (part1.contains("PIPE_CHUNK_2") || part2.contains("PIPE_CHUNK_2")) { passed += 1 }
+        }
+        emptyPipe = tc.get("/rt-edge/pipe-proxy?mode=empty")
+        if emptyPipe.statusCode == 502 { passed += 1 }
+        fdPipeAbort = net.connectTimeout("127.0.0.1", port, 1500)
+        if fdPipeAbort >= 0 {
+            net.setTimeout(fdPipeAbort, 1000, 1000)
+            net.writeAllFd(fdPipeAbort, "GET /rt-edge/pipe-proxy?mode=hang HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
+            time.sleepMs(15)
+            net.closeFd(fdPipeAbort)
+            time.sleepMs(15)
+            passed += 1
+        }
+
         # Leave one idle connection briefly so shutdown cleans active sockets
         fdIdle = net.connectTimeout("127.0.0.1", port, 1500)
         time.sleepMs(15)
@@ -336,6 +374,30 @@ func runMwHealthClient(port: int, cancelHandle: int) -> int {
     return ok
 }
 
+## Mini upstream responder for `Context.pipeUpstream()` testing slow multi-chunk streaming, empty close (502), and client abort.
+## @param listenFd Listening upstream socket descriptor.
+## @returns Number of upstream connections served.
+func runPipeUpstreamMock(listenFd: int) -> int {
+    served = 0
+    for idx in range(3) {
+        sfd = net.accept(listenFd)
+        if sfd < 0 { break }
+        net.setTimeout(sfd, 500, 500)
+        req = net.readFd(sfd, 4096)
+        if req.contains("/stream") {
+            net.writeAllFd(sfd, "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\nPIPE_CHUNK_1\n")
+            time.sleepMs(60)
+            net.writeAllFd(sfd, "PIPE_CHUNK_2\n")
+        } else if req.contains("/hang") {
+            time.sleepMs(80)
+        }
+        net.closeFd(sfd)
+        served += 1
+    }
+    net.closeFd(listenFd)
+    return served
+}
+
 test "app engine processAppH2Buffer and live UpliftApp H2/h2c/HTTP1/SPA/sendFile/serveBlocking/TestClient edges" {
     # Prepare temp static directory with a non-empty file and a 0-byte empty file
     tmpBase = file.tempDir().replace("\\", "/") + "/uplift_app_edge_" + str(os.pid())
@@ -343,9 +405,14 @@ test "app engine processAppH2Buffer and live UpliftApp H2/h2c/HTTP1/SPA/sendFile
     file.writeAll(tmpBase + "/live.txt", "LIVE_SENDFILE_OK")
     file.writeAll(tmpBase + "/empty.txt", "")
 
+    pipeLfd = net.listenBlocking("127.0.0.1", 0, 8)
+    pipePort = net.port(pipeLfd)
+    assert(pipePort > 0)
+
     app = UpliftApp()
     app.workers(1)
     app.set("staticRoot", tmpBase)
+    app.set("pipeUpstreamPort", str(pipePort))
     app.useStaticSpa(tmpBase, "")
 
     # Direct processAppH2Buffer edge checks (partial preface, non-preface fallback, RST_STREAM, GOAWAY, invalid frame)
@@ -371,17 +438,19 @@ test "app engine processAppH2Buffer and live UpliftApp H2/h2c/HTTP1/SPA/sendFile
     net.closeFd(sfd0)
     net.closeFd(cfd0)
 
-    # Live UpliftApp single-worker server exercising H2 prior-knowledge, h2c upgrade, malformed HTTP/1.1, pipelining, SPA HEAD/empty, live sendFile, and TestClient edge errors
+    # Live UpliftApp single-worker server exercising H2 prior-knowledge, h2c upgrade, malformed HTTP/1.1, pipelining, SPA HEAD/empty, live sendFile, pipeUpstream, and TestClient edge errors
     port = app.bind("127.0.0.1", 0)
     assert(port > 0)
+    upPipe = up runPipeUpstreamMock(pipeLfd)
     cliFlow = up runAppEdgeClient(port, app.cancelHandle)
     app.serveBlocking(false)
     passedChecks = down cliFlow
+    down upPipe
     app.close()
     file.remove(tmpBase + "/live.txt")
     file.remove(tmpBase + "/empty.txt")
     file.remove(tmpBase)
-    assert_eq(passedChecks, 10)
+    assert_eq(passedChecks, 13)
 
     # 6. serveBlocking(true) single-worker and multi-worker + listen() bind failure
     appSig1 = UpliftApp()

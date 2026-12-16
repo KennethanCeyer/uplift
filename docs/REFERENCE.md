@@ -984,6 +984,7 @@ Unified request and response context passed to every uplift route handler and mi
 | `aborted` | `aborted: bool` |
 | `written` | `written: bool` |
 | `detached` | `detached: bool` |
+| `upstreamFd` | `upstreamFd: int` |
 | `keepAlive` | `keepAlive: bool` |
 | `hasError` | `hasError: bool` |
 | `errMsg` | `errMsg: str` |
@@ -1663,6 +1664,21 @@ Detaches ownership of the raw `clientFd` socket from the worker event loop so a 
 The caller becomes responsible for calling `net.closeFd(fd)` once streaming finishes.
 
 **Returns:** Raw client socket descriptor (`-1` in zero-socket test mode).
+
+#### `pipeUpstream`
+
+```up
+func pipeUpstream(ufd: int) -> Context
+```
+
+Registers a connected upstream TCP socket `ufd` with the worker epoll reactor so upstream response bytes stream non-blockingly directly to `clientFd` without spawning threads or blocking the event loop.
+Both `ufd` and `clientFd` are closed automatically when either peer finishes or disconnects.
+
+| Parameter | Description |
+| --- | --- |
+| `ufd` | Connected upstream socket descriptor (request already written). |
+
+**Returns:** This `Context` for fluent chaining.
 
 #### `writeRaw`
 

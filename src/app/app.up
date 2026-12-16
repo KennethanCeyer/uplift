@@ -732,6 +732,9 @@ func runAppWorkerLoop(listenFd: int, cfgJson: str, cancelHandle: int, reqCountHa
     bufs = Map<int, str>()
     h2Sessions = Map<int, H2Session>()
     tlsConns = Map<int, TlsConn>()
+    proxyUpToClient = Map<int, int>()
+    proxyClientToUp = Map<int, int>()
+    proxyBytesSent = Map<int, int>()
     h2ReqBox = List<int>()
     h2ReqBox.push(0)
     handled = 0
@@ -770,6 +773,77 @@ func runAppWorkerLoop(listenFd: int, cfgJson: str, cancelHandle: int, reqCountHa
                     }
                     bufs[cfd] = ""
                     asyncio.loopAdd(loopId, cfd, 1, cfd)
+                }
+                continue
+            }
+
+            if proxyUpToClient.has(tagFd) {
+                cfdPeer = proxyUpToClient[tagFd]
+                pClosed = false
+                if (flags & 4) != 0 && (flags & 1) == 0 {
+                    pClosed = true
+                } else {
+                    while true {
+                        pChunk = net.readFd(tagFd, 65536)
+                        prc = net.lastStatus()
+                        if prc > 0 {
+                            if appWriteWire(cfdPeer, tlsConns, pChunk) < 0 {
+                                pClosed = true
+                                break
+                            }
+                            proxyBytesSent[tagFd] = proxyBytesSent[tagFd] + prc
+                        } else if prc == -2 {
+                            break
+                        } else {
+                            pClosed = true
+                            break
+                        }
+                    }
+                }
+                if pClosed {
+                    if proxyBytesSent[tagFd] == 0 {
+                        emptyErr = "HTTP/1.1 502 Bad Gateway\r\nContent-Type: application/json; charset=utf-8\r\nContent-Length: 35\r\nConnection: close\r\n\r\n{\"error\":\"Empty upstream response\"}"
+                        appWriteWire(cfdPeer, tlsConns, emptyErr)
+                    }
+                    asyncio.loopDel(loopId, tagFd)
+                    net.closeFd(tagFd)
+                    proxyUpToClient.delete(tagFd)
+                    proxyBytesSent.delete(tagFd)
+                    if proxyClientToUp.has(cfdPeer) { proxyClientToUp.delete(cfdPeer) }
+                    asyncio.loopDel(loopId, cfdPeer)
+                    if tlsConns.has(cfdPeer) {
+                        tlsConns[cfdPeer].close()
+                        tlsConns.delete(cfdPeer)
+                    }
+                    net.closeFd(cfdPeer)
+                    if bufs.has(cfdPeer) { bufs.delete(cfdPeer) }
+                    if h2Sessions.has(cfdPeer) { h2Sessions.delete(cfdPeer) }
+                }
+                continue
+            }
+
+            if proxyClientToUp.has(tagFd) {
+                ufdPeer = proxyClientToUp[tagFd]
+                cClosed = (flags & 4) != 0
+                if !cClosed {
+                    dropChunk = net.readFd(tagFd, 4096)
+                    crc = net.lastStatus()
+                    if len(dropChunk) == 0 && (crc == 0 || crc == -1) { cClosed = true }
+                }
+                if cClosed {
+                    asyncio.loopDel(loopId, ufdPeer)
+                    net.closeFd(ufdPeer)
+                    if proxyUpToClient.has(ufdPeer) { proxyUpToClient.delete(ufdPeer) }
+                    if proxyBytesSent.has(ufdPeer) { proxyBytesSent.delete(ufdPeer) }
+                    proxyClientToUp.delete(tagFd)
+                    asyncio.loopDel(loopId, tagFd)
+                    if tlsConns.has(tagFd) {
+                        tlsConns[tagFd].close()
+                        tlsConns.delete(tagFd)
+                    }
+                    net.closeFd(tagFd)
+                    if bufs.has(tagFd) { bufs.delete(tagFd) }
+                    if h2Sessions.has(tagFd) { h2Sessions.delete(tagFd) }
                 }
                 continue
             }
@@ -903,6 +977,17 @@ func runAppWorkerLoop(listenFd: int, cfgJson: str, cancelHandle: int, reqCountHa
                             }
                             handled += 1
                             if reqCountHandle != 0 { atomic.add(reqCountHandle, 1) }
+                            if ctx.upstreamFd >= 0 {
+                                ufdPipe = ctx.upstreamFd
+                                net.setNonBlocking(ufdPipe, true)
+                                net.setNoDelay(ufdPipe, true)
+                                proxyUpToClient[ufdPipe] = tagFd
+                                proxyClientToUp[tagFd] = ufdPipe
+                                proxyBytesSent[ufdPipe] = 0
+                                asyncio.loopAdd(loopId, ufdPipe, 1, ufdPipe)
+                                cur = ""
+                                break
+                            }
                             if ctx.detached {
                                 detachedFd = true
                                 shouldClose = true
@@ -933,6 +1018,12 @@ func runAppWorkerLoop(listenFd: int, cfgJson: str, cancelHandle: int, reqCountHa
         }
     }
 
+    upKs = proxyUpToClient.keys()
+    for uki in range(len(upKs)) {
+        ukfd = upKs[uki]
+        asyncio.loopDel(loopId, ukfd)
+        net.closeFd(ukfd)
+    }
     ks = bufs.keys()
     for ki in range(len(ks)) {
         kfd = ks[ki]
