@@ -1,4 +1,5 @@
 import { useState } from 'react'
+import { highlightCode } from './CodeBlock.upx'
 
 const OPENAPI_ENDPOINTS = [
     {
@@ -538,7 +539,7 @@ export func OpenApiPreview({ compact }) {
                         <code className="oapi-op-path">/openapi.json</code>
                         <span className="oapi-op-summary">JSON Schema 2020-12 Document</span>
                     </div>
-                    <pre className="oapi-json-pre"><code>{SPEC_JSON_PREVIEW}</code></pre>
+                    <pre className="oapi-json-pre"><code>{highlightCode(SPEC_JSON_PREVIEW, "json")}</code></pre>
                 </div> : selectedType === "schema" ? <div className="oapi-schema-view">
                     <div className="oapi-op-head">
                         <span className="oapi-method-tag">SCHEMA</span>
@@ -725,14 +726,14 @@ export func OpenApiPreview({ compact }) {
                             </button>
                         </div>
 
-                        {respTab === "body" && <pre className="oapi-json-pre"><code>{lastResp.body}</code></pre>}
+                        {respTab === "body" && <pre className="oapi-json-pre"><code>{highlightCode(lastResp.body, "json")}</code></pre>}
                         {respTab === "headers" && <div className="oapi-headers-grid">
                             {headerKeys.map((k) => <span key={k} style={{ display: "contents" }}>
                                 <span className="resp-header-key">{k}</span>
                                 <span className="resp-header-val">{lastResp.headers[k]}</span>
                             </span>)}
                         </div>}
-                        {respTab === "curl" && <pre className="oapi-json-pre"><code>{curlStr}</code></pre>}
+                        {respTab === "curl" && <pre className="oapi-json-pre"><code>{highlightCode(curlStr, "bash")}</code></pre>}
                     </div>
 
                     <div className="oapi-doc-resps">
