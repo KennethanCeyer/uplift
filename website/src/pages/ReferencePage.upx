@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react'
+import { HeadingAnchor, scrollToCurrentHash, scrollToElementById } from 'wrapup'
 import { REF_GROUPS, UPLIFT_REF_MODULES, findUpliftRefModule } from '../data/reference.upx'
 import { CodeBlock, highlightCode } from '../components/CodeBlock.upx'
 
@@ -12,10 +13,20 @@ export func ReferencePage({ slug, navigate, openPlaygroundWith }) {
     const [activeSym, setActiveSym] = useState(mod.symbols.length > 0 ? mod.symbols[0].name : "")
 
     useEffect(() => {
-        setActiveSym(mod.symbols.length > 0 ? mod.symbols[0].name : "")
-        if typeof window === "undefined" { return }
+        const firstId = mod.symbols.length > 0 ? mod.symbols[0].name : ""
+        if typeof window === "undefined" {
+            setActiveSym(firstId)
+            return
+        }
+        const hashId = window.location && window.location.hash ? window.location.hash.slice(1) : ""
+        if hashId {
+            setActiveSym(hashId)
+            setTimeout(() => { scrollToCurrentHash(88) }, 40)
+        } else {
+            setActiveSym(firstId)
+        }
         const onScroll = () => {
-            let current = mod.symbols.length > 0 ? mod.symbols[0].name : ""
+            let current = firstId
             for (let i = 0; i < mod.symbols.length; i = i + 1) {
                 const el = document.getElementById(mod.symbols[i].name)
                 if el && el.getBoundingClientRect().top <= 140 {
@@ -154,12 +165,12 @@ export func ReferencePage({ slug, navigate, openPlaygroundWith }) {
 
             {visibleSymbols.length === 0 && <p style={{ color: "var(--text-secondary)" }}>No symbols match your filter in this module.</p>}
 
-            {visibleSymbols.map((sym) => <section key={sym.name} id={sym.name} className="ref-card">
+            {visibleSymbols.map((sym) => <section key={sym.name} className="ref-card">
                 <div className="ref-card-head">
-                    <span className="ref-card-title">
+                    <HeadingAnchor id={sym.name} as="h2" title={sym.name} className="ref-card-title">
                         <span className="ref-kind-badge">{sym.kind}</span>
                         <code>{sym.name}</code>
-                    </span>
+                    </HeadingAnchor>
                 </div>
                 <pre className="ref-sig-pre"><code>{highlightCode(sym.sig, "up")}</code></pre>
                 <p className="ref-card-summary">{sym.summary}</p>
@@ -216,6 +227,14 @@ export func ReferencePage({ slug, navigate, openPlaygroundWith }) {
                 key={sym.name}
                 href={"#" + sym.name}
                 className={activeSym === sym.name ? "docs-toc-link is-active" : "docs-toc-link"}
+                onClick={(e) => {
+                    e.preventDefault()
+                    setActiveSym(sym.name)
+                    if typeof window !== "undefined" {
+                        if window.history && window.history.pushState { window.history.pushState(null, "", "#" + sym.name) }
+                        scrollToElementById(sym.name, 88)
+                    }
+                }}
             >
                 {sym.name}
             </a>)}

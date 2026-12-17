@@ -491,11 +491,11 @@ func main() {
         ]
     },
     {
-        slug: "middleware-interceptors",
+        slug: "middleware",
         group: "Core Framework",
-        title: "Middleware & Interceptors",
-        subtitle: "Unified @middleware guards and onion @interceptor recovery",
-        description: "Compose reusable `@middleware` guards, reverse-onion `@interceptor` hooks, global `@before` / `@after` lifecycle callbacks, and `MiddlewarePipeline` telemetry.",
+        title: "Middleware",
+        subtitle: "Unified @middleware guards and request short-circuiting",
+        description: "Compose reusable `@middleware` guards on route groups and handlers with `c.abort()` short-circuiting and `c.setLocal()` context passing.",
         editUrl: "https://github.com/KennethanCeyer/uplift/edit/main/docs/guides/mvc_and_openapi.md",
         sections: [
             {
@@ -525,7 +525,17 @@ class AdminRoutes {
         c.json("{\\"caller\\":\\"" + c.local("caller", "") + "\\"}")
     }
 }`
-            },
+            }
+        ]
+    },
+    {
+        slug: "interceptors",
+        group: "Core Framework",
+        title: "Interceptors",
+        subtitle: "Onion @interceptor before/after/onError hooks and pipeline order",
+        description: "Wrap handlers in deterministic reverse-onion `@interceptor` hooks, global lifecycle callbacks, and `MiddlewarePipeline` telemetry.",
+        editUrl: "https://github.com/KennethanCeyer/uplift/edit/main/docs/guides/mvc_and_openapi.md",
+        sections: [
             {
                 id: "around-interceptors",
                 heading: "Onion Interceptors & Error Recovery",
@@ -599,9 +609,9 @@ func handleWithPipeline(ctx: MiddlewareContext) -> nil {
     {
         slug: "error-handling",
         group: "Core Framework",
-        title: "Error Handling & Validation",
-        subtitle: "c.abort(), c.setError(), @interceptor.onError, body limits",
-        description: "Return consistent JSON errors, enforce payload limits, and centralize failure recovery across route groups using `c.abort()` and `@interceptor` hooks.",
+        title: "Error Handling",
+        subtitle: "c.abort(), c.setError(), and @interceptor.onError recovery",
+        description: "Return consistent JSON errors and centralize failure recovery across route groups using `c.abort()` and `@interceptor` hooks.",
         editUrl: "https://github.com/KennethanCeyer/uplift/edit/main/docs/guides/routing_and_middleware.md",
         sections: [
             {
@@ -635,7 +645,17 @@ func charge(c: Context) -> nil {
     # Simulate upstream failure recovered by ErrorEnvelope.onError
     c.setError("gateway_timeout")
 }`
-            },
+            }
+        ]
+    },
+    {
+        slug: "validation",
+        group: "Core Framework",
+        title: "Request Limits & Guards",
+        subtitle: "Body size limits, rate limits, CORS, and security headers",
+        description: "Protect public endpoints from oversized payloads, brute-force bursts, and common browser attacks at the `UpliftApp` builder layer.",
+        editUrl: "https://github.com/KennethanCeyer/uplift/edit/main/docs/guides/routing_and_middleware.md",
+        sections: [
             {
                 id: "limits-and-guards",
                 heading: "Payload Limits, Security Headers & Rate Limits",
@@ -656,15 +676,15 @@ func charge(c: Context) -> nil {
     {
         slug: "static-files",
         group: "Core Framework",
-        title: "Static Files & SPA Serving",
+        title: "Static Files",
         subtitle: "Kernel sendfile(2), hot cache, ETag 304, and Range 206",
-        description: "Serve static assets and single-page web applications at 36,915 req/s directly from kernel page cache with `sendfile(2)`, weak ETag `304`, and byte-range `206`.",
+        description: "Serve static asset directories at 36,915 req/s directly from kernel page cache with `sendfile(2)`, weak ETag `304`, and byte-range `206`.",
         editUrl: "https://github.com/KennethanCeyer/uplift/edit/main/docs/guides/zero_copy_files.md",
         sections: [
             {
                 id: "mount-static",
-                heading: "Mounting Static Directories & SPAs",
-                body: "Use `.useStatic(prefix, dir)` on `UpliftApp` for asset directories, or `.useStaticSpa(primaryDir, fallbackDir)` to serve pre-bundled web apps with automatic `index.html` client-side route fallback and primary-to-fallback failover.",
+                heading: "Mounting Static Directories",
+                body: "Use `.useStatic(prefix, dir)` on `UpliftApp` to mount static asset directories with automatic MIME detection and traversal protection.",
                 codeTitle: "static_app.up",
                 codeLang: "up",
                 code: `import UpliftApp from uplift.app.app
@@ -674,7 +694,6 @@ func main() {
         .workers(4)
         .useSecurityHeaders()
         .useStatic("/assets", "./public/assets")
-        .useStaticSpa("./dist", "./dist-fallback")
         .listen("127.0.0.1", 8080)
 }`
             },
@@ -705,9 +724,36 @@ curl -i -H "Range: bytes=0-63" http://127.0.0.1:8081/static/bundle.bin`
         ]
     },
     {
-        slug: "websockets-sse",
+        slug: "spa-serving",
+        group: "Core Framework",
+        title: "SPA Serving",
+        subtitle: "Client-side route fallback and primary/fallback failover",
+        description: "Serve pre-bundled single-page web applications with automatic `index.html` client-side route fallback and primary-to-fallback directory failover.",
+        editUrl: "https://github.com/KennethanCeyer/uplift/edit/main/docs/guides/zero_copy_files.md",
+        sections: [
+            {
+                id: "mount-spa",
+                heading: "Mounting Single-Page Applications",
+                body: "Use `.useStaticSpa(primaryDir, fallbackDir)` on `UpliftApp` to serve pre-bundled web apps (`uptrans web bundle`, React, Vue, or Vite) with automatic `index.html` fallback on unknown client-side paths and zero-downtime failover to `fallbackDir`.",
+                codeTitle: "spa_app.up",
+                codeLang: "up",
+                code: `import UpliftApp from uplift.app.app
+
+func main() {
+    UpliftApp()
+        .workers(4)
+        .useSecurityHeaders()
+        .useStatic("/assets", "./public/assets")
+        .useStaticSpa("./dist", "./dist-fallback")
+        .listen("127.0.0.1", 8080)
+}`
+            }
+        ]
+    },
+    {
+        slug: "websockets",
         group: "Real-Time & Runtime",
-        title: "WebSockets, SSE & Sockets",
+        title: "WebSockets",
         subtitle: "WsHub rooms, 7 cast modes, SseBroker replay, and TCP/UDP",
         description: "Build room-based RFC 6455 WebSockets at 115,281 msg/s with `WsHub`, deterministic `with` / `out {}` teardown, topic-scoped `SseBroker` streams, and raw TCP/UDP servers.",
         editUrl: "https://github.com/KennethanCeyer/uplift/edit/main/docs/guides/sse_and_sockets.md",
@@ -793,7 +839,17 @@ func runWsReactor(hub: WsHub, conns: Map<int, WsConn>, loopId: int) -> nil {
         }
     }
 }`
-            },
+            }
+        ]
+    },
+    {
+        slug: "sse",
+        group: "Real-Time & Runtime",
+        title: "Server-Sent Events (SSE)",
+        subtitle: "SseBroker topic pub/sub, keep-alives, and Last-Event-ID replay",
+        description: "Stream server-to-client events with `openSseStream`, `SseBroker` topic pub/sub, `: heartbeat` keep-alives, and `Last-Event-ID` replay.",
+        editUrl: "https://github.com/KennethanCeyer/uplift/edit/main/docs/guides/websockets_and_sse.md",
+        sections: [
             {
                 id: "sse-broker",
                 heading: "SSE Streams, Topic Pub/Sub & Last-Event-ID Replay",
@@ -821,7 +877,17 @@ func streamOrders(req: HttpRequest, clientFd: int, ctx: CancelContext) -> nil {
     stream = side sseEventGenerator("metrics", 20, 1)
     sent = pumpSseSideStream(clientFd, stream, ctx.handle)
 }`
-            },
+            }
+        ]
+    },
+    {
+        slug: "sockets",
+        group: "Real-Time & Runtime",
+        title: "TCP & UDP Sockets",
+        subtitle: "Raw TcpSocket, UdpSocket, and custom binary protocols",
+        description: "Build custom binary protocols, proxies, and internal RPC servers with scope-owned `TcpSocket` and `UdpSocket` handles.",
+        editUrl: "https://github.com/KennethanCeyer/uplift/edit/main/docs/guides/websockets_and_sse.md",
+        sections: [
             {
                 id: "raw-tcp-udp",
                 heading: "Raw TCP & UDP Sockets",
@@ -990,11 +1056,11 @@ func main() {
         ]
     },
     {
-        slug: "auth",
+        slug: "jwt-auth",
         group: "Security, API & Testing",
-        title: "Auth: JWT & OAuth 2.0",
-        subtitle: "Constant-time HS256 JWT, PKCE S256, and revocation",
-        description: "Zero-dependency RFC 7519 HS256 JWT signing, constant-time validation, OAuth 2.0 grants, PKCE `S256`, refresh token rotation, introspection, and immediate `jti` revocation.",
+        title: "JWT Authentication",
+        subtitle: "Constant-time HS256 JWT signing and verification",
+        description: "Zero-dependency RFC 7519 HS256 JWT signing, constant-time validation, and scope/role enforcement.",
         editUrl: "https://github.com/KennethanCeyer/uplift/edit/main/docs/guides/auth_and_oauth.md",
         sections: [
             {
@@ -1022,7 +1088,17 @@ func main() {
         caller = res.claims.sub
     }
 }`
-            },
+            }
+        ]
+    },
+    {
+        slug: "oauth2",
+        group: "Security, API & Testing",
+        title: "OAuth 2.0 Provider",
+        subtitle: "PKCE S256, client credentials, refresh rotation, and revocation",
+        description: "Register confidential and PKCE `S256` OAuth 2.0 clients with built-in token, introspection, and immediate `jti` revocation endpoints.",
+        editUrl: "https://github.com/KennethanCeyer/uplift/edit/main/docs/guides/auth_and_oauth.md",
+        sections: [
             {
                 id: "oauth2-provider",
                 heading: "Registering Confidential & PKCE OAuth 2.0 Clients",
@@ -1080,12 +1156,12 @@ curl -s -X POST http://127.0.0.1:8080/oauth/revoke -d "token=$TOKEN"`
         ]
     },
     {
-        slug: "openapi-mcp",
+        slug: "openapi",
         group: "Security, API & Testing",
-        title: "OpenAPI 3.1.0 & Built-In MCP",
-        subtitle: "Interactive /docs API console and MCP 2025-03-26 server",
-        description: "Publish JSON Schema 2020-12 OpenAPI 3.1.0 specs with a zero-CDN interactive `/docs` explorer, and expose native MCP `2025-03-26` tools over Streamable HTTP and stdio.",
-        editUrl: "https://github.com/KennethanCeyer/uplift/edit/main/docs/guides/mcp.md",
+        title: "OpenAPI 3.1.0",
+        subtitle: "Interactive /docs API console and schema decorators",
+        description: "Publish JSON Schema 2020-12 OpenAPI 3.1.0 specs with a zero-CDN interactive `/docs` explorer directly from route decorators.",
+        editUrl: "https://github.com/KennethanCeyer/uplift/edit/main/docs/guides/mvc_and_openapi.md",
         sections: [
             {
                 id: "openapi-explorer",
@@ -1147,7 +1223,17 @@ func main() {
                         ["@apiSchema / @schemaField", "class / field", "Generates JSON Schema 2020-12 definitions under `components.schemas`."]
                     ]
                 }
-            },
+            }
+        ]
+    },
+    {
+        slug: "mcp",
+        group: "Security, API & Testing",
+        title: "Built-In MCP Server",
+        subtitle: "MCP 2025-03-26 over Streamable HTTP and stdio",
+        description: "Expose native Model Context Protocol (`2025-03-26`) tools, resources, and prompts over both Streamable HTTP (`POST /mcp`) and stdio (`uplift mcp`).",
+        editUrl: "https://github.com/KennethanCeyer/uplift/edit/main/docs/guides/mcp.md",
+        sections: [
             {
                 id: "mcp-server",
                 heading: "Built-In MCP 2025-03-26 Server",
@@ -1278,11 +1364,11 @@ test "stubbed upstream responses" {
         ]
     },
     {
-        slug: "deployment-cli",
+        slug: "cli",
         group: "Security, API & Testing",
-        title: "CLI & Production Deployment",
-        subtitle: "uplift CLI, TLS reverse proxies, env vars, and SIGTERM",
-        description: "Run `uplift` via its standalone CLI or compiled `-O3` native binary behind nginx or Caddy with graceful connection draining.",
+        title: "CLI Commands",
+        subtitle: "uplift serve, mcp, routes, and OpenAPI export",
+        description: "Run HTTP/WS/SSE servers, stdio MCP servers, route introspection, and OpenAPI exports directly from the standalone `uplift` CLI.",
         editUrl: "https://github.com/KennethanCeyer/uplift/edit/main/docs/GETTING_STARTED.md",
         sections: [
             {
@@ -1300,7 +1386,17 @@ test "stubbed upstream responses" {
                         ["`uplift version`", "Print version and runtime target information"]
                     ]
                 }
-            },
+            }
+        ]
+    },
+    {
+        slug: "deployment",
+        group: "Security, API & Testing",
+        title: "Production Deployment",
+        subtitle: "TLS reverse proxies (Caddy/nginx), -O3 binaries, and SIGTERM",
+        description: "Compile `-O3` native binaries, terminate TLS in Caddy or nginx, and drain connections cleanly on `SIGTERM`.",
+        editUrl: "https://github.com/KennethanCeyer/uplift/edit/main/docs/GETTING_STARTED.md",
+        sections: [
             {
                 id: "reverse-proxy-tls",
                 heading: "HTTPS / TLS Termination (Caddy & nginx)",
@@ -1330,9 +1426,18 @@ export UPLIFT_JWT_SECRET="$(openssl rand -hex 32)"
     }
 ]
 
+const DOC_SLUG_ALIASES = {
+    "middleware-interceptors": "middleware",
+    "websockets-sse": "websockets",
+    "auth": "jwt-auth",
+    "openapi-mcp": "openapi",
+    "deployment-cli": "cli"
+}
+
 export func findDocChapter(slug) {
+    const resolved = DOC_SLUG_ALIASES[slug] || slug
     for (let i = 0; i < DOC_CHAPTERS.length; i = i + 1) {
-        if DOC_CHAPTERS[i].slug === slug {
+        if DOC_CHAPTERS[i].slug === resolved {
             return DOC_CHAPTERS[i]
         }
     }

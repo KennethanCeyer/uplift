@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react'
+import { HeadingAnchor, scrollToCurrentHash, scrollToElementById } from 'wrapup'
 import { DOC_CHAPTERS, DOC_GROUPS, findDocChapter } from '../data/docs.upx'
 import { CodeBlock } from '../components/CodeBlock.upx'
 import { OpenApiPreview } from '../components/OpenApiPreview.upx'
@@ -45,10 +46,20 @@ export func DocsPage({ slug, navigate, openPlaygroundWith }) {
     const [activeSectionId, setActiveSectionId] = useState(chapter.sections.length > 0 ? chapter.sections[0].id : "")
 
     useEffect(() => {
-        setActiveSectionId(chapter.sections.length > 0 ? chapter.sections[0].id : "")
-        if typeof window === "undefined" { return }
+        const firstId = chapter.sections.length > 0 ? chapter.sections[0].id : ""
+        if typeof window === "undefined" {
+            setActiveSectionId(firstId)
+            return
+        }
+        const hashId = window.location && window.location.hash ? window.location.hash.slice(1) : ""
+        if hashId {
+            setActiveSectionId(hashId)
+            setTimeout(() => { scrollToCurrentHash(88) }, 40)
+        } else {
+            setActiveSectionId(firstId)
+        }
         const onScroll = () => {
-            let current = chapter.sections.length > 0 ? chapter.sections[0].id : ""
+            let current = firstId
             for (let i = 0; i < chapter.sections.length; i = i + 1) {
                 const el = document.getElementById(chapter.sections[i].id)
                 if el {
@@ -177,7 +188,7 @@ export func DocsPage({ slug, navigate, openPlaygroundWith }) {
             <p className="docs-lead">{renderInline(chapter.description)}</p>
 
             {chapter.sections.map((sec) => <section key={sec.id} className="docs-section">
-                <h2 id={sec.id}>{sec.heading}</h2>
+                <HeadingAnchor id={sec.id} as="h2" title={sec.heading}>{sec.heading}</HeadingAnchor>
                 {sec.body && <p>{renderInline(sec.body)}</p>}
 
                 {sec.steps && <ol className="docs-steps">
@@ -260,6 +271,14 @@ export func DocsPage({ slug, navigate, openPlaygroundWith }) {
                 key={sec.id}
                 href={"#" + sec.id}
                 className={activeSectionId === sec.id ? "docs-toc-link is-active" : "docs-toc-link"}
+                onClick={(e) => {
+                    e.preventDefault()
+                    setActiveSectionId(sec.id)
+                    if typeof window !== "undefined" {
+                        if window.history && window.history.pushState { window.history.pushState(null, "", "#" + sec.id) }
+                        scrollToElementById(sec.id, 88)
+                    }
+                }}
             >
                 {sec.heading}
             </a>)}
