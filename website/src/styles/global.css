@@ -271,24 +271,6 @@ pre {
   gap: var(--space-1);
 }
 
-.nav-link {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  padding: 8px 12px;
-  border-radius: var(--radius-sm);
-  font-size: 14px;
-  font-weight: 500;
-  color: var(--text-secondary);
-  transition: color 0.15s ease, background-color 0.15s ease;
-}
-
-.nav-link:hover,
-.nav-link.is-active {
-  color: var(--text-primary);
-  background-color: var(--accent-soft);
-}
-
 .header-actions {
   display: flex;
   align-items: center;
@@ -333,24 +315,6 @@ pre {
   justify-content: space-between;
   padding-bottom: var(--space-3);
   border-bottom: 1px solid var(--border-subtle);
-}
-
-.mobile-drawer-link {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  padding: 12px 14px;
-  min-height: 44px;
-  border-radius: var(--radius-sm);
-  font-size: 16px;
-  font-weight: 500;
-  color: var(--text-secondary);
-}
-
-.mobile-drawer-link.is-active,
-.mobile-drawer-link:hover {
-  color: var(--text-primary);
-  background-color: var(--bg-elevated);
 }
 
 /* Main container */
@@ -1027,10 +991,6 @@ pre {
   font-weight: 600;
 }
 
-
-
-
-
 /* Callout note */
 .note-box {
   padding: var(--space-4) var(--space-5);
@@ -1393,11 +1353,6 @@ pre {
   color: var(--text-primary);
 }
 
-
-
-
-
-
 .scroll-top-btn {
   position: fixed;
   right: 20px;
@@ -1473,7 +1428,6 @@ pre {
 .install-cmd { scrollbar-width: none; -ms-overflow-style: none; }
 .install-cmd::-webkit-scrollbar { display: none; }
 
-
 /* Flat underline Tab View (zero rounded pill capsules) */
 .tab-strip, .tabs-bar {
   display: inline-flex;
@@ -1516,7 +1470,6 @@ pre {
 .brand-sub, .pkg-tag, .badge, .pill {
   border-radius: var(--radius-xs) !important;
 }
-
 
 .code-pre { scrollbar-width: none; -ms-overflow-style: none; }
 .code-pre::-webkit-scrollbar { display: none; }
@@ -1597,7 +1550,6 @@ pre {
   color: var(--text-primary);
 }
 
-
 /* Header Docs Mega-Panel & Mobile Docs Sub-Grid */
 .nav-docs-trigger {
   display: inline-flex;
@@ -1609,16 +1561,6 @@ pre {
   font-size: 15px;
   line-height: 1;
 }
-
-
-
-
-
-
-
-
-
-
 
 .mobile-docs-sub {
   display: grid;
@@ -3222,9 +3164,6 @@ pre {
   flex-direction: column;
   gap: 2px;
 }
-
-
-
 
 .docs-contrib-bar {
   display: flex;
