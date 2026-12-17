@@ -115,7 +115,7 @@ prompt = McpPromptSpec(
 prompt.arguments.push(McpPromptArg("order_id", "Order identifier", true))
 srv.registerPrompt(prompt)
 
-// Serve over stdio:
+# Serve over stdio:
 srv.serveStdio()
 ```
 

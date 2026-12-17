@@ -95,7 +95,7 @@ token = jwt.sign(claims)
 
 res = authenticateBearer(jwt, "Bearer " + token, ["read"])
 if res.ok {
-    // res.claims.sub == "user:42"
+    # res.claims.sub == "user:42"
 }
 ```
 

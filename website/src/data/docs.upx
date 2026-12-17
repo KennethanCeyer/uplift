@@ -235,7 +235,10 @@ func runRoomHubDemo() -> nil {
     sAlice = net.accept(lfd)
     cBob = net.connect("127.0.0.1", port)
     sBob = net.accept(lfd)
-    out { net.closeFd(cAlice); net.closeFd(cBob) }
+    out {
+        net.closeFd(cAlice)
+        net.closeFd(cBob)
+    }
 
     with WsHub() as hub {
         with hub.openSession(WsConn("alice", sAlice), "lobby") as alice {
