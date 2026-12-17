@@ -194,6 +194,10 @@ test "live tcp http2 h2c multiplexed server handles concurrent streams and ping"
     total = down worker
     net.closeFd(lfd)
     net.closeFd(wfd)
+    cancel.free(ch)
+    atomic.free(rcH)
+    atomic.free(acH)
+    atomic.free(ccH)
 
     assert(gotSettingsAck)
     assert(gotPingAck)
