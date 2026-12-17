@@ -3,7 +3,7 @@
 import time
 import cancel
 import RequestRecord from core.types
-import core.extensions
+import jsonEscape, slowest, errorPaths from core.extensions
 import HttpRequest from protocol.http_parser
 import HttpResponse from protocol.http_codec
 import compressHttpResponse from protocol.compression

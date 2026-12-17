@@ -3,7 +3,7 @@
 import net
 import cancel
 import json
-import protocol.http_codec
+import encodeHttpChunk, finalHttpChunk from protocol.http_codec
 
 ## Single WHATWG Server-Sent Event record with optional ID, event type, retry interval, and multi-line data payload.
 class SseEvent {

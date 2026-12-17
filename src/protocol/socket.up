@@ -3,7 +3,7 @@
 import crypto
 import net
 import json
-import core.extensions
+import jsonEscape from core.extensions
 
 ## RFC 6455 WebSocket frame opcode values.
 enum WsOpcode {

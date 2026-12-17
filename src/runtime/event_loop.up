@@ -8,7 +8,7 @@ import atomic
 import time
 import json
 import ServerConfig, TransportMode from core.types
-import core.extensions
+import jsonEscape, eqIgnoreCase from core.extensions
 import HttpRequest, parseHttpRequest from protocol.http_parser
 import HttpResponse, fastWriteJson from protocol.http_codec
 import H2Session, h2IsPreface, h2IsPartialPreface, h2DecodeFrame, h2EncodeSettings, h2EncodeSettingsAck, h2EncodePingAck, h2EncodeWindowUpdate, h2EncodeGoaway, h2EncodeResponseFrames, h2cUpgradeResponse from protocol.http2

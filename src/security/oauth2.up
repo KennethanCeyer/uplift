@@ -89,7 +89,14 @@ func parseBasicAuth(authHeader: str) -> List<str> {
     if len(h) <= 6 { return List<str>() }
     if h.readN(0, 6).toStr().toLower() != "basic " { return List<str>() }
     b64 = h.readN(6, len(h) - 6).toStr().trim()
+    pad = 0
+    if b64.endsWith("==") { pad = 2 }
+    else if b64.endsWith("=") { pad = 1 }
     decoded = crypto.base64Decode(b64)
+    expected = (len(b64) / 4) * 3 - pad
+    if pad > 0 && expected >= 0 && len(decoded) > expected {
+        decoded = decoded.readN(0, expected).toStr()
+    }
     col = decoded.indexOf(":")
     if col < 0 { return List<str>() }
     cid = decoded.readN(0, col).toStr()

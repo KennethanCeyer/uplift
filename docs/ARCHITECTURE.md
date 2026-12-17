@@ -43,7 +43,8 @@ flowchart TD
 
 ## Cross-Platform Runtime Layer
 
-`up` compiles `uplift` through LLVM 18 with platform-specific runtime shims:
+Standalone `up v0.3.0` compiles `uplift` directly through its native `-O0` emitter and embedded LLVM 18 + LLD 18 backend (zero external C/Zig toolchain required) with platform-specific runtime shims:
 
 - **Linux (`x86_64-linux-gnu`)**: `epoll`, `eventfd`, `SO_REUSEPORT`, `writev`, and `sendfile(2)`.
-- **Windows (`x86_64-windows-gnu`)**: Winsock2, `WSAPoll`, and portable vectored/buffered file transfer shims in `up/runtime/14_win_compat.ll`.
+- **macOS (`aarch64-macos`)**: `kqueue`, `SO_REUSEPORT`, vectored `writev`, and `sendfile(2)`.
+- **Windows (`x86_64-windows-gnu`)**: Winsock2, `WSAPoll`, and portable vectored/buffered file transfer shims.

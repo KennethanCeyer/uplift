@@ -5,7 +5,7 @@ import net
 import cancel
 import HttpMethod, HttpStatus, TransportMode, ServerConfig, RouteMeta, RequestRecord, ServerStats, parseHttpMethod, statusReason, mimeTypeForPath from core.types
 import CancelContext, newCancelContext, newTimeoutContext, newRequestCancelContext, GracefulShutdown from core.cancel
-import countSlowOrCancelled from core.extensions
+import countSlowOrCancelled, normalizePath, eqIgnoreAsciiCase, jsonEscape, trimAscii, eqIgnoreCase, byMethod, patternsByTag, slowest, errorPaths from core.extensions
 
 test "core types enums status reasons and mime detection" {
     assertEq(parseHttpMethod("GET"), HttpMethod.Get)

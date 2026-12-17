@@ -396,7 +396,14 @@ func decodeBasicAuth(authHeader: str) -> BasicCredentials {
     if pfx != "basic " { return BasicCredentials("", "", false) }
     b64 = trimmed.readN(6, len(trimmed) - 6).toStr().trim()
     if b64 == "" { return BasicCredentials("", "", false) }
+    pad = 0
+    if b64.endsWith("==") { pad = 2 }
+    else if b64.endsWith("=") { pad = 1 }
     decoded = crypto.base64Decode(b64)
+    expected = (len(b64) / 4) * 3 - pad
+    if pad > 0 && expected >= 0 && len(decoded) > expected {
+        decoded = decoded.readN(0, expected).toStr()
+    }
     col = decoded.indexOf(":")
     if col < 0 { return BasicCredentials("", "", false) }
     u = decoded.readN(0, col).toStr()

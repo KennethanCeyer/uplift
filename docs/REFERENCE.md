@@ -5815,7 +5815,7 @@ Decodes an RFC 7541 N-bit prefix integer starting at `offset`, returning `[value
 | `offset` | Starting byte index. |
 | `prefixBits` | Number of prefix bits (4..8). |
 
-**Returns:** 2 element list `[decodedValue, nextOffset]`.
+**Returns:** Two-element list `[decodedValue, nextOffset]`.
 
 ### `hpackReadStr`
 
@@ -10727,14 +10727,15 @@ safe = sanitizeStaticPath("/srv/www", "/index.html")
 func computeStaticEtag(resolvedPath: str, fileSize: int) -> str
 ```
 
-Computes a lightweight deterministic weak ETag for a static file path and byte length.
+Computes a deterministic weak ETag for a static file using path, byte length, and content SHA-256 (for files up to 256 KiB).
+Including content digest guarantees that same-size replacements such as SPA `index.html` asset-hash swaps never return stale `304 Not Modified`.
 
 | Parameter | Description |
 | --- | --- |
 | `resolvedPath` | Full path on disk. |
 | `fileSize` | File size in bytes. |
 
-**Returns:** Quoted weak ETag string such as `W/"a1b2c3d4-1024"`.
+**Returns:** Quoted weak ETag string such as `W/"1671891098-1024-9f86d081884c7d65"`.
 
 ### `sendStaticHeaderAndFile`
 
@@ -11517,7 +11518,7 @@ Decodes HTTP Basic Authentication header (`Authorization: Basic base64(id:secret
 | --- | --- |
 | `authHeader` | Raw Authorization header value. |
 
-**Returns:** 2 element list `[id, secret]`, or empty list when not Basic auth.
+**Returns:** Two-element list `[id, secret]`, or empty list when not Basic auth.
 
 ### `pkceComputeS256`
 

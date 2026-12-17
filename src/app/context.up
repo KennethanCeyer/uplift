@@ -2,7 +2,6 @@
 
 import json
 import net
-import core.extensions
 import HttpRequest from protocol.http_parser
 import HttpResponse from protocol.http_codec
 import CookieOptions, MultipartForm, MultipartPart, BasicCredentials, parseCookieHeader, formatSetCookie, signCookieValue, verifySignedCookieValue, parseFormUrlEncoded, parseMultipartForm, decodeBasicAuth, acceptsMediaType from protocol.form

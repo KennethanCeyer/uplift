@@ -26,7 +26,15 @@ func base64UrlDecode(b64u: str) -> str {
     rem = len(s) % 4
     if rem == 2 { s = s + "==" }
     else if rem == 3 { s = s + "=" }
-    return crypto.base64Decode(s)
+    pad = 0
+    if s.endsWith("==") { pad = 2 }
+    else if s.endsWith("=") { pad = 1 }
+    decoded = crypto.base64Decode(s)
+    expected = (len(s) / 4) * 3 - pad
+    if pad > 0 && expected >= 0 && len(decoded) > expected {
+        return decoded.readN(0, expected).toStr()
+    }
+    return decoded
 }
 
 ## Converts an ASCII hex digit byte into its integer value (0..15).

@@ -1,7 +1,7 @@
 ##! High-speed HTTP router with O(1) static map fast path, dynamic `:param` and `*wildcard` segment matching, 405 Method Not Allowed detection, route groups, and upquery introspection.
 
 import RouteMeta from core.types
-import core.extensions
+import normalizePath, byMethod from core.extensions
 
 ## Result of matching an incoming HTTP method and path against a Router.
 class RouteMatch {

@@ -1,5 +1,6 @@
 ##! Unit tests for zero-copy HTTP/1.1 parser, chunked transfer decoding, URL decoding, Range parsing, and single-syscall writev2 codec.
 
+import file
 import net
 import HttpRequest, ChunkedResult, hexDigitValue, urlDecode, parseQueryString, decodeChunkedBody, parseHttpRequest from protocol.http_parser
 import HttpResponse, toHexLower, encodeHttpChunk, finalHttpChunk, fastWriteJson from protocol.http_codec

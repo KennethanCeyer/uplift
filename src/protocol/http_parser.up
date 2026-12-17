@@ -1,6 +1,6 @@
 ##! Zero-copy HTTP/1.1 request parser powered by StrSpan and readN views with support for Keep-Alive, Content-Length, Transfer-Encoding chunked, Range, and URL query decoding.
 
-import StrSpan from core.extensions
+import eqIgnoreCase from core.extensions
 
 ## Result of decoding an HTTP/1.1 Transfer-Encoding chunked body.
 class ChunkedResult {

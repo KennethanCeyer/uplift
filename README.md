@@ -31,9 +31,12 @@
 up pkg add uplift
 ```
 
-Or declare it in `upkg.toml` and run `up pkg install`:
+Or declare the `up` toolchain and dependency in `upkg.toml` and run `up pkg install`:
 
 ```toml
+[toolchain]
+up = "0.3.0"
+
 [dependencies]
 uplift = "^0.1.0"
 ```
@@ -63,9 +66,10 @@ wget -qO- https://raw.githubusercontent.com/KennethanCeyer/uplift/main/install.s
 curl -fsSL https://raw.githubusercontent.com/KennethanCeyer/uplift/main/install.sh | UPLIFT_VERSION=v0.1.0 sh
 ```
 
-Build manually from source:
+Build manually from source with standalone `up v0.3.0` (no external C/Zig compiler required):
 
 ```bash
+curl -fsSL https://raw.githubusercontent.com/KennethanCeyer/up/v0.3.0/install.sh | UP_VERSION=0.3.0 sh
 git clone https://github.com/KennethanCeyer/uplift.git
 cd uplift
 up build -O3 -o ~/.local/bin/uplift src/main.up
