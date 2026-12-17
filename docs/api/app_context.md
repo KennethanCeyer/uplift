@@ -674,12 +674,37 @@ Streams a static file safely under `rootDir` directly to `clientFd` using zero-c
 func sse(topic: str, count: int) -> Context
 ```
 
-Streams `count` Server-Sent Events using a stackful `side` coroutine directly to `clientFd`.
+Streams `count` Server-Sent Events using a stackful `side` coroutine directly to `clientFd`, automatically honoring `Last-Event-ID` resumption when present.
 
 | Parameter | Description |
 | --- | --- |
 | `topic` | Event topic name. |
 | `count` | Number of events to stream. |
+
+**Returns:** This `Context` for fluent chaining.
+
+#### `lastEventId`
+
+```up
+func lastEventId() -> int
+```
+
+Returns the parsed client `Last-Event-ID` integer header (`0` when absent or invalid).
+
+**Returns:** Last received SSE event ID, or `0`.
+
+#### `sseEvents`
+
+```up
+func sseEvents(events: List<SseEvent>, retryMs: int) -> Context
+```
+
+Emits an optional SSE `retry` hint and a batched list of `SseEvent` frames in a single write (or populates `res.eventStream` in zero-port `TestApp` mode).
+
+| Parameter | Description |
+| --- | --- |
+| `events` | Ordered list of `SseEvent` records to transmit. |
+| `retryMs` | Optional client reconnection hint in milliseconds (`<= 0` to omit). |
 
 **Returns:** This `Context` for fluent chaining.
 

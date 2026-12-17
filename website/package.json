@@ -6,7 +6,8 @@
   "description": "Official uplift.uplang.dev website for the uplift web framework, built in .upx with React 19, uptrans/upx web bundle, and static SSR/SEO pre-rendering.",
   "scripts": {
     "build": "node scripts/build.mjs",
-    "test": "node ../scripts/verify-website-snippets.mjs",
+    "verify:entities": "node scripts/verify-html-entities.mjs",
+    "test": "node scripts/verify-html-entities.mjs && node ../scripts/verify-website-snippets.mjs",
     "dev": "node scripts/build.mjs && node scripts/serve.mjs",
     "preview": "node scripts/serve.mjs"
   },

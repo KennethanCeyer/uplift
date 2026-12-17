@@ -40,6 +40,13 @@ class OpenApiGenerator {
     version: str
     description: str
     serverUrl: str
+    extraServerUrls: List<str>
+    extraServerDescs: List<str>
+    contactName: str
+    contactUrl: str
+    contactEmail: str
+    licenseName: str
+    licenseIdentifier: str
 
     ## Initializes an OpenAPI 3.1.0 generator with fallback metadata overridden by `@apiInfo` when present.
     ## @param title API title.
@@ -51,6 +58,47 @@ class OpenApiGenerator {
         this.version = version
         this.description = description
         this.serverUrl = serverUrl
+        this.extraServerUrls = List<str>()
+        this.extraServerDescs = List<str>()
+        this.contactName = ""
+        this.contactUrl = ""
+        this.contactEmail = ""
+        this.licenseName = ""
+        this.licenseIdentifier = ""
+    }
+
+    ## Appends an additional server entry to the generated OpenAPI 3.1.0 `servers` array.
+    ## @param url Server base URL (e.g. `https://api.example.com`).
+    ## @param description Optional environment description (e.g. `Production`).
+    ## @returns This OpenApiGenerator for fluent chaining.
+    func addServer(url: str, description: str) -> OpenApiGenerator {
+        if url != "" {
+            this.extraServerUrls.push(url)
+            this.extraServerDescs.push(description)
+        }
+        return this
+    }
+
+    ## Configures the OpenAPI 3.1.0 `info.contact` metadata object.
+    ## @param name Contact name or team.
+    ## @param url Contact URL, or empty to omit.
+    ## @param email Contact email address, or empty to omit.
+    ## @returns This OpenApiGenerator for fluent chaining.
+    func withContact(name: str, url: str, email: str) -> OpenApiGenerator {
+        this.contactName = name
+        this.contactUrl = url
+        this.contactEmail = email
+        return this
+    }
+
+    ## Configures the OpenAPI 3.1.0 `info.license` metadata object with optional SPDX `identifier`.
+    ## @param name Human-readable license name (e.g. `Apache 2.0`).
+    ## @param identifier Optional SPDX license identifier (e.g. `Apache-2.0`).
+    ## @returns This OpenApiGenerator for fluent chaining.
+    func withLicense(name: str, identifier: str) -> OpenApiGenerator {
+        this.licenseName = name
+        this.licenseIdentifier = identifier
+        return this
     }
 
     ## Builds the `components.schemas` JSON object from `@schemaField` and `@apiSchema` decorators.
@@ -195,12 +243,33 @@ class OpenApiGenerator {
         info.setStr("title", apiTitle)
         info.setStr("version", apiVer)
         if apiDesc != "" { info.setStr("description", apiDesc) }
+        if this.contactName != "" || this.contactUrl != "" || this.contactEmail != "" {
+            cObj = json.object()
+            if this.contactName != "" { cObj.setStr("name", this.contactName) }
+            if this.contactUrl != "" { cObj.setStr("url", this.contactUrl) }
+            if this.contactEmail != "" { cObj.setStr("email", this.contactEmail) }
+            info.set("contact", cObj)
+        }
+        if this.licenseName != "" {
+            lObj = json.object()
+            lObj.setStr("name", this.licenseName)
+            if this.licenseIdentifier != "" { lObj.setStr("identifier", this.licenseIdentifier) }
+            info.set("license", lObj)
+        }
         root.set("info", info)
 
         servers = json.array()
         srvObj = json.object()
         srvObj.setStr("url", apiSrv)
         servers.push(srvObj)
+        for esi in range(len(this.extraServerUrls)) {
+            esObj = json.object()
+            esObj.setStr("url", this.extraServerUrls[esi])
+            if this.extraServerDescs[esi] != "" {
+                esObj.setStr("description", this.extraServerDescs[esi])
+            }
+            servers.push(esObj)
+        }
         root.set("servers", servers)
 
         if len(tagOrder) > 0 {

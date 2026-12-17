@@ -249,6 +249,42 @@ Extracts a single URL query parameter value from a raw query StrSpan without all
 
 **Returns:** Raw parameter value string or `fallback`.
 
+### `fastQueryParamInt`
+
+```up
+func fastQueryParamInt(qSp: StrSpan, key: str, fallback: int) -> int
+```
+
+Extracts a single non-negative integer URL query parameter directly from a raw query StrSpan without allocating a string.
+
+| Parameter | Description |
+| --- | --- |
+| `qSp` | Zero-copy StrSpan view over the query string without leading `?`. |
+| `key` | Target query key to locate. |
+| `fallback` | Default value when key is absent or non-numeric. |
+
+**Returns:** Parsed non-negative integer value or `fallback`.
+
+### `tryFastHttpGetWithBuf`
+
+```up
+func tryFastHttpGetWithBuf(clientFd: int, raw: str, fileCache: StaticFileCache, staticRoot: str, cancelHandle: int, sseScratch: StrBuf) -> int
+```
+
+Zero-allocation fast path for single-packet HTTP/1.1 GET requests using a reusable worker-local scratch `StrBuf` for SSE framing.
+Returns `1` (handled, keep-alive), `2` (handled, close connection), or `0` (not eligible; fall through to full parser).
+
+| Parameter | Description |
+| --- | --- |
+| `clientFd` | Connected client socket descriptor. |
+| `raw` | Single-packet receive buffer. |
+| `fileCache` | Worker-local StaticFileCache instance. |
+| `staticRoot` | Configured static file root directory. |
+| `cancelHandle` | Server cooperative cancellation handle. |
+| `sseScratch` | Reusable worker-local `StrBuf` cleared and filled for batched SSE frame output. |
+
+**Returns:** `0` to fall back, `1` if handled and keep-alive, `2` if handled and close.
+
 ### `tryFastHttpGet`
 
 ```up
@@ -281,6 +317,89 @@ Creates the default Router populated with REST, echo, route introspection, and s
 | `hasStatic` | True when static file serving should be mounted on `/static/*filepath`. |
 
 **Returns:** Populated Router instance.
+
+### `processHttpChunkFull`
+
+```up
+func processHttpChunkFull(tagFd: int, chunk: str, maxBodyBytes: int, router: Router, staticRoot: str, cancelHandle: int, cancelCountHandle: int, services: WorkerServices, readBufs: Map<int,str>, h2Sessions: Map<int,H2Session>, h2ReqBox: List<int>) -> int
+```
+
+Processes a full HTTP/1.1, WebSocket upgrade, h2c upgrade, or HTTP/2 preface receive buffer for `tagFd`.
+Returns the next connection mode (`1` HTTP, `3` WebSocket, `5` HTTP/2) or `-1` when the connection should be closed.
+
+| Parameter | Description |
+| --- | --- |
+| `tagFd` | Client socket descriptor. |
+| `chunk` | Newly received bytes. |
+| `maxBodyBytes` | Maximum allowed HTTP body size in bytes. |
+| `router` | Configured Router instance. |
+| `staticRoot` | Configured static file root directory. |
+| `cancelHandle` | Server cooperative cancellation handle. |
+| `cancelCountHandle` | Shared atomic cancelled-request counter handle. |
+| `services` | Worker-local lazy services container. |
+| `readBufs` | Worker-local partial read buffer map. |
+| `h2Sessions` | Worker-local HTTP/2 session map. |
+| `h2ReqBox` | Single-element counter box incremented with handled requests. |
+
+**Returns:** Next connection mode (`1`, `3`, `5`) or `-1` to close.
+
+### `admitWorkerClientFd`
+
+```up
+func admitWorkerClientFd(loopId: int, cfd: int, initMode: int, nowMs: int, fdModes: List<int>, fdActiveMs: List<int>, activeFds: List<int>, activeConnHandle: int, maxBodyBytes: int, router: Router, fileCache: StaticFileCache, staticRoot: str, cancelHandle: int, cancelCountHandle: int, services: WorkerServices, readBufs: Map<int,str>, h2Sessions: Map<int,H2Session>, h2ReqBox: List<int>, sseScratch: StrBuf) -> int
+```
+
+Admits a newly accepted/popped client socket into the worker loop, performing an opportunistic non-blocking read in HTTP mode so short-lived requests (such as bounded SSE streams) complete without epoll registration overhead.
+
+| Parameter | Description |
+| --- | --- |
+| `loopId` | Active asyncio loop handle. |
+| `cfd` | Newly accepted client socket descriptor. |
+| `initMode` | Initial connection protocol mode (`1` HTTP, `2` TCP echo). |
+| `nowMs` | Current monotonic millisecond timestamp. |
+| `fdModes` | Per-fd mode table. |
+| `fdActiveMs` | Per-fd last-activity timestamp table. |
+| `activeFds` | Active fd list for idle sweeps. |
+| `activeConnHandle` | Shared atomic active-connections handle. |
+| `maxBodyBytes` | Maximum allowed HTTP body size. |
+| `router` | Worker Router instance. |
+| `fileCache` | Worker StaticFileCache instance. |
+| `staticRoot` | Configured static file root directory. |
+| `cancelHandle` | Shared cancellation handle. |
+| `cancelCountHandle` | Shared atomic cancelled-request counter handle. |
+| `services` | Worker-local lazy services container. |
+| `readBufs` | Worker-local partial read buffer map. |
+| `h2Sessions` | Worker-local HTTP/2 session map. |
+| `h2ReqBox` | Single-element counter box incremented with handled requests. |
+| `sseScratch` | Reusable worker-local `StrBuf` for SSE framing. |
+
+**Returns:** Number of requests completed inline during admission.
+
+### `runWorkerCoreEx`
+
+```up
+func runWorkerCoreEx(workerId: int, listenFd: int, fdqHandle: int, wakeFd: int, modeVal: int, maxBodyBytes: int, keepAliveMs: int, staticRoot: str, cancelHandle: int, reqCountHandle: int, activeConnHandle: int, cancelCountHandle: int, sleepAtomHandle: int) -> int
+```
+
+Core single-threaded asyncio worker reactor supporting direct `listenFd`, lock-free `fdqHandle` handoff, and optional `sleepAtomHandle` sleep-state signaling to elide redundant wakeup syscalls.
+
+| Parameter | Description |
+| --- | --- |
+| `workerId` | Zero-based worker index. |
+| `listenFd` | Non-blocking TCP listening socket descriptor, or `-1` when receiving fds from `fdqHandle`. |
+| `fdqHandle` | Lock-free fd handoff queue handle from `asyncio.fdqNew`, or `0` when accepting directly. |
+| `wakeFd` | Eventfd wakeup descriptor for instant connection handoff and shutdown notification, or `-1`. |
+| `modeVal` | Numeric TransportMode (`0`=HTTP, `1`=TCP Echo, `2`=WebSocket). |
+| `maxBodyBytes` | Maximum HTTP request payload size in bytes. |
+| `keepAliveMs` | Idle keep-alive timeout in milliseconds. |
+| `staticRoot` | Static files directory path, or empty string. |
+| `cancelHandle` | Shared Sendable cancellation token handle. |
+| `reqCountHandle` | Shared Sendable atomic request counter handle. |
+| `activeConnHandle` | Shared Sendable atomic active-connection gauge handle. |
+| `cancelCountHandle` | Shared Sendable atomic cancelled-request counter handle. |
+| `sleepAtomHandle` | Optional Sendable atomic handle set to `1` while parked in `loopWait`, or `0`. |
+
+**Returns:** Total requests/messages processed by this worker.
 
 ### `runWorkerCore`
 
@@ -344,6 +463,31 @@ Runs a worker loop receiving round-robin accepted client descriptors from `fdqHa
 | `workerId` | Zero-based worker index. |
 | `fdqHandle` | Lock-free fd handoff queue handle created by `asyncio.fdqNew`. |
 | `wakeFd` | Eventfd wakeup descriptor signalled when new fds arrive or on shutdown. |
+| `modeVal` | Numeric TransportMode (`0`=HTTP, `1`=TCP Echo, `2`=WebSocket). |
+| `maxBodyBytes` | Maximum HTTP request payload size in bytes. |
+| `keepAliveMs` | Idle keep-alive timeout in milliseconds. |
+| `staticRoot` | Static files directory path, or empty string. |
+| `cancelHandle` | Shared Sendable cancellation token handle. |
+| `reqCountHandle` | Shared Sendable atomic request counter handle. |
+| `activeConnHandle` | Shared Sendable atomic active-connection gauge handle. |
+| `cancelCountHandle` | Shared Sendable atomic cancelled-request counter handle. |
+
+**Returns:** Total requests/messages processed by this worker.
+
+### `runQueuedWorkerLoopEx`
+
+```up
+func runQueuedWorkerLoopEx(workerId: int, fdqHandle: int, wakeFd: int, sleepAtomHandle: int, modeVal: int, maxBodyBytes: int, keepAliveMs: int, staticRoot: str, cancelHandle: int, reqCountHandle: int, activeConnHandle: int, cancelCountHandle: int) -> int
+```
+
+Runs a queued worker loop with an atomic sleep-state indicator so the acceptor only signals `wakeFd` when parked.
+
+| Parameter | Description |
+| --- | --- |
+| `workerId` | Zero-based worker index. |
+| `fdqHandle` | Lock-free fd handoff queue handle created by `asyncio.fdqNew`. |
+| `wakeFd` | Eventfd wakeup descriptor signalled when new fds arrive or on shutdown. |
+| `sleepAtomHandle` | Sendable atomic handle storing `1` when parked in `loopWait`, `0` when active. |
 | `modeVal` | Numeric TransportMode (`0`=HTTP, `1`=TCP Echo, `2`=WebSocket). |
 | `maxBodyBytes` | Maximum HTTP request payload size in bytes. |
 | `keepAliveMs` | Idle keep-alive timeout in milliseconds. |

@@ -1631,12 +1631,37 @@ Streams a static file safely under `rootDir` directly to `clientFd` using zero-c
 func sse(topic: str, count: int) -> Context
 ```
 
-Streams `count` Server-Sent Events using a stackful `side` coroutine directly to `clientFd`.
+Streams `count` Server-Sent Events using a stackful `side` coroutine directly to `clientFd`, automatically honoring `Last-Event-ID` resumption when present.
 
 | Parameter | Description |
 | --- | --- |
 | `topic` | Event topic name. |
 | `count` | Number of events to stream. |
+
+**Returns:** This `Context` for fluent chaining.
+
+#### `lastEventId`
+
+```up
+func lastEventId() -> int
+```
+
+Returns the parsed client `Last-Event-ID` integer header (`0` when absent or invalid).
+
+**Returns:** Last received SSE event ID, or `0`.
+
+#### `sseEvents`
+
+```up
+func sseEvents(events: List<SseEvent>, retryMs: int) -> Context
+```
+
+Emits an optional SSE `retry` hint and a batched list of `SseEvent` frames in a single write (or populates `res.eventStream` in zero-port `TestApp` mode).
+
+| Parameter | Description |
+| --- | --- |
+| `events` | Ordered list of `SseEvent` records to transmit. |
+| `retryMs` | Optional client reconnection hint in milliseconds (`<= 0` to omit). |
 
 **Returns:** This `Context` for fluent chaining.
 
@@ -3071,6 +3096,9 @@ Composable HTTP middleware pipeline enforcing security, CORS, CSRF, compression,
 | `maxBodyBytes` | `maxBodyBytes: int` |
 | `enableRateLimit` | `enableRateLimit: bool` |
 | `limiter` | `limiter: RateLimiter` |
+| `excludedPaths` | `excludedPaths: List<str>` |
+| `extraHeaderKeys` | `extraHeaderKeys: List<str>` |
+| `extraHeaderVals` | `extraHeaderVals: List<str>` |
 | `reqCounter` | `reqCounter: int` |
 | `records` | `records: List<RequestRecord>` |
 | `maxRecords` | `maxRecords: int` |
@@ -3196,6 +3224,57 @@ Configures the maximum accepted request payload size in bytes.
 | `limitBytes` | Payload size threshold in bytes. |
 
 **Returns:** This MiddlewarePipeline for fluent configuration.
+
+#### `withExcludedPaths`
+
+```up
+func withExcludedPaths(paths: List<str>) -> MiddlewarePipeline
+```
+
+Configures exact request paths exempted from CSRF and rate-limiting checks (e.g. `["/health", "/ready"]`).
+
+| Parameter | Description |
+| --- | --- |
+| `paths` | List of exempted request paths. |
+
+**Returns:** This MiddlewarePipeline for fluent configuration.
+
+#### `withResponseHeader`
+
+```up
+func withResponseHeader(key: str, val: str) -> MiddlewarePipeline
+```
+
+Registers a static response header appended to every response processed by this pipeline.
+
+| Parameter | Description |
+| --- | --- |
+| `key` | Header field name. |
+| `val` | Header field value. |
+
+**Returns:** This MiddlewarePipeline for fluent configuration.
+
+#### `isPathExcluded`
+
+```up
+func isPathExcluded(reqPath: str) -> bool
+```
+
+Checks whether `reqPath` matches one of the configured excluded bypass paths.
+
+| Parameter | Description |
+| --- | --- |
+| `reqPath` | Normalized request path. |
+
+**Returns:** True if `reqPath` is exempted from CSRF and rate-limiting enforcement.
+
+#### `resetTelemetry`
+
+```up
+func resetTelemetry()
+```
+
+Clears all recorded request telemetry entries.
 
 #### `runBefore`
 
@@ -4606,6 +4685,13 @@ Builds an OpenAPI 3.1.0 JSON document from compiled `@apiInfo`, `@route.group`, 
 | `version` | `version: str` |
 | `description` | `description: str` |
 | `serverUrl` | `serverUrl: str` |
+| `extraServerUrls` | `extraServerUrls: List<str>` |
+| `extraServerDescs` | `extraServerDescs: List<str>` |
+| `contactName` | `contactName: str` |
+| `contactUrl` | `contactUrl: str` |
+| `contactEmail` | `contactEmail: str` |
+| `licenseName` | `licenseName: str` |
+| `licenseIdentifier` | `licenseIdentifier: str` |
 
 #### `init`
 
@@ -4621,6 +4707,52 @@ Initializes an OpenAPI 3.1.0 generator with fallback metadata overridden by `@ap
 | `version` | Semantic API version string. |
 | `description` | High-level API description. |
 | `serverUrl` | Default base server URL (for example `http://127.0.0.1:8080`). |
+
+#### `addServer`
+
+```up
+func addServer(url: str, description: str) -> OpenApiGenerator
+```
+
+Appends an additional server entry to the generated OpenAPI 3.1.0 `servers` array.
+
+| Parameter | Description |
+| --- | --- |
+| `url` | Server base URL (e.g. `https://api.example.com`). |
+| `description` | Optional environment description (e.g. `Production`). |
+
+**Returns:** This OpenApiGenerator for fluent chaining.
+
+#### `withContact`
+
+```up
+func withContact(name: str, url: str, email: str) -> OpenApiGenerator
+```
+
+Configures the OpenAPI 3.1.0 `info.contact` metadata object.
+
+| Parameter | Description |
+| --- | --- |
+| `name` | Contact name or team. |
+| `url` | Contact URL, or empty to omit. |
+| `email` | Contact email address, or empty to omit. |
+
+**Returns:** This OpenApiGenerator for fluent chaining.
+
+#### `withLicense`
+
+```up
+func withLicense(name: str, identifier: str) -> OpenApiGenerator
+```
+
+Configures the OpenAPI 3.1.0 `info.license` metadata object with optional SPDX `identifier`.
+
+| Parameter | Description |
+| --- | --- |
+| `name` | Human-readable license name (e.g. `Apache 2.0`). |
+| `identifier` | Optional SPDX license identifier (e.g. `Apache-2.0`). |
+
+**Returns:** This OpenApiGenerator for fluent chaining.
 
 #### `buildSchemas`
 
@@ -6489,6 +6621,34 @@ Configures a `204 No Content` empty response.
 
 **Returns:** This response for fluent chaining.
 
+#### `accepted`
+
+```up
+func accepted(payload: str) -> HttpResponse
+```
+
+Configures a `202 Accepted` JSON response body for asynchronous operations.
+
+| Parameter | Description |
+| --- | --- |
+| `payload` | Pre-serialized JSON string. |
+
+**Returns:** This response for fluent chaining.
+
+#### `eventStream`
+
+```up
+func eventStream(payload: str) -> HttpResponse
+```
+
+Configures a `text/event-stream` SSE response payload with `Cache-Control: no-cache` and `X-Accel-Buffering: no`.
+
+| Parameter | Description |
+| --- | --- |
+| `payload` | Wire-formatted SSE frame sequence. |
+
+**Returns:** This response for fluent chaining.
+
 #### `redirect`
 
 ```up
@@ -6789,6 +6949,26 @@ Looks up a matched dynamic route parameter by name, returning a fallback if abse
 | `fallback` | Default value when key is missing. |
 
 **Returns:** Matched path parameter or `fallback`.
+
+#### `lastEventId`
+
+```up
+func lastEventId() -> int
+```
+
+Parses the client `Last-Event-ID` header into a non-negative integer sequence number (`0` when absent or invalid).
+
+**Returns:** Parsed `Last-Event-ID` sequence number, or `0`.
+
+#### `acceptsEventStream`
+
+```up
+func acceptsEventStream() -> bool
+```
+
+Returns true if the request `Accept` header permits `text/event-stream` responses.
+
+**Returns:** True when `Accept` contains `text/event-stream` or wildcard `*/*`.
 
 ## Functions
 
@@ -8475,6 +8655,18 @@ Encodes this event into an RFC/WHATWG wire-compliant SSE frame ending in `\n\n`.
 frame = SseEvent("1", "update", "hello", 3000).encode()
 ```
 
+#### `encodeInto`
+
+```up
+func encodeInto(sb: StrBuf)
+```
+
+Appends this wire-compliant SSE frame directly into an existing `StrBuf` without intermediate heap allocations.
+
+| Parameter | Description |
+| --- | --- |
+| `sb` | Target `StrBuf` to append formatted SSE lines into. |
+
 ### `SseStream`
 
 ```up
@@ -8573,6 +8765,48 @@ Encodes a `Map<str, str>` as JSON and writes it as a named SSE event with auto-i
 | --- | --- |
 | `eventType` | Named SSE event type. |
 | `fields` | String key-value map. |
+
+**Returns:** True on successful write.
+
+#### `sendEvent`
+
+```up
+func sendEvent(ev: SseEvent) -> bool
+```
+
+Sends a pre-constructed `SseEvent` frame (including optional retry hint and multi-line data) over this stream.
+
+| Parameter | Description |
+| --- | --- |
+| `ev` | Populated `SseEvent` record. |
+
+**Returns:** True on successful write.
+
+#### `flushBatch`
+
+```up
+func flushBatch(events: List<SseEvent>) -> int
+```
+
+Writes a batch of `SseEvent` frames into a single contiguous buffer and flushes in one syscall.
+
+| Parameter | Description |
+| --- | --- |
+| `events` | Ordered list of SSE events to encode and flush together. |
+
+**Returns:** Number of events written, or `0` on closed stream / write failure.
+
+#### `sendComment`
+
+```up
+func sendComment(comment: str) -> bool
+```
+
+Sends a comment-only `: <text>\n\n` SSE frame to the client.
+
+| Parameter | Description |
+| --- | --- |
+| `comment` | Comment text to emit. |
 
 **Returns:** True on successful write.
 
@@ -8840,6 +9074,59 @@ Returns the current count of connected subscribers in `topic`.
 
 **Returns:** Active subscriber count for `topic`.
 
+#### `totalSubscriberCount`
+
+```up
+func totalSubscriberCount() -> int
+```
+
+Returns the combined count of active global subscribers and all topic subscribers.
+
+**Returns:** Total active subscriber count across global and topic channels.
+
+#### `replayAfter`
+
+```up
+func replayAfter(lastEventId: int) -> List<str>
+```
+
+Returns all retained global SSE frames whose numeric ID is strictly greater than `lastEventId`.
+
+| Parameter | Description |
+| --- | --- |
+| `lastEventId` | Client `Last-Event-ID` sequence number (`0` returns all retained history). |
+
+**Returns:** Ordered list of wire-formatted SSE frame strings for catch-up replay.
+
+#### `topicReplayAfter`
+
+```up
+func topicReplayAfter(topic: str, lastEventId: int) -> List<str>
+```
+
+Returns all retained topic SSE frames whose numeric ID is strictly greater than `lastEventId`.
+
+| Parameter | Description |
+| --- | --- |
+| `topic` | Target topic name. |
+| `lastEventId` | Client `Last-Event-ID` sequence number (`0` returns all retained topic history). |
+
+**Returns:** Ordered list of wire-formatted SSE frame strings for topic catch-up replay.
+
+#### `broadcastClose`
+
+```up
+func broadcastClose(comment: str) -> int
+```
+
+Broadcasts a graceful drain comment frame (`: <comment>\n\n`) to every active global and topic subscriber and clears all subscriptions.
+
+| Parameter | Description |
+| --- | --- |
+| `comment` | Shutdown or drain notice text. |
+
+**Returns:** Total subscriber writes attempted that succeeded.
+
 #### `broadcastHeartbeat`
 
 ```up
@@ -8899,19 +9186,70 @@ Cooperative stackful side coroutine yielding HTTP/1.1 chunked frames from a payl
 
 ## Functions
 
+### `appendDecimalInt`
+
+```up
+func appendDecimalInt(sb: StrBuf, n: int)
+```
+
+Appends a decimal integer directly into `sb` without intermediate heap string allocations.
+
+| Parameter | Description |
+| --- | --- |
+| `sb` | Target `StrBuf`. |
+| `n` | Integer value to format in base 10. |
+
 ### `sseResponseHeaders`
 
 ```up
 func sseResponseHeaders(extraHeaders: str) -> str
 ```
 
-Returns the standard HTTP/1.1 response header block for an SSE event stream.
+Returns the pre-formatted HTTP/1.1 Keep-Alive response header block for an SSE event stream.
 
 | Parameter | Description |
 | --- | --- |
 | `extraHeaders` | Optional extra headers each terminated with `\r\n`. |
 
 **Returns:** Wire-ready SSE HTTP/1.1 response header block.
+
+### `sseCloseResponseHeaders`
+
+```up
+func sseCloseResponseHeaders() -> str
+```
+
+Returns a pre-formatted zero-allocation HTTP/1.1 `Connection: close` response header block for bounded SSE streams.
+
+**Returns:** Wire-ready SSE HTTP/1.1 response header block with `Connection: close`.
+
+### `sseRetryFrame`
+
+```up
+func sseRetryFrame(retryMs: int) -> str
+```
+
+Returns a wire-formatted SSE reconnection interval directive (`retry: <ms>\n\n`), or empty string when `retryMs <= 0`.
+
+| Parameter | Description |
+| --- | --- |
+| `retryMs` | Client reconnect delay hint in milliseconds. |
+
+**Returns:** SSE retry directive frame or empty string.
+
+### `sseCommentFrame`
+
+```up
+func sseCommentFrame(comment: str) -> str
+```
+
+Returns a wire-formatted SSE comment frame (`: <text>\n\n`) safe for keep-alives and diagnostic markers.
+
+| Parameter | Description |
+| --- | --- |
+| `comment` | Single-line comment text (newlines are sanitized to spaces). |
+
+**Returns:** SSE comment frame string.
 
 ### `sseHeartbeatFrame`
 
@@ -10267,6 +10605,42 @@ Extracts a single URL query parameter value from a raw query StrSpan without all
 
 **Returns:** Raw parameter value string or `fallback`.
 
+### `fastQueryParamInt`
+
+```up
+func fastQueryParamInt(qSp: StrSpan, key: str, fallback: int) -> int
+```
+
+Extracts a single non-negative integer URL query parameter directly from a raw query StrSpan without allocating a string.
+
+| Parameter | Description |
+| --- | --- |
+| `qSp` | Zero-copy StrSpan view over the query string without leading `?`. |
+| `key` | Target query key to locate. |
+| `fallback` | Default value when key is absent or non-numeric. |
+
+**Returns:** Parsed non-negative integer value or `fallback`.
+
+### `tryFastHttpGetWithBuf`
+
+```up
+func tryFastHttpGetWithBuf(clientFd: int, raw: str, fileCache: StaticFileCache, staticRoot: str, cancelHandle: int, sseScratch: StrBuf) -> int
+```
+
+Zero-allocation fast path for single-packet HTTP/1.1 GET requests using a reusable worker-local scratch `StrBuf` for SSE framing.
+Returns `1` (handled, keep-alive), `2` (handled, close connection), or `0` (not eligible; fall through to full parser).
+
+| Parameter | Description |
+| --- | --- |
+| `clientFd` | Connected client socket descriptor. |
+| `raw` | Single-packet receive buffer. |
+| `fileCache` | Worker-local StaticFileCache instance. |
+| `staticRoot` | Configured static file root directory. |
+| `cancelHandle` | Server cooperative cancellation handle. |
+| `sseScratch` | Reusable worker-local `StrBuf` cleared and filled for batched SSE frame output. |
+
+**Returns:** `0` to fall back, `1` if handled and keep-alive, `2` if handled and close.
+
 ### `tryFastHttpGet`
 
 ```up
@@ -10299,6 +10673,89 @@ Creates the default Router populated with REST, echo, route introspection, and s
 | `hasStatic` | True when static file serving should be mounted on `/static/*filepath`. |
 
 **Returns:** Populated Router instance.
+
+### `processHttpChunkFull`
+
+```up
+func processHttpChunkFull(tagFd: int, chunk: str, maxBodyBytes: int, router: Router, staticRoot: str, cancelHandle: int, cancelCountHandle: int, services: WorkerServices, readBufs: Map<int,str>, h2Sessions: Map<int,H2Session>, h2ReqBox: List<int>) -> int
+```
+
+Processes a full HTTP/1.1, WebSocket upgrade, h2c upgrade, or HTTP/2 preface receive buffer for `tagFd`.
+Returns the next connection mode (`1` HTTP, `3` WebSocket, `5` HTTP/2) or `-1` when the connection should be closed.
+
+| Parameter | Description |
+| --- | --- |
+| `tagFd` | Client socket descriptor. |
+| `chunk` | Newly received bytes. |
+| `maxBodyBytes` | Maximum allowed HTTP body size in bytes. |
+| `router` | Configured Router instance. |
+| `staticRoot` | Configured static file root directory. |
+| `cancelHandle` | Server cooperative cancellation handle. |
+| `cancelCountHandle` | Shared atomic cancelled-request counter handle. |
+| `services` | Worker-local lazy services container. |
+| `readBufs` | Worker-local partial read buffer map. |
+| `h2Sessions` | Worker-local HTTP/2 session map. |
+| `h2ReqBox` | Single-element counter box incremented with handled requests. |
+
+**Returns:** Next connection mode (`1`, `3`, `5`) or `-1` to close.
+
+### `admitWorkerClientFd`
+
+```up
+func admitWorkerClientFd(loopId: int, cfd: int, initMode: int, nowMs: int, fdModes: List<int>, fdActiveMs: List<int>, activeFds: List<int>, activeConnHandle: int, maxBodyBytes: int, router: Router, fileCache: StaticFileCache, staticRoot: str, cancelHandle: int, cancelCountHandle: int, services: WorkerServices, readBufs: Map<int,str>, h2Sessions: Map<int,H2Session>, h2ReqBox: List<int>, sseScratch: StrBuf) -> int
+```
+
+Admits a newly accepted/popped client socket into the worker loop, performing an opportunistic non-blocking read in HTTP mode so short-lived requests (such as bounded SSE streams) complete without epoll registration overhead.
+
+| Parameter | Description |
+| --- | --- |
+| `loopId` | Active asyncio loop handle. |
+| `cfd` | Newly accepted client socket descriptor. |
+| `initMode` | Initial connection protocol mode (`1` HTTP, `2` TCP echo). |
+| `nowMs` | Current monotonic millisecond timestamp. |
+| `fdModes` | Per-fd mode table. |
+| `fdActiveMs` | Per-fd last-activity timestamp table. |
+| `activeFds` | Active fd list for idle sweeps. |
+| `activeConnHandle` | Shared atomic active-connections handle. |
+| `maxBodyBytes` | Maximum allowed HTTP body size. |
+| `router` | Worker Router instance. |
+| `fileCache` | Worker StaticFileCache instance. |
+| `staticRoot` | Configured static file root directory. |
+| `cancelHandle` | Shared cancellation handle. |
+| `cancelCountHandle` | Shared atomic cancelled-request counter handle. |
+| `services` | Worker-local lazy services container. |
+| `readBufs` | Worker-local partial read buffer map. |
+| `h2Sessions` | Worker-local HTTP/2 session map. |
+| `h2ReqBox` | Single-element counter box incremented with handled requests. |
+| `sseScratch` | Reusable worker-local `StrBuf` for SSE framing. |
+
+**Returns:** Number of requests completed inline during admission.
+
+### `runWorkerCoreEx`
+
+```up
+func runWorkerCoreEx(workerId: int, listenFd: int, fdqHandle: int, wakeFd: int, modeVal: int, maxBodyBytes: int, keepAliveMs: int, staticRoot: str, cancelHandle: int, reqCountHandle: int, activeConnHandle: int, cancelCountHandle: int, sleepAtomHandle: int) -> int
+```
+
+Core single-threaded asyncio worker reactor supporting direct `listenFd`, lock-free `fdqHandle` handoff, and optional `sleepAtomHandle` sleep-state signaling to elide redundant wakeup syscalls.
+
+| Parameter | Description |
+| --- | --- |
+| `workerId` | Zero-based worker index. |
+| `listenFd` | Non-blocking TCP listening socket descriptor, or `-1` when receiving fds from `fdqHandle`. |
+| `fdqHandle` | Lock-free fd handoff queue handle from `asyncio.fdqNew`, or `0` when accepting directly. |
+| `wakeFd` | Eventfd wakeup descriptor for instant connection handoff and shutdown notification, or `-1`. |
+| `modeVal` | Numeric TransportMode (`0`=HTTP, `1`=TCP Echo, `2`=WebSocket). |
+| `maxBodyBytes` | Maximum HTTP request payload size in bytes. |
+| `keepAliveMs` | Idle keep-alive timeout in milliseconds. |
+| `staticRoot` | Static files directory path, or empty string. |
+| `cancelHandle` | Shared Sendable cancellation token handle. |
+| `reqCountHandle` | Shared Sendable atomic request counter handle. |
+| `activeConnHandle` | Shared Sendable atomic active-connection gauge handle. |
+| `cancelCountHandle` | Shared Sendable atomic cancelled-request counter handle. |
+| `sleepAtomHandle` | Optional Sendable atomic handle set to `1` while parked in `loopWait`, or `0`. |
+
+**Returns:** Total requests/messages processed by this worker.
 
 ### `runWorkerCore`
 
@@ -10362,6 +10819,31 @@ Runs a worker loop receiving round-robin accepted client descriptors from `fdqHa
 | `workerId` | Zero-based worker index. |
 | `fdqHandle` | Lock-free fd handoff queue handle created by `asyncio.fdqNew`. |
 | `wakeFd` | Eventfd wakeup descriptor signalled when new fds arrive or on shutdown. |
+| `modeVal` | Numeric TransportMode (`0`=HTTP, `1`=TCP Echo, `2`=WebSocket). |
+| `maxBodyBytes` | Maximum HTTP request payload size in bytes. |
+| `keepAliveMs` | Idle keep-alive timeout in milliseconds. |
+| `staticRoot` | Static files directory path, or empty string. |
+| `cancelHandle` | Shared Sendable cancellation token handle. |
+| `reqCountHandle` | Shared Sendable atomic request counter handle. |
+| `activeConnHandle` | Shared Sendable atomic active-connection gauge handle. |
+| `cancelCountHandle` | Shared Sendable atomic cancelled-request counter handle. |
+
+**Returns:** Total requests/messages processed by this worker.
+
+### `runQueuedWorkerLoopEx`
+
+```up
+func runQueuedWorkerLoopEx(workerId: int, fdqHandle: int, wakeFd: int, sleepAtomHandle: int, modeVal: int, maxBodyBytes: int, keepAliveMs: int, staticRoot: str, cancelHandle: int, reqCountHandle: int, activeConnHandle: int, cancelCountHandle: int) -> int
+```
+
+Runs a queued worker loop with an atomic sleep-state indicator so the acceptor only signals `wakeFd` when parked.
+
+| Parameter | Description |
+| --- | --- |
+| `workerId` | Zero-based worker index. |
+| `fdqHandle` | Lock-free fd handoff queue handle created by `asyncio.fdqNew`. |
+| `wakeFd` | Eventfd wakeup descriptor signalled when new fds arrive or on shutdown. |
+| `sleepAtomHandle` | Sendable atomic handle storing `1` when parked in `loopWait`, `0` when active. |
 | `modeVal` | Numeric TransportMode (`0`=HTTP, `1`=TCP Echo, `2`=WebSocket). |
 | `maxBodyBytes` | Maximum HTTP request payload size in bytes. |
 | `keepAliveMs` | Idle keep-alive timeout in milliseconds. |
@@ -10466,6 +10948,21 @@ Triggers cooperative cancellation and wakes all worker event loops for immediate
 | Parameter | Description |
 | --- | --- |
 | `reason` | Diagnostic shutdown reason string. |
+
+#### `stopGraceful`
+
+```up
+func stopGraceful(graceMs: int, reason: str) -> bool
+```
+
+Waits up to `graceMs` milliseconds for active client connections to finish cleanly before triggering cooperative shutdown.
+
+| Parameter | Description |
+| --- | --- |
+| `graceMs` | Maximum graceful drain wait duration in milliseconds. |
+| `reason` | Diagnostic shutdown reason string. |
+
+**Returns:** True if all active connections drained before `graceMs`, false if forced after deadline.
 
 #### `stats`
 

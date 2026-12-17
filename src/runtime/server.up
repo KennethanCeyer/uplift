@@ -8,7 +8,7 @@ import os
 import signal
 import time
 import ServerConfig, ServerStats, TransportMode from core.types
-import runAsyncWorkerLoop, runQueuedWorkerLoop from runtime.event_loop
+import runAsyncWorkerLoop, runQueuedWorkerLoop, runQueuedWorkerLoopEx, runReusePortWorker from runtime.event_loop
 
 ## High-level multi-worker web and socket server orchestrator built on upflow, SO_REUSEPORT, and asyncio.
 class UpliftServer {
@@ -63,6 +63,26 @@ class UpliftServer {
         }
     }
 
+    ## Waits up to `graceMs` milliseconds for active client connections to finish cleanly before triggering cooperative shutdown.
+    ## @param graceMs Maximum graceful drain wait duration in milliseconds.
+    ## @param reason Diagnostic shutdown reason string.
+    ## @returns True if all active connections drained before `graceMs`, false if forced after deadline.
+    func stopGraceful(graceMs: int, reason: str) -> bool {
+        deadlineMs = time.nowMs() + graceMs
+        if graceMs > 0 {
+            while atomic.load(this.activeConnHandle) > 0 {
+                if time.nowMs() >= deadlineMs {
+                    this.stop(reason)
+                    return false
+                }
+                time.sleepMs(2)
+            }
+        }
+        drained = atomic.load(this.activeConnHandle) == 0
+        this.stop(reason)
+        return drained
+    }
+
     ## Captures a thread-safe snapshot of current server request, connection, and memory metrics.
     ## @returns ServerStats snapshot.
     func stats() -> ServerStats {
@@ -105,6 +125,37 @@ class UpliftServer {
                 return totalSingle
             }
             return runAsyncWorkerLoop(0, this.primaryListenFd, wfd0, this.modeVal, this.config.maxBodyBytes, this.config.keepAliveTimeoutMs, this.config.staticRoot, this.cancelHandle, this.reqCountHandle, this.activeConnHandle, this.cancelCountHandle)
+        }
+
+        # On Linux, multi-worker HTTP uses kernel SO_REUSEPORT parallel accept across wCount workers
+        # (eliminating single-acceptor bottleneck and eventfd wakeup overhead on high-churn SSE/HTTP connections).
+        # On macOS/Windows and raw TCP echo mode, round-robin fd handoff guarantees balanced distribution.
+        if this.modeVal == 0 && os.platform() == "linux" {
+            flows = List<UpFlow<int>>()
+            wfd0 = asyncio.wakeNew()
+            if wfd0 >= 0 { this.wakeFds.push(wfd0) }
+            flows.push(up runAsyncWorkerLoop(0, this.primaryListenFd, wfd0, this.modeVal, this.config.maxBodyBytes, this.config.keepAliveTimeoutMs, this.config.staticRoot, this.cancelHandle, this.reqCountHandle, this.activeConnHandle, this.cancelCountHandle))
+            wi = 1
+            while wi < wCount {
+                wfd = asyncio.wakeNew()
+                if wfd >= 0 { this.wakeFds.push(wfd) }
+                flows.push(up runReusePortWorker(wi, this.config.host, this.boundPort, this.config.backlog, this.modeVal, this.config.maxBodyBytes, this.config.keepAliveTimeoutMs, this.config.staticRoot, this.cancelHandle, this.reqCountHandle, this.activeConnHandle, this.cancelCountHandle, wfd))
+                wi += 1
+            }
+            if watchSignals {
+                while !cancel.isCancelled(this.cancelHandle) {
+                    if signal.received(signal.sigInt()) || signal.received(signal.sigTerm()) {
+                        this.stop("signal_shutdown")
+                        break
+                    }
+                    time.sleepMs(15)
+                }
+            }
+            totalRp = 0
+            for fi in range(len(flows)) {
+                totalRp += down flows[fi]
+            }
+            return totalRp
         }
 
         # Multi-worker round-robin acceptor -> per-lane lock-free fd queues + eventfd wakeups

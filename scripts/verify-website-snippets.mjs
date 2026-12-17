@@ -14,6 +14,7 @@ import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
+import { verifyHtmlEntities } from "../website/scripts/verify-html-entities.mjs";
 
 const rootDir = path.resolve(path.dirname(new URL(import.meta.url).pathname), "..");
 const websiteDir = path.join(rootDir, "website");
@@ -248,6 +249,18 @@ async function main() {
     }
   }
   console.log(`[verify] Built HTML asset references: ${checkedAssets} refs across ${htmlFiles.length} pages clean`);
+
+  // 5. Verify zero literal or double-escaped HTML entities across .upx, JS bundles, and built HTML
+  const entityAudit = verifyHtmlEntities({ requireDist: true });
+  if (!entityAudit.ok) {
+    for (const err of entityAudit.errors.slice(0, 20)) {
+      fail(`HTML entity guard: ${err}`);
+    }
+  } else {
+    console.log(
+      `[verify] HTML entity guard: 0 violations across ${entityAudit.counts.upx} .upx, ${entityAudit.counts.js} JS, and ${entityAudit.counts.html} HTML file(s)`
+    );
+  }
 
   if (process.exitCode && process.exitCode !== 0) {
     process.exit(process.exitCode);

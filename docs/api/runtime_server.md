@@ -64,6 +64,21 @@ Triggers cooperative cancellation and wakes all worker event loops for immediate
 | --- | --- |
 | `reason` | Diagnostic shutdown reason string. |
 
+#### `stopGraceful`
+
+```up
+func stopGraceful(graceMs: int, reason: str) -> bool
+```
+
+Waits up to `graceMs` milliseconds for active client connections to finish cleanly before triggering cooperative shutdown.
+
+| Parameter | Description |
+| --- | --- |
+| `graceMs` | Maximum graceful drain wait duration in milliseconds. |
+| `reason` | Diagnostic shutdown reason string. |
+
+**Returns:** True if all active connections drained before `graceMs`, false if forced after deadline.
+
 #### `stats`
 
 ```up

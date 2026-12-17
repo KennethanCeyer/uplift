@@ -148,6 +148,34 @@ Configures a `204 No Content` empty response.
 
 **Returns:** This response for fluent chaining.
 
+#### `accepted`
+
+```up
+func accepted(payload: str) -> HttpResponse
+```
+
+Configures a `202 Accepted` JSON response body for asynchronous operations.
+
+| Parameter | Description |
+| --- | --- |
+| `payload` | Pre-serialized JSON string. |
+
+**Returns:** This response for fluent chaining.
+
+#### `eventStream`
+
+```up
+func eventStream(payload: str) -> HttpResponse
+```
+
+Configures a `text/event-stream` SSE response payload with `Cache-Control: no-cache` and `X-Accel-Buffering: no`.
+
+| Parameter | Description |
+| --- | --- |
+| `payload` | Wire-formatted SSE frame sequence. |
+
+**Returns:** This response for fluent chaining.
+
 #### `redirect`
 
 ```up

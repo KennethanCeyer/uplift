@@ -5,6 +5,28 @@ import cancel
 import json
 import encodeHttpChunk, finalHttpChunk from protocol.http_codec
 
+## Appends a decimal integer directly into `sb` without intermediate heap string allocations.
+## @param sb Target `StrBuf`.
+## @param n Integer value to format in base 10.
+func appendDecimalInt(sb: StrBuf, n: int) -> nil {
+    v = n
+    if v < 0 {
+        sb.appendByte(byte(45))
+        v = 0 - v
+    }
+    if v < 10 {
+        sb.appendByte(byte(48 + v))
+        return
+    }
+    div = 10
+    while div <= v / 10 { div = div * 10 }
+    while div > 0 {
+        sb.appendByte(byte(48 + (v / div)))
+        v = v % div
+        div = div / 10
+    }
+}
+
 ## Single WHATWG Server-Sent Event record with optional ID, event type, retry interval, and multi-line data payload.
 class SseEvent {
     id: str
@@ -30,29 +52,85 @@ class SseEvent {
     ## frame = SseEvent("1", "update", "hello", 3000).encode()
     func encode() -> str {
         sb = StrBuf()
+        this.encodeInto(sb)
+        return sb.str()
+    }
+
+    ## Appends this wire-compliant SSE frame directly into an existing `StrBuf` without intermediate heap allocations.
+    ## @param sb Target `StrBuf` to append formatted SSE lines into.
+    func encodeInto(sb: StrBuf) -> nil {
         if this.id != "" {
-            sb.append("id: " + this.id + "\n")
+            sb.append("id: ")
+            sb.append(this.id)
+            sb.append("\n")
         }
         if this.eventType != "" {
-            sb.append("event: " + this.eventType + "\n")
+            sb.append("event: ")
+            sb.append(this.eventType)
+            sb.append("\n")
         }
         if this.retryMs > 0 {
-            sb.append("retry: " + str(this.retryMs) + "\n")
+            sb.append("retry: ")
+            appendDecimalInt(sb, this.retryMs)
+            sb.append("\n")
         }
-        lines = this.data.split("\n")
-        for i in range(len(lines)) {
-            sb.append("data: " + lines[i] + "\n")
+        dataLen = len(this.data)
+        if dataLen == 0 {
+            sb.append("data: \n\n")
+            return
+        }
+        sp = this.data.readN(0, dataLen)
+        pos = 0
+        while pos <= dataLen {
+            nl = sp.indexOfByte(10, pos)
+            sb.append("data: ")
+            if nl < 0 {
+                sb.append(sp.readN(pos, dataLen - pos))
+                sb.append("\n")
+                break
+            }
+            sb.append(sp.readN(pos, nl - pos))
+            sb.append("\n")
+            pos = nl + 1
         }
         sb.append("\n")
-        return sb.str()
     }
 }
 
-## Returns the standard HTTP/1.1 response header block for an SSE event stream.
+## Returns the pre-formatted HTTP/1.1 Keep-Alive response header block for an SSE event stream.
 ## @param extraHeaders Optional extra headers each terminated with `\r\n`.
 ## @returns Wire-ready SSE HTTP/1.1 response header block.
 func sseResponseHeaders(extraHeaders: str) -> str {
+    if extraHeaders == "" {
+        return "HTTP/1.1 200 OK\r\nServer: uplift/0.1\r\nContent-Type: text/event-stream\r\nCache-Control: no-cache\r\nConnection: keep-alive\r\nX-Accel-Buffering: no\r\n\r\n"
+    }
     return "HTTP/1.1 200 OK\r\nServer: uplift/0.1\r\nContent-Type: text/event-stream\r\nCache-Control: no-cache\r\nConnection: keep-alive\r\nX-Accel-Buffering: no\r\n" + extraHeaders + "\r\n"
+}
+
+## Returns a pre-formatted zero-allocation HTTP/1.1 `Connection: close` response header block for bounded SSE streams.
+## @returns Wire-ready SSE HTTP/1.1 response header block with `Connection: close`.
+func sseCloseResponseHeaders() -> str {
+    return "HTTP/1.1 200 OK\r\nServer: uplift/0.1\r\nContent-Type: text/event-stream\r\nCache-Control: no-cache\r\nConnection: close\r\nX-Accel-Buffering: no\r\n\r\n"
+}
+
+## Returns a wire-formatted SSE reconnection interval directive (`retry: <ms>\n\n`), or empty string when `retryMs <= 0`.
+## @param retryMs Client reconnect delay hint in milliseconds.
+## @returns SSE retry directive frame or empty string.
+func sseRetryFrame(retryMs: int) -> str {
+    if retryMs <= 0 { return "" }
+    sb = StrBuf()
+    sb.append("retry: ")
+    appendDecimalInt(sb, retryMs)
+    sb.append("\n\n")
+    return sb.str()
+}
+
+## Returns a wire-formatted SSE comment frame (`: <text>\n\n`) safe for keep-alives and diagnostic markers.
+## @param comment Single-line comment text (newlines are sanitized to spaces).
+## @returns SSE comment frame string.
+func sseCommentFrame(comment: str) -> str {
+    clean = comment.replace("\r", " ").replace("\n", " ")
+    return ": " + clean + "\n\n"
 }
 
 ## Returns a comment-only SSE keep-alive heartbeat frame (`: heartbeat\n\n`).
@@ -165,12 +243,53 @@ class SseStream {
         return true
     }
 
+    ## Sends a pre-constructed `SseEvent` frame (including optional retry hint and multi-line data) over this stream.
+    ## @param ev Populated `SseEvent` record.
+    ## @returns True on successful write.
+    func sendEvent(ev: SseEvent) -> bool {
+        if !this.isOpen() { return false }
+        frame = ev.encode()
+        if net.writeAllFd(this.fd, frame) < 0 {
+            this.closed = true
+            return false
+        }
+        return true
+    }
+
+    ## Writes a batch of `SseEvent` frames into a single contiguous buffer and flushes in one syscall.
+    ## @param events Ordered list of SSE events to encode and flush together.
+    ## @returns Number of events written, or `0` on closed stream / write failure.
+    func flushBatch(events: List<SseEvent>) -> int {
+        if len(events) == 0 || !this.isOpen() { return 0 }
+        sb = StrBuf()
+        for i in range(len(events)) {
+            events[i].encodeInto(sb)
+        }
+        if net.writeAllFd(this.fd, sb.str()) < 0 {
+            this.closed = true
+            return 0
+        }
+        return len(events)
+    }
+
+    ## Sends a comment-only `: <text>\n\n` SSE frame to the client.
+    ## @param comment Comment text to emit.
+    ## @returns True on successful write.
+    func sendComment(comment: str) -> bool {
+        if !this.isOpen() { return false }
+        if net.writeAllFd(this.fd, sseCommentFrame(comment)) < 0 {
+            this.closed = true
+            return false
+        }
+        return true
+    }
+
     ## Sends a reconnection delay directive (`retry: <ms>\n\n`) to the EventSource client.
     ## @param retryMs Client reconnect interval in milliseconds.
     ## @returns True on successful write.
     func sendRetry(retryMs: int) -> bool {
         if !this.isOpen() || retryMs <= 0 { return false }
-        if net.writeAllFd(this.fd, "retry: " + str(retryMs) + "\n\n") < 0 {
+        if net.writeAllFd(this.fd, sseRetryFrame(retryMs)) < 0 {
             this.closed = true
             return false
         }
@@ -283,7 +402,7 @@ func pumpSseSideStream(fd: int, gen: Side<str>, cancelHandle: int) -> int {
                 if net.writeAllFd(fd, chunk) < 0 { return sent }
             }
             sent += batchCount
-            batch = StrBuf()
+            clear(batch)
             batchCount = 0
         }
     }
@@ -577,6 +696,71 @@ class SseBroker {
     func topicSubscriberCount(topic: str) -> int {
         if !this.topicSubs.has(topic) { return 0 }
         return len(this.topicSubs[topic])
+    }
+
+    ## Returns the combined count of active global subscribers and all topic subscribers.
+    ## @returns Total active subscriber count across global and topic channels.
+    func totalSubscriberCount() -> int {
+        tot = len(this.subscriberFds)
+        tks = this.topicSubs.keys()
+        for i in range(len(tks)) {
+            tot += len(this.topicSubs[tks[i]])
+        }
+        return tot
+    }
+
+    ## Returns all retained global SSE frames whose numeric ID is strictly greater than `lastEventId`.
+    ## @param lastEventId Client `Last-Event-ID` sequence number (`0` returns all retained history).
+    ## @returns Ordered list of wire-formatted SSE frame strings for catch-up replay.
+    func replayAfter(lastEventId: int) -> List<str> {
+        out = List<str>()
+        for i in range(len(this.historyIds)) {
+            if this.historyIds[i] > lastEventId {
+                out.push(this.historyFrames[i])
+            }
+        }
+        return out
+    }
+
+    ## Returns all retained topic SSE frames whose numeric ID is strictly greater than `lastEventId`.
+    ## @param topic Target topic name.
+    ## @param lastEventId Client `Last-Event-ID` sequence number (`0` returns all retained topic history).
+    ## @returns Ordered list of wire-formatted SSE frame strings for topic catch-up replay.
+    func topicReplayAfter(topic: str, lastEventId: int) -> List<str> {
+        out = List<str>()
+        if !this.topicHistIds.has(topic) { return out }
+        ids = this.topicHistIds[topic]
+        frames = this.topicHistFrames[topic]
+        for i in range(len(ids)) {
+            if ids[i] > lastEventId {
+                out.push(frames[i])
+            }
+        }
+        return out
+    }
+
+    ## Broadcasts a graceful drain comment frame (`: <comment>\n\n`) to every active global and topic subscriber and clears all subscriptions.
+    ## @param comment Shutdown or drain notice text.
+    ## @returns Total subscriber writes attempted that succeeded.
+    func broadcastClose(comment: str) -> int {
+        note = sseCommentFrame(comment)
+        notified = 0
+        for i in range(len(this.subscriberFds)) {
+            if net.writeAllFd(this.subscriberFds[i], note) >= 0 {
+                notified += 1
+            }
+        }
+        tks = this.topicSubs.keys()
+        for ti in range(len(tks)) {
+            subs = this.topicSubs[tks[ti]]
+            for si in range(len(subs)) {
+                if net.writeAllFd(subs[si], note) >= 0 {
+                    notified += 1
+                }
+            }
+        }
+        this.close()
+        return notified
     }
 
     ## Sends a keep-alive heartbeat comment to every active global and topic subscriber and prunes dead connections.

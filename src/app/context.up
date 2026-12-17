@@ -6,7 +6,7 @@ import HttpRequest from protocol.http_parser
 import HttpResponse from protocol.http_codec
 import CookieOptions, MultipartForm, MultipartPart, BasicCredentials, parseCookieHeader, formatSetCookie, signCookieValue, verifySignedCookieValue, parseFormUrlEncoded, parseMultipartForm, decodeBasicAuth, acceptsMediaType from protocol.form
 import resolveClientIp, resolveScheme, resolveHost from middleware.web_security
-import sseEventGenerator, pumpSseSideStream from protocol.sse
+import SseEvent, sseEventGenerator, pumpSseSideStream, sseRetryFrame, sseCloseResponseHeaders from protocol.sse
 import serveStaticFileZeroCopy from runtime.static_files
 
 ## Unified request and response context passed to every uplift route handler and middleware function.
@@ -433,18 +433,55 @@ class Context {
         return this
     }
 
-    ## Streams `count` Server-Sent Events using a stackful `side` coroutine directly to `clientFd`.
+    ## Streams `count` Server-Sent Events using a stackful `side` coroutine directly to `clientFd`, automatically honoring `Last-Event-ID` resumption when present.
     ## @param topic Event topic name.
     ## @param count Number of events to stream.
     ## @returns This `Context` for fluent chaining.
     func sse(topic: str, count: int) -> Context {
+        startId = this.req.lastEventId() + 1
         if this.clientFd >= 0 {
-            gen = side sseEventGenerator(topic, count, 1)
+            gen = side sseEventGenerator(topic, count, startId)
             pumpSseSideStream(this.clientFd, gen, this.cancelHandle)
             this.written = true
             this.keepAlive = false
         } else {
-            this.res.status(200).contentType("text/event-stream").text("event: " + topic + "\n\n")
+            sb = StrBuf()
+            i = 0
+            while i < count {
+                eid = startId + i
+                sb.append("id: " + str(eid) + "\nevent: " + topic + "\ndata: {\"seq\":" + str(eid) + ",\"topic\":\"" + topic + "\"}\n\n")
+                i += 1
+            }
+            this.res.eventStream(sb.str())
+        }
+        return this
+    }
+
+    ## Returns the parsed client `Last-Event-ID` integer header (`0` when absent or invalid).
+    ## @returns Last received SSE event ID, or `0`.
+    func lastEventId() -> int {
+        return this.req.lastEventId()
+    }
+
+    ## Emits an optional SSE `retry` hint and a batched list of `SseEvent` frames in a single write (or populates `res.eventStream` in zero-port `TestApp` mode).
+    ## @param events Ordered list of `SseEvent` records to transmit.
+    ## @param retryMs Optional client reconnection hint in milliseconds (`<= 0` to omit).
+    ## @returns This `Context` for fluent chaining.
+    func sseEvents(events: List<SseEvent>, retryMs: int) -> Context {
+        sb = StrBuf()
+        if retryMs > 0 {
+            sb.append(sseRetryFrame(retryMs))
+        }
+        for i in range(len(events)) {
+            events[i].encodeInto(sb)
+        }
+        payload = sb.str()
+        if this.clientFd >= 0 {
+            net.writev2Fd(this.clientFd, sseCloseResponseHeaders(), payload)
+            this.written = true
+            this.keepAlive = false
+        } else {
+            this.res.eventStream(payload)
         }
         return this
     }

@@ -22,6 +22,13 @@ Builds an OpenAPI 3.1.0 JSON document from compiled `@apiInfo`, `@route.group`, 
 | `version` | `version: str` |
 | `description` | `description: str` |
 | `serverUrl` | `serverUrl: str` |
+| `extraServerUrls` | `extraServerUrls: List<str>` |
+| `extraServerDescs` | `extraServerDescs: List<str>` |
+| `contactName` | `contactName: str` |
+| `contactUrl` | `contactUrl: str` |
+| `contactEmail` | `contactEmail: str` |
+| `licenseName` | `licenseName: str` |
+| `licenseIdentifier` | `licenseIdentifier: str` |
 
 #### `init`
 
@@ -37,6 +44,52 @@ Initializes an OpenAPI 3.1.0 generator with fallback metadata overridden by `@ap
 | `version` | Semantic API version string. |
 | `description` | High-level API description. |
 | `serverUrl` | Default base server URL (for example `http://127.0.0.1:8080`). |
+
+#### `addServer`
+
+```up
+func addServer(url: str, description: str) -> OpenApiGenerator
+```
+
+Appends an additional server entry to the generated OpenAPI 3.1.0 `servers` array.
+
+| Parameter | Description |
+| --- | --- |
+| `url` | Server base URL (e.g. `https://api.example.com`). |
+| `description` | Optional environment description (e.g. `Production`). |
+
+**Returns:** This OpenApiGenerator for fluent chaining.
+
+#### `withContact`
+
+```up
+func withContact(name: str, url: str, email: str) -> OpenApiGenerator
+```
+
+Configures the OpenAPI 3.1.0 `info.contact` metadata object.
+
+| Parameter | Description |
+| --- | --- |
+| `name` | Contact name or team. |
+| `url` | Contact URL, or empty to omit. |
+| `email` | Contact email address, or empty to omit. |
+
+**Returns:** This OpenApiGenerator for fluent chaining.
+
+#### `withLicense`
+
+```up
+func withLicense(name: str, identifier: str) -> OpenApiGenerator
+```
+
+Configures the OpenAPI 3.1.0 `info.license` metadata object with optional SPDX `identifier`.
+
+| Parameter | Description |
+| --- | --- |
+| `name` | Human-readable license name (e.g. `Apache 2.0`). |
+| `identifier` | Optional SPDX license identifier (e.g. `Apache-2.0`). |
+
+**Returns:** This OpenApiGenerator for fluent chaining.
 
 #### `buildSchemas`
 

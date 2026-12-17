@@ -54,6 +54,18 @@ Encodes this event into an RFC/WHATWG wire-compliant SSE frame ending in `\n\n`.
 frame = SseEvent("1", "update", "hello", 3000).encode()
 ```
 
+#### `encodeInto`
+
+```up
+func encodeInto(sb: StrBuf)
+```
+
+Appends this wire-compliant SSE frame directly into an existing `StrBuf` without intermediate heap allocations.
+
+| Parameter | Description |
+| --- | --- |
+| `sb` | Target `StrBuf` to append formatted SSE lines into. |
+
 ### `SseStream`
 
 ```up
@@ -152,6 +164,48 @@ Encodes a `Map<str, str>` as JSON and writes it as a named SSE event with auto-i
 | --- | --- |
 | `eventType` | Named SSE event type. |
 | `fields` | String key-value map. |
+
+**Returns:** True on successful write.
+
+#### `sendEvent`
+
+```up
+func sendEvent(ev: SseEvent) -> bool
+```
+
+Sends a pre-constructed `SseEvent` frame (including optional retry hint and multi-line data) over this stream.
+
+| Parameter | Description |
+| --- | --- |
+| `ev` | Populated `SseEvent` record. |
+
+**Returns:** True on successful write.
+
+#### `flushBatch`
+
+```up
+func flushBatch(events: List<SseEvent>) -> int
+```
+
+Writes a batch of `SseEvent` frames into a single contiguous buffer and flushes in one syscall.
+
+| Parameter | Description |
+| --- | --- |
+| `events` | Ordered list of SSE events to encode and flush together. |
+
+**Returns:** Number of events written, or `0` on closed stream / write failure.
+
+#### `sendComment`
+
+```up
+func sendComment(comment: str) -> bool
+```
+
+Sends a comment-only `: <text>\n\n` SSE frame to the client.
+
+| Parameter | Description |
+| --- | --- |
+| `comment` | Comment text to emit. |
 
 **Returns:** True on successful write.
 
@@ -419,6 +473,59 @@ Returns the current count of connected subscribers in `topic`.
 
 **Returns:** Active subscriber count for `topic`.
 
+#### `totalSubscriberCount`
+
+```up
+func totalSubscriberCount() -> int
+```
+
+Returns the combined count of active global subscribers and all topic subscribers.
+
+**Returns:** Total active subscriber count across global and topic channels.
+
+#### `replayAfter`
+
+```up
+func replayAfter(lastEventId: int) -> List<str>
+```
+
+Returns all retained global SSE frames whose numeric ID is strictly greater than `lastEventId`.
+
+| Parameter | Description |
+| --- | --- |
+| `lastEventId` | Client `Last-Event-ID` sequence number (`0` returns all retained history). |
+
+**Returns:** Ordered list of wire-formatted SSE frame strings for catch-up replay.
+
+#### `topicReplayAfter`
+
+```up
+func topicReplayAfter(topic: str, lastEventId: int) -> List<str>
+```
+
+Returns all retained topic SSE frames whose numeric ID is strictly greater than `lastEventId`.
+
+| Parameter | Description |
+| --- | --- |
+| `topic` | Target topic name. |
+| `lastEventId` | Client `Last-Event-ID` sequence number (`0` returns all retained topic history). |
+
+**Returns:** Ordered list of wire-formatted SSE frame strings for topic catch-up replay.
+
+#### `broadcastClose`
+
+```up
+func broadcastClose(comment: str) -> int
+```
+
+Broadcasts a graceful drain comment frame (`: <comment>\n\n`) to every active global and topic subscriber and clears all subscriptions.
+
+| Parameter | Description |
+| --- | --- |
+| `comment` | Shutdown or drain notice text. |
+
+**Returns:** Total subscriber writes attempted that succeeded.
+
 #### `broadcastHeartbeat`
 
 ```up
@@ -478,19 +585,70 @@ Cooperative stackful side coroutine yielding HTTP/1.1 chunked frames from a payl
 
 ## Functions
 
+### `appendDecimalInt`
+
+```up
+func appendDecimalInt(sb: StrBuf, n: int)
+```
+
+Appends a decimal integer directly into `sb` without intermediate heap string allocations.
+
+| Parameter | Description |
+| --- | --- |
+| `sb` | Target `StrBuf`. |
+| `n` | Integer value to format in base 10. |
+
 ### `sseResponseHeaders`
 
 ```up
 func sseResponseHeaders(extraHeaders: str) -> str
 ```
 
-Returns the standard HTTP/1.1 response header block for an SSE event stream.
+Returns the pre-formatted HTTP/1.1 Keep-Alive response header block for an SSE event stream.
 
 | Parameter | Description |
 | --- | --- |
 | `extraHeaders` | Optional extra headers each terminated with `\r\n`. |
 
 **Returns:** Wire-ready SSE HTTP/1.1 response header block.
+
+### `sseCloseResponseHeaders`
+
+```up
+func sseCloseResponseHeaders() -> str
+```
+
+Returns a pre-formatted zero-allocation HTTP/1.1 `Connection: close` response header block for bounded SSE streams.
+
+**Returns:** Wire-ready SSE HTTP/1.1 response header block with `Connection: close`.
+
+### `sseRetryFrame`
+
+```up
+func sseRetryFrame(retryMs: int) -> str
+```
+
+Returns a wire-formatted SSE reconnection interval directive (`retry: <ms>\n\n`), or empty string when `retryMs <= 0`.
+
+| Parameter | Description |
+| --- | --- |
+| `retryMs` | Client reconnect delay hint in milliseconds. |
+
+**Returns:** SSE retry directive frame or empty string.
+
+### `sseCommentFrame`
+
+```up
+func sseCommentFrame(comment: str) -> str
+```
+
+Returns a wire-formatted SSE comment frame (`: <text>\n\n`) safe for keep-alives and diagnostic markers.
+
+| Parameter | Description |
+| --- | --- |
+| `comment` | Single-line comment text (newlines are sanitized to spaces). |
+
+**Returns:** SSE comment frame string.
 
 ### `sseHeartbeatFrame`
 

@@ -136,6 +136,9 @@ Composable HTTP middleware pipeline enforcing security, CORS, CSRF, compression,
 | `maxBodyBytes` | `maxBodyBytes: int` |
 | `enableRateLimit` | `enableRateLimit: bool` |
 | `limiter` | `limiter: RateLimiter` |
+| `excludedPaths` | `excludedPaths: List<str>` |
+| `extraHeaderKeys` | `extraHeaderKeys: List<str>` |
+| `extraHeaderVals` | `extraHeaderVals: List<str>` |
 | `reqCounter` | `reqCounter: int` |
 | `records` | `records: List<RequestRecord>` |
 | `maxRecords` | `maxRecords: int` |
@@ -261,6 +264,57 @@ Configures the maximum accepted request payload size in bytes.
 | `limitBytes` | Payload size threshold in bytes. |
 
 **Returns:** This MiddlewarePipeline for fluent configuration.
+
+#### `withExcludedPaths`
+
+```up
+func withExcludedPaths(paths: List<str>) -> MiddlewarePipeline
+```
+
+Configures exact request paths exempted from CSRF and rate-limiting checks (e.g. `["/health", "/ready"]`).
+
+| Parameter | Description |
+| --- | --- |
+| `paths` | List of exempted request paths. |
+
+**Returns:** This MiddlewarePipeline for fluent configuration.
+
+#### `withResponseHeader`
+
+```up
+func withResponseHeader(key: str, val: str) -> MiddlewarePipeline
+```
+
+Registers a static response header appended to every response processed by this pipeline.
+
+| Parameter | Description |
+| --- | --- |
+| `key` | Header field name. |
+| `val` | Header field value. |
+
+**Returns:** This MiddlewarePipeline for fluent configuration.
+
+#### `isPathExcluded`
+
+```up
+func isPathExcluded(reqPath: str) -> bool
+```
+
+Checks whether `reqPath` matches one of the configured excluded bypass paths.
+
+| Parameter | Description |
+| --- | --- |
+| `reqPath` | Normalized request path. |
+
+**Returns:** True if `reqPath` is exempted from CSRF and rate-limiting enforcement.
+
+#### `resetTelemetry`
+
+```up
+func resetTelemetry()
+```
+
+Clears all recorded request telemetry entries.
 
 #### `runBefore`
 

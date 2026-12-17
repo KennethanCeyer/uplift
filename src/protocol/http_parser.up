@@ -98,6 +98,24 @@ class HttpRequest {
         if this.params.has(name) { return this.params[name] }
         return fallback
     }
+
+    ## Parses the client `Last-Event-ID` header into a non-negative integer sequence number (`0` when absent or invalid).
+    ## @returns Parsed `Last-Event-ID` sequence number, or `0`.
+    func lastEventId() -> int {
+        raw = this.headerOr("last-event-id", "").trim()
+        if len(raw) == 0 { return 0 }
+        v = raw.toInt()
+        if v < 0 { return 0 }
+        return v
+    }
+
+    ## Returns true if the request `Accept` header permits `text/event-stream` responses.
+    ## @returns True when `Accept` contains `text/event-stream` or wildcard `*/*`.
+    func acceptsEventStream() -> bool {
+        acc = this.headerOr("accept", "").toLower()
+        if acc == "" { return false }
+        return acc.contains("text/event-stream") || acc.contains("*/*")
+    }
 }
 
 ## Converts an ASCII hex digit byte into its numeric value 0..15, or -1 if invalid.

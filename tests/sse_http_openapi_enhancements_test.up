@@ -1,0 +1,330 @@
+##! Tests for SSE zero-alloc batching, Last-Event-ID/retry helpers, graceful server drain, middleware ergonomics, and OpenAPI 3.1 metadata builders.
+
+import net
+import json
+import time
+import cancel
+import atomic
+import asyncio
+import ServerConfig, TransportMode from core.types
+import HttpRequest, parseHttpRequest from protocol.http_parser
+import HttpResponse from protocol.http_codec
+import SseEvent, SseStream, SseBroker, openSseStream, appendDecimalInt, sseCloseResponseHeaders, sseRetryFrame, sseCommentFrame from protocol.sse
+import Context from app.context
+import MiddlewareContext, MiddlewarePipeline from middleware.middleware
+import AnnotationRecord, MvcRegistry from mvc.mvc
+import OpenApiGenerator from mvc.openapi
+import UpliftServer from runtime.server
+import fastQueryParamInt, runQueuedWorkerLoopEx from runtime.event_loop
+
+func tcpEchoClientAndStop(port: int, cancelHandle: int) -> str {
+    time.sleepMs(25)
+    tFd = net.connect("127.0.0.1", port)
+    if tFd < 0 {
+        cancel.triggerReason(cancelHandle, "connect_failed")
+        return ""
+    }
+    net.setTimeout(tFd, 2000, 2000)
+    net.writeAllFd(tFd, "ping-uplift")
+    echoed = net.readFd(tFd, 64)
+    net.closeFd(tFd)
+    cancel.triggerReason(cancelHandle, "test_done")
+    return echoed
+}
+
+test "sse zero-alloc framing, retry, comment, and stream batching" {
+    sb = StrBuf()
+    appendDecimalInt(sb, 0)
+    sb.append(",")
+    appendDecimalInt(sb, 7)
+    sb.append(",")
+    appendDecimalInt(sb, 42)
+    sb.append(",")
+    appendDecimalInt(sb, 1024)
+    sb.append(",")
+    appendDecimalInt(sb, -19)
+    assertEq(sb.str(), "0,7,42,1024,-19")
+
+    assertTrue(sseCloseResponseHeaders().contains("Connection: close"))
+    assertTrue(sseCloseResponseHeaders().contains("Content-Type: text/event-stream"))
+    assertEq(sseRetryFrame(0), "")
+    assertEq(sseRetryFrame(-5), "")
+    assertEq(sseRetryFrame(2500), "retry: 2500\n\n")
+    assertEq(sseCommentFrame("draining\r\nnow"), ": draining  now\n\n")
+
+    evEmpty = SseEvent("1", "ping", "", 0)
+    assertEq(evEmpty.encode(), "id: 1\nevent: ping\ndata: \n\n")
+
+    evMulti = SseEvent("2", "log", "line1\nline2", 1500)
+    assertEq(evMulti.encode(), "id: 2\nevent: log\nretry: 1500\ndata: line1\ndata: line2\n\n")
+
+    # Live loopback SseStream.sendEvent / sendComment / flushBatch
+    lfd = net.listenReuse("127.0.0.1", 0, 8)
+    assertTrue(lfd >= 0)
+    port = net.port(lfd)
+    cfd = net.connect("127.0.0.1", port)
+    assertTrue(cfd >= 0)
+    sfd = net.accept(lfd)
+    assertTrue(sfd >= 0)
+    net.setTimeout(cfd, 2000, 2000)
+
+    with openSseStream(sfd, "") as st {
+        assertTrue(st.isOpen())
+        assertTrue(st.sendRetry(3000))
+        assertTrue(st.sendComment("stream ready"))
+        assertTrue(st.sendEvent(SseEvent("10", "alert", "ok", 0)))
+        batch = List<SseEvent>()
+        batch.push(SseEvent("11", "tick", "a", 0))
+        batch.push(SseEvent("12", "tick", "b", 0))
+        assertEq(st.flushBatch(batch), 2)
+        assertEq(st.flushBatch(List<SseEvent>()), 0)
+    }
+
+    wire = net.readFd(cfd, 8192)
+    assertTrue(wire.contains("Content-Type: text/event-stream"))
+    assertTrue(wire.contains("retry: 3000\n\n"))
+    assertTrue(wire.contains(": stream ready\n\n"))
+    assertTrue(wire.contains("id: 10\nevent: alert\ndata: ok\n\n"))
+    assertTrue(wire.contains("id: 11\nevent: tick\ndata: a\n\n"))
+    assertTrue(wire.contains("id: 12\nevent: tick\ndata: b\n\n"))
+
+    net.closeFd(cfd)
+    net.closeFd(lfd)
+}
+
+test "sse broker replayAfter, topicReplayAfter, totalSubscriberCount, and broadcastClose" {
+    lfd = net.listenReuse("127.0.0.1", 0, 8)
+    port = net.port(lfd)
+    c1 = net.connect("127.0.0.1", port)
+    s1 = net.accept(lfd)
+    c2 = net.connect("127.0.0.1", port)
+    s2 = net.accept(lfd)
+    net.setTimeout(c1, 2000, 2000)
+    net.setTimeout(c2, 2000, 2000)
+
+    with SseBroker(8) as broker {
+        assertEq(broker.subscribe(s1, 0), 0)
+        assertEq(broker.joinTopic("orders", s2, 0), 0)
+        assertEq(broker.totalSubscriberCount(), 2)
+
+        assertEq(broker.publish("msg", "first"), 1)
+        assertEq(broker.publish("msg", "second"), 1)
+        assertEq(broker.publishTopic("orders", "created", "ord-1"), 1)
+        assertEq(broker.publishTopic("orders", "shipped", "ord-2"), 1)
+
+        gReplay = broker.replayAfter(1)
+        assertEq(len(gReplay), 1)
+        assertTrue(gReplay[0].contains("data: second"))
+
+        tReplay = broker.topicReplayAfter("orders", 3)
+        assertEq(len(tReplay), 1)
+        assertTrue(tReplay[0].contains("data: ord-2"))
+        assertEq(len(broker.topicReplayAfter("missing", 0)), 0)
+
+        notified = broker.broadcastClose("draining")
+        assertEq(notified, 2)
+        assertEq(broker.totalSubscriberCount(), 0)
+    }
+
+    r1 = net.readFd(c1, 8192)
+    r2 = net.readFd(c2, 8192)
+    assertTrue(r1.contains(": draining\n\n"))
+    assertTrue(r2.contains(": draining\n\n"))
+
+    net.closeFd(s1)
+    net.closeFd(s2)
+    net.closeFd(c1)
+    net.closeFd(c2)
+    net.closeFd(lfd)
+}
+
+test "http request lastEventId, acceptsEventStream, response accepted/eventStream, and context sseEvents" {
+    rawSse = "GET /events HTTP/1.1\r\nHost: localhost\r\nAccept: text/event-stream\r\nLast-Event-ID: 42\r\n\r\n"
+    req = parseHttpRequest(rawSse, 4096)
+    assertTrue(req.valid && req.complete)
+    assertEq(req.lastEventId(), 42)
+    assertTrue(req.acceptsEventStream())
+
+    rawPlain = "GET /api HTTP/1.1\r\nHost: localhost\r\nAccept: application/json\r\nLast-Event-ID: -7\r\n\r\n"
+    req2 = parseHttpRequest(rawPlain, 4096)
+    assertEq(req2.lastEventId(), 0)
+    assertTrue(!req2.acceptsEventStream())
+
+    rawWild = "GET /any HTTP/1.1\r\nHost: localhost\r\nAccept: */*\r\n\r\n"
+    req3 = parseHttpRequest(rawWild, 4096)
+    assertTrue(req3.acceptsEventStream())
+    assertEq(req3.lastEventId(), 0)
+
+    resAcc = HttpResponse().accepted("{\"queued\":true}")
+    assertEq(resAcc.statusCode, 202)
+    assertEq(resAcc.body, "{\"queued\":true}")
+
+    resEv = HttpResponse().eventStream("data: hi\n\n")
+    assertEq(resEv.statusCode, 200)
+    assertEq(resEv.contentTypeVal, "text/event-stream")
+    assertTrue(resEv.isStreaming)
+    hdrs = resEv.formatHeaderBlock(len(resEv.body))
+    assertTrue(hdrs.contains("Cache-Control: no-cache"))
+    assertTrue(hdrs.contains("X-Accel-Buffering: no"))
+
+    # Context.sse and Context.sseEvents in zero-port TestApp mode
+    ctx = Context(req, HttpResponse(), -1, 0, Map<str, str>())
+    assertEq(ctx.lastEventId(), 42)
+    ctx.sse("tick", 2)
+    assertTrue(ctx.res.body.contains("id: 43\nevent: tick"))
+    assertTrue(ctx.res.body.contains("id: 44\nevent: tick"))
+
+    ctx2 = Context(req, HttpResponse(), -1, 0, Map<str, str>())
+    evs = List<SseEvent>()
+    evs.push(SseEvent("50", "sync", "ready", 0))
+    ctx2.sseEvents(evs, 2000)
+    assertTrue(ctx2.res.body.contains("retry: 2000\n\n"))
+    assertTrue(ctx2.res.body.contains("id: 50\nevent: sync\ndata: ready\n\n"))
+
+    # Context.sseEvents over live loopback socket
+    lfd = net.listenReuse("127.0.0.1", 0, 8)
+    port = net.port(lfd)
+    cfd = net.connect("127.0.0.1", port)
+    sfd = net.accept(lfd)
+    net.setTimeout(cfd, 2000, 2000)
+    ctxLive = Context(req, HttpResponse(), sfd, 0, Map<str, str>())
+    ctxLive.sseEvents(evs, 1200)
+    assertTrue(ctxLive.written)
+    assertTrue(!ctxLive.keepAlive)
+    net.closeFd(sfd)
+    liveWire = net.readFd(cfd, 4096)
+    assertTrue(liveWire.contains("HTTP/1.1 200 OK"))
+    assertTrue(liveWire.contains("retry: 1200\n\n"))
+    assertTrue(liveWire.contains("id: 50\nevent: sync\ndata: ready\n\n"))
+    net.closeFd(cfd)
+    net.closeFd(lfd)
+}
+
+test "middleware excluded paths, static response headers, and resetTelemetry" {
+    mw = MiddlewarePipeline()
+        .withRateLimit(1, 60000)
+        .withCsrf("csrf_tok", "x-csrf-token")
+        .withExcludedPaths(["/health", "/ready"])
+        .withResponseHeader("X-Service", "uplift-edge")
+
+    assertTrue(mw.isPathExcluded("/health"))
+    assertTrue(!mw.isPathExcluded("/api/tasks"))
+
+    # Excluded path bypasses both CSRF and rate limit on POST /health
+    rHealth = parseHttpRequest("POST /health HTTP/1.1\r\nHost: localhost\r\nContent-Length: 0\r\n\r\n", 1024)
+    cH1 = MiddlewareContext(rHealth, HttpResponse(), "client-1")
+    assertTrue(mw.runBefore(cH1))
+    assertTrue(cH1.res.formatHeaderBlock(0).contains("X-Service: uplift-edge"))
+    cH2 = MiddlewareContext(rHealth, HttpResponse(), "client-1")
+    assertTrue(mw.runBefore(cH2))
+    mw.runAfter(cH2, 16)
+    assertEq(len(mw.records), 1)
+    mw.resetTelemetry()
+    assertEq(len(mw.records), 0)
+
+    # Non-excluded path enforces rate limit after 1st request
+    rApi = parseHttpRequest("GET /api/tasks HTTP/1.1\r\nHost: localhost\r\n\r\n", 1024)
+    cA1 = MiddlewareContext(rApi, HttpResponse(), "client-1")
+    assertTrue(mw.runBefore(cA1))
+    cA2 = MiddlewareContext(rApi, HttpResponse(), "client-1")
+    assertTrue(!mw.runBefore(cA2))
+    assertEq(cA2.res.statusCode, 429)
+}
+
+test "openapi 3.1 addServer, withContact, and withLicense metadata" {
+    reg = MvcRegistry()
+    gen = OpenApiGenerator("Tasks API", "1.2.0", "Task management service", "http://127.0.0.1:8080")
+        .addServer("https://api.example.com", "Production")
+        .withContact("Platform Team", "https://example.com", "api@example.com")
+        .withLicense("Apache 2.0", "Apache-2.0")
+
+    specStr = gen.generateJson(List<AnnotationRecord>(), reg)
+    doc = json.parse(specStr)
+    assertTrue(doc.isValid())
+    assertEq(doc.get("openapi").asStr(), "3.1.0")
+    info = doc.get("info")
+    assertEq(info.get("contact").get("name").asStr(), "Platform Team")
+    assertEq(info.get("contact").get("url").asStr(), "https://example.com")
+    assertEq(info.get("contact").get("email").asStr(), "api@example.com")
+    assertEq(info.get("license").get("name").asStr(), "Apache 2.0")
+    assertEq(info.get("license").get("identifier").asStr(), "Apache-2.0")
+    srvs = doc.get("servers")
+    assertEq(srvs.len(), 2)
+    assertEq(srvs.at(1).get("url").asStr(), "https://api.example.com")
+    assertEq(srvs.at(1).get("description").asStr(), "Production")
+}
+
+test "fastQueryParamInt, stopGraceful drain, and runQueuedWorkerLoopEx" {
+    q = "foo=bar&count=25&bad=12x&empty="
+    qSp = q.readN(0, len(q))
+    assertEq(fastQueryParamInt(qSp, "count", 10), 25)
+    assertEq(fastQueryParamInt(qSp, "bad", 10), 10)
+    assertEq(fastQueryParamInt(qSp, "empty", 10), 10)
+    assertEq(fastQueryParamInt(qSp, "missing", 10), 10)
+    assertEq(fastQueryParamInt("".readN(0, 0), "count", 10), 10)
+
+    # Server graceful drain succeeds immediately with 0 active connections
+    cfg = ServerConfig("127.0.0.1", 0, 2)
+    with UpliftServer(cfg, TransportMode.Http) as srv {
+        assertTrue(srv.bind() > 0)
+        assertTrue(srv.stopGraceful(50, "clean_drain"))
+    }
+
+    # Simulated active connection hits grace deadline and forces stop
+    with UpliftServer(cfg, TransportMode.Http) as srvBusy {
+        atomic.add(srvBusy.activeConnHandle, 1)
+        assertTrue(!srvBusy.stopGraceful(10, "timeout_drain"))
+        atomic.sub(srvBusy.activeConnHandle, 1)
+    }
+
+    # Multi-worker TcpEcho exercises round-robin accLoop + fdq handoff path on all OSes
+    cfgTcp = ServerConfig("127.0.0.1", 0, 2)
+    with UpliftServer(cfgTcp, TransportMode.TcpEcho) as srvTcp {
+        tPort = srvTcp.bind()
+        assertTrue(tPort > 0)
+        fClient = up tcpEchoClientAndStop(tPort, srvTcp.cancelHandle)
+        servedTcp = srvTcp.serveBlocking(false)
+        echoed = down fClient
+        assertEq(echoed, "ping-uplift")
+        assertTrue(servedTcp >= 1)
+    }
+
+    # Direct coverage of runQueuedWorkerLoopEx with sleepAtomHandle
+    fdq = asyncio.fdqNew(16)
+    wfd = asyncio.wakeNew()
+    sa = atomic.new(0)
+    ch = cancel.new()
+    rcH = atomic.new(0)
+    acH = atomic.new(0)
+    ccH = atomic.new(0)
+    out {
+        asyncio.fdqFree(fdq)
+        net.closeFd(wfd)
+        atomic.free(sa)
+        cancel.free(ch)
+        atomic.free(rcH)
+        atomic.free(acH)
+        atomic.free(ccH)
+    }
+
+    worker = up runQueuedWorkerLoopEx(0, fdq, wfd, sa, 0, 65536, 5000, "", ch, rcH, acH, ccH)
+    lfd = net.listenReuse("127.0.0.1", 0, 8)
+    port = net.port(lfd)
+    cfd = net.connect("127.0.0.1", port)
+    sfd = net.accept(lfd)
+    net.setNonBlocking(sfd, true)
+    net.setTimeout(cfd, 2000, 2000)
+    net.writeAllFd(cfd, "GET /events?count=2 HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
+    time.sleepMs(10)
+    assertTrue(asyncio.fdqPush(fdq, sfd))
+    asyncio.wakeSignal(wfd)
+    resp = net.readFd(cfd, 4096)
+    assertTrue(resp.contains("id: 1\nevent: tick"))
+    assertTrue(resp.contains("id: 2\nevent: tick"))
+    net.closeFd(cfd)
+    net.closeFd(lfd)
+    cancel.trigger(ch)
+    asyncio.wakeSignal(wfd)
+    doneReqs = down worker
+    assertTrue(doneReqs >= 1)
+}

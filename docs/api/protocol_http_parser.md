@@ -125,6 +125,26 @@ Looks up a matched dynamic route parameter by name, returning a fallback if abse
 
 **Returns:** Matched path parameter or `fallback`.
 
+#### `lastEventId`
+
+```up
+func lastEventId() -> int
+```
+
+Parses the client `Last-Event-ID` header into a non-negative integer sequence number (`0` when absent or invalid).
+
+**Returns:** Parsed `Last-Event-ID` sequence number, or `0`.
+
+#### `acceptsEventStream`
+
+```up
+func acceptsEventStream() -> bool
+```
+
+Returns true if the request `Accept` header permits `text/event-stream` responses.
+
+**Returns:** True when `Accept` contains `text/event-stream` or wildcard `*/*`.
+
 ## Functions
 
 ### `hexDigitValue`

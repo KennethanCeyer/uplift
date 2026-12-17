@@ -100,6 +100,9 @@ class MiddlewarePipeline {
     maxBodyBytes: int
     enableRateLimit: bool
     limiter: RateLimiter
+    excludedPaths: List<str>
+    extraHeaderKeys: List<str>
+    extraHeaderVals: List<str>
     reqCounter: int
     records: List<RequestRecord>
     maxRecords: int
@@ -123,6 +126,9 @@ class MiddlewarePipeline {
         this.maxBodyBytes = 1048576
         this.enableRateLimit = false
         this.limiter = RateLimiter(1000, 1000)
+        this.excludedPaths = List<str>()
+        this.extraHeaderKeys = List<str>()
+        this.extraHeaderVals = List<str>()
         this.reqCounter = 0
         this.records = List<RequestRecord>()
         this.maxRecords = 2048
@@ -202,6 +208,41 @@ class MiddlewarePipeline {
         return this
     }
 
+    ## Configures exact request paths exempted from CSRF and rate-limiting checks (e.g. `["/health", "/ready"]`).
+    ## @param paths List of exempted request paths.
+    ## @returns This MiddlewarePipeline for fluent configuration.
+    func withExcludedPaths(paths: List<str>) -> MiddlewarePipeline {
+        this.excludedPaths = paths
+        return this
+    }
+
+    ## Registers a static response header appended to every response processed by this pipeline.
+    ## @param key Header field name.
+    ## @param val Header field value.
+    ## @returns This MiddlewarePipeline for fluent configuration.
+    func withResponseHeader(key: str, val: str) -> MiddlewarePipeline {
+        if key != "" {
+            this.extraHeaderKeys.push(key)
+            this.extraHeaderVals.push(val)
+        }
+        return this
+    }
+
+    ## Checks whether `reqPath` matches one of the configured excluded bypass paths.
+    ## @param reqPath Normalized request path.
+    ## @returns True if `reqPath` is exempted from CSRF and rate-limiting enforcement.
+    func isPathExcluded(reqPath: str) -> bool {
+        for i in range(len(this.excludedPaths)) {
+            if this.excludedPaths[i] == reqPath { return true }
+        }
+        return false
+    }
+
+    ## Clears all recorded request telemetry entries.
+    func resetTelemetry() -> nil {
+        this.records = List<RequestRecord>()
+    }
+
     ## Executes all pre-handler middleware checks (request ID, security headers, CORS preflight, CSRF, cancellation, body limit, rate limit).
     ## @param ctx Active MiddlewareContext for the request.
     ## @returns True if processing should continue to the route handler, false if aborted.
@@ -218,6 +259,10 @@ class MiddlewarePipeline {
             applySecurityHeaders(ctx.res, this.secConfig)
         }
 
+        for hi in range(len(this.extraHeaderKeys)) {
+            ctx.res.header(this.extraHeaderKeys[hi], this.extraHeaderVals[hi])
+        }
+
         if this.enableCors {
             if applyCors(ctx.req, ctx.res, this.corsConfig) {
                 ctx.aborted = true
@@ -225,7 +270,9 @@ class MiddlewarePipeline {
             }
         }
 
-        if this.enableCsrf && !verifyCsrfRequest(ctx.req, this.csrfCookieName, this.csrfHeaderName) {
+        exempt = this.isPathExcluded(ctx.req.path)
+
+        if this.enableCsrf && !exempt && !verifyCsrfRequest(ctx.req, this.csrfCookieName, this.csrfHeaderName) {
             ctx.abortJson(403, "invalid or missing csrf token")
             return false
         }
@@ -243,7 +290,7 @@ class MiddlewarePipeline {
             return false
         }
 
-        if this.enableRateLimit {
+        if this.enableRateLimit && !exempt {
             effKey = ctx.clientKey
             if this.trustProxy {
                 effKey = resolveClientIp(ctx.req, true, ctx.clientKey)

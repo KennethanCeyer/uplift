@@ -104,6 +104,29 @@ class HttpResponse {
         return this
     }
 
+    ## Configures a `202 Accepted` JSON response body for asynchronous operations.
+    ## @param payload Pre-serialized JSON string.
+    ## @returns This response for fluent chaining.
+    func accepted(payload: str) -> HttpResponse {
+        this.statusCode = 202
+        this.contentTypeVal = "application/json; charset=utf-8"
+        this.body = payload
+        return this
+    }
+
+    ## Configures a `text/event-stream` SSE response payload with `Cache-Control: no-cache` and `X-Accel-Buffering: no`.
+    ## @param payload Wire-formatted SSE frame sequence.
+    ## @returns This response for fluent chaining.
+    func eventStream(payload: str) -> HttpResponse {
+        this.statusCode = 200
+        this.contentTypeVal = "text/event-stream"
+        this.header("Cache-Control", "no-cache")
+        this.header("X-Accel-Buffering", "no")
+        this.body = payload
+        this.isStreaming = true
+        return this
+    }
+
     ## Configures an HTTP redirect response to `location`.
     ## @param location Destination URL or path.
     ## @param code Redirect status code such as 301 or 302.
