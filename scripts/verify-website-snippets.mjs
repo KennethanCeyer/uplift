@@ -238,8 +238,8 @@ async function main() {
   let checkedAssets = 0;
   for (const htmlFile of htmlFiles) {
     const html = fs.readFileSync(htmlFile, "utf8");
-    for (const m of html.matchAll(/(?:href|src)="(\/(?:assets\/[^"]+|favicon[^"]*|apple-touch-icon\.png|og-image\.png))"/g)) {
-      const rel = m[1].replace(/^\/+/, "");
+    for (const m of html.matchAll(/(?:href|src)="(\/(?:assets\/[^"]+|favicon[^"]*|apple-touch-icon\.png[^"]*|og-image\.png[^"]*))"/g)) {
+      const rel = m[1].split(/[?#]/)[0].replace(/^\/+/, "");
       const target = path.join(distDir, rel);
       checkedAssets += 1;
       if (!fs.existsSync(target)) {
