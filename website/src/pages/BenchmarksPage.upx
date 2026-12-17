@@ -18,7 +18,7 @@ export func BenchmarksPage() {
             <BenchmarkChart compact={false} />
 
             <div className="note-box">
-                <strong>Environment & Methodology:</strong> Collected on an isolated ephemeral <strong>GCP n2-standard-8</strong> ({BENCH_ENV.cpu}, {BENCH_ENV.ram}, {BENCH_ENV.os}, OS page caches dropped; <a href={BENCH_ENV.runUrl} target="_blank" rel="noopener noreferrer">run 49936781139</a>). All traffic runs over <code>127.0.0.1</code> loopback in plaintext HTTP/1.1, SSE, WebSocket, and raw TCP with no TLS termination or external database I/O. Every server runs in Release mode with 4 workers, 1 warmup pass, and the true median of 5 consecutive zero-error trials. Because <code>nginx</code> has no application runtime for dynamic JSON, SSE, or WebSocket echo, it serves static fixtures for REST/SSE and uses its TCP <code>stream</code> module for sockets.
+                <strong>Environment & Methodology:</strong> Collected on an isolated ephemeral <strong>GCP n2-standard-8</strong> ({BENCH_ENV.cpu}, {BENCH_ENV.ram}, {BENCH_ENV.os}, OS page caches dropped; <a href={BENCH_ENV.runUrl} target="_blank" rel="noopener noreferrer">run {BENCH_ENV.runId}</a>). All traffic runs over <code>127.0.0.1</code> loopback in plaintext HTTP/1.1, SSE, WebSocket, and raw TCP with no TLS termination or external database I/O. Every server runs in Release mode with 4 workers, 1 warmup pass, and the true median of 5 consecutive zero-error trials. Because <code>nginx</code> has no application runtime for dynamic JSON, SSE, or WebSocket echo, it serves static fixtures for REST/SSE and uses its TCP <code>stream</code> module for sockets.
             </div>
 
             {BENCH_SUITES.map((suite) => <div key={suite.id} style={{ marginTop: "48px" }}>

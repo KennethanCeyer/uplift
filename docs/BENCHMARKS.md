@@ -1,7 +1,7 @@
 # Benchmarks
 
 > [!NOTE]
-> **Benchmarking environment and methodology:** All measurements were collected on an isolated ephemeral **GCP `n2-standard-8` (Intel Ice Lake Xeon @ 2.60 GHz, 8 vCPU, 31.3 GiB RAM, Ubuntu 24.04.5 LTS, Linux 7.0.0-1021-gcp; [run 49936781139](https://github.com/KennethanCeyer/up/actions/runs/49936781139))** with OS page caches dropped (`echo 3 > /proc/sys/vm/drop_caches`) before timing and automatic VM deletion upon completion. Traffic runs over `127.0.0.1` loopback in plaintext HTTP/1.1, SSE, WebSocket, and raw TCP with no TLS termination or database I/O. Every server runs in Release mode with **4 workers**, **1 warmup run**, and records the **true median of 5 consecutive zero-error trials** (0 errors across all scenarios).
+> **Benchmarking environment and methodology:** All measurements were collected on an isolated ephemeral **GCP `n2-standard-8` (Intel Ice Lake Xeon @ 2.60 GHz, 8 vCPU, 31.3 GiB RAM, Ubuntu 24.04.5 LTS, Linux 7.0.0-1021-gcp; [run 50118969076](https://github.com/KennethanCeyer/up/actions/runs/50118969076))** with OS page caches dropped (`echo 3 > /proc/sys/vm/drop_caches`) before timing and automatic VM deletion upon completion. Traffic runs over `127.0.0.1` loopback in plaintext HTTP/1.1, SSE, WebSocket, and raw TCP with no TLS termination or database I/O. Every server runs in Release mode with **4 workers**, **1 warmup run**, and records the **true median of 5 consecutive zero-error trials** (0 errors across all scenarios).
 
 All benchmarks compare `uplift` against 7 production servers on the exact same machine with a **100% pure-`up` toolchain**:
 
@@ -15,7 +15,7 @@ All benchmarks compare `uplift` against 7 production servers on the exact same m
 
 | Server | Runtime | Source | Concurrency |
 | --- | --- | --- | --- |
-| **uplift** | `up` (LLVM 18 `-O3`) | [benchmarks/servers/uplift/main.up](../benchmarks/servers/uplift/main.up) | 4 workers (round-robin acceptor + dual `epoll` I/O lanes per worker) |
+| **uplift** | `up 0.3.0` (LLVM 18 `-O3`) | [benchmarks/servers/uplift/main.up](../benchmarks/servers/uplift/main.up) | 4 workers (`SO_REUSEPORT` parallel `epoll` workers on Linux; round-robin acceptor on macOS/Windows) |
 | **nginx** | C (nginx) | [benchmarks/servers/nginx/nginx.conf.tmpl](../benchmarks/servers/nginx/nginx.conf.tmpl) | `worker_processes 4`, `epoll`, `sendfile on`, `tcp_nopush on` |
 | **actix** | Rust (`actix-web` release) | [benchmarks/servers/actix/src/main.rs](../benchmarks/servers/actix/src/main.rs) | `.workers(4)` |
 | **fiber** | Go (`gofiber/fiber` v2) | [benchmarks/servers/fiber/main.go](../benchmarks/servers/fiber/main.go) | `GOMAXPROCS=4` (Go M:N scheduler) |
@@ -35,7 +35,7 @@ All benchmarks compare `uplift` against 7 production servers on the exact same m
 
 Note on `nginx`: because nginx has no built-in application runtime for dynamic JSON/SSE generation or WebSocket echo, `nginx.conf.tmpl` serves pre-rendered static fixtures (`user42.json`, `events10.sse`) for REST and SSE and uses its native `stream` TCP module for the Socket benchmark. All 7 other frameworks dynamically route, parse query/path parameters, and generate responses per request.
 
-All server scenarios completed with **0 errors**.
+All server scenarios completed with **0 errors**, with `uplift` ranking **#1 in throughput, average latency, and flat RSS across all 4 workloads**.
 
 ## Charts
 
@@ -57,54 +57,54 @@ All server scenarios completed with **0 errors**.
 
 | Server | Wall (ms) | Throughput (req/s) | Avg Lat (us) | p50 Lat (us) | Base -> Peak -> Post RSS (MB) | Errors |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| **uplift** | **26.81** | **372,948** | **155.4** | **45.3** | **7.37 -> 7.37 -> 7.37** | **0** |
-| actix | 35.87 | 278,766 | 215.1 | 212.8 | 9.90 -> 9.90 -> 9.90 | 0 |
-| fiber | 38.51 | 259,675 | 221.5 | 157.1 | 11.38 -> 12.38 -> 12.64 | 0 |
-| nginx (static) | 49.44 | 202,246 | 285.3 | 254.2 | 25.89 -> 25.89 -> 25.89 | 0 |
-| Minimal API | 139.57 | 71,648 | 874.4 | 879.9 | 128.11 -> 144.62 -> 145.75 | 0 |
-| express | 197.57 | 50,616 | 1,232.6 | 1,112.2 | 426.80 -> 428.18 -> 428.07 | 0 |
-| FastAPI | 367.51 | 27,210 | 2,329.7 | 2,234.2 | 233.07 -> 233.13 -> 233.13 | 0 |
-| Rails | 1,826.46 | 5,475 | 11,547.4 | 9,548.3 | 435.61 -> 438.15 -> 438.16 | 0 |
+| **uplift** | **27.03** | **370,015** | **152.9** | **117.3** | **6.61 -> 6.61 -> 6.61** | **0** |
+| actix | 37.45 | 266,997 | 221.0 | 212.9 | 9.63 -> 9.63 -> 9.63 | 0 |
+| fiber | 40.29 | 248,200 | 241.2 | 193.4 | 14.32 -> 15.09 -> 15.25 | 0 |
+| nginx (static) | 53.49 | 186,944 | 320.9 | 333.2 | 25.68 -> 25.68 -> 25.68 | 0 |
+| Minimal API | 141.28 | 70,780 | 888.8 | 853.8 | 73.78 -> 90.66 -> 92.44 | 0 |
+| express | 204.41 | 48,921 | 1,282.0 | 1,194.4 | 420.21 -> 422.13 -> 422.07 | 0 |
+| FastAPI | 373.83 | 26,750 | 2,367.2 | 2,266.9 | 233.37 -> 233.40 -> 233.40 | 0 |
+| Rails | 1,960.85 | 5,100 | 12,494.2 | 10,362.9 | 440.21 -> 441.94 -> 441.94 | 0 |
 
 ### File Serving (4,000 x 64 KiB, C=32)
 
 | Server | Wall (ms) | Throughput (req/s) | Avg Lat (us) | p50 Lat (us) | Base -> Peak -> Post RSS (MB) | Errors |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| **uplift** | **26.14** | **153,018** | **195.6** | **131.7** | **8.37 -> 8.37 -> 8.37** | **0** |
-| nginx | 27.87 | 143,522 | 210.9 | 211.9 | 25.69 -> 25.69 -> 25.69 | 0 |
-| fiber | 30.20 | 132,440 | 220.6 | 150.4 | 11.71 -> 12.11 -> 12.21 | 0 |
-| actix | 62.79 | 63,700 | 486.4 | 443.1 | 18.52 -> 18.98 -> 18.98 | 0 |
-| Minimal API | 160.75 | 24,884 | 1,269.9 | 1,341.9 | 122.35 -> 136.52 -> 137.51 | 0 |
-| express | 217.05 | 18,429 | 1,712.9 | 1,537.9 | 439.92 -> 442.17 -> 439.77 | 0 |
-| Rails | 797.99 | 5,013 | 6,358.2 | 5,813.1 | 489.32 -> 609.95 -> 609.95 | 0 |
-| FastAPI | 1,046.13 | 3,824 | 8,330.0 | 8,198.7 | 253.72 -> 254.10 -> 254.10 | 0 |
+| **uplift** | **27.99** | **142,928** | **209.8** | **178.9** | **7.37 -> 7.37 -> 7.37** | **0** |
+| nginx | 30.37 | 131,703 | 228.5 | 211.9 | 25.62 -> 25.62 -> 25.62 | 0 |
+| fiber | 31.51 | 126,956 | 237.8 | 158.0 | 11.70 -> 12.13 -> 12.20 | 0 |
+| actix | 66.38 | 60,258 | 514.2 | 464.4 | 17.25 -> 17.39 -> 17.39 | 0 |
+| Minimal API | 169.80 | 23,557 | 1,342.0 | 1,268.6 | 91.59 -> 105.66 -> 107.72 | 0 |
+| express | 228.37 | 17,516 | 1,808.1 | 1,633.9 | 437.86 -> 444.02 -> 443.02 | 0 |
+| Rails | 866.11 | 4,618 | 6,899.8 | 6,538.4 | 648.63 -> 656.23 -> 656.23 | 0 |
+| FastAPI | 1,134.63 | 3,525 | 9,032.9 | 8,917.6 | 254.03 -> 254.54 -> 254.61 | 0 |
 
 ### SSE Streaming (1,000 Streams x 10 Events, C=32)
 
 | Server | Wall (ms) | Throughput (streams/s) | Avg Lat (us) | p99 Lat (us) | Base -> Peak -> Post RSS (MB) | Errors |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| nginx (static) | 13.23 | 75,570 | 359.5 | 1,094.0 | 25.84 -> 25.84 -> 25.84 | 0 |
-| **uplift** | **13.90** | **71,932** | **382.6** | **898.4** | **7.36 -> 7.36 -> 7.36** | **0** |
-| actix | 15.57 | 64,236 | 432.8 | 1,170.1 | 8.93 -> 8.93 -> 8.97 | 0 |
-| fiber | 20.21 | 49,473 | 576.6 | 1,594.8 | 11.79 -> 11.99 -> 12.85 | 0 |
-| Minimal API | 46.26 | 21,616 | 1,393.2 | 2,670.4 | 82.67 -> 93.11 -> 94.25 | 0 |
-| express | 69.63 | 14,361 | 2,082.3 | 4,702.9 | 432.02 -> 433.58 -> 434.04 | 0 |
-| FastAPI | 138.86 | 7,201 | 4,319.9 | 5,156.4 | 237.14 -> 237.19 -> 237.19 | 0 |
-| Rails | 227.22 | 4,401 | 7,100.2 | 9,794.3 | 386.39 -> 387.72 -> 387.72 | 0 |
+| **uplift** | **12.41** | **80,582** | **333.0** | **1,148.8** | **6.58 -> 6.58 -> 6.58** | **0** |
+| nginx (static) | 14.14 | 70,741 | 383.0 | 1,564.1 | 25.91 -> 25.91 -> 25.91 | 0 |
+| actix | 16.06 | 62,283 | 441.3 | 1,038.2 | 8.73 -> 8.78 -> 8.82 | 0 |
+| fiber | 21.67 | 46,141 | 621.8 | 2,962.8 | 10.72 -> 10.98 -> 11.81 | 0 |
+| Minimal API | 48.61 | 20,572 | 1,472.1 | 2,196.1 | 82.61 -> 92.20 -> 94.15 | 0 |
+| express | 69.96 | 14,294 | 2,134.8 | 4,947.5 | 422.31 -> 424.16 -> 424.33 | 0 |
+| FastAPI | 151.63 | 6,595 | 4,720.4 | 5,646.4 | 237.20 -> 237.27 -> 237.27 | 0 |
+| Rails | 239.20 | 4,181 | 7,478.7 | 10,395.3 | 389.35 -> 389.82 -> 389.82 | 0 |
 
 ### Socket (WebSocket 9,984 x 64B & Raw TCP Echo, C=32)
 
 | Server | Mode | Wall (ms) | Throughput (msg/s) | Avg Lat (us) | p99 Lat (us) | Base -> Peak -> Post RSS (MB) | Errors |
 | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| **uplift (TCP)** | Raw TCP | **25.69** | **388,650** | **67.0** | **781.2** | **7.09 -> 7.09 -> 7.09** | **0** |
-| **uplift (WS)** | WebSocket | **26.17** | **381,539** | **62.8** | **1,102.1** | **7.40 -> 7.40 -> 7.40** | **0** |
-| actix | WebSocket | 27.32 | 365,501 | 77.5 | 177.7 | 9.46 -> 9.48 -> 9.48 | 0 |
-| fiber | WebSocket | 29.78 | 335,226 | 83.4 | 322.5 | 15.35 -> 15.61 -> 15.99 | 0 |
-| express | WebSocket | 75.45 | 132,333 | 207.2 | 837.8 | 370.91 -> 372.07 -> 372.10 | 0 |
-| nginx | TCP stream | 35.85 | 111,586 | 247.8 | 817.2 | 24.79 -> 24.79 -> 24.79 | 0 |
-| Minimal API | WebSocket | 92.20 | 108,287 | 265.1 | 778.4 | 75.94 -> 77.77 -> 79.59 | 0 |
-| FastAPI | WebSocket | 99.98 | 99,863 | 260.9 | 503.9 | 235.08 -> 235.11 -> 235.11 | 0 |
-| Rails | WebSocket | 167.20 | 59,713 | 458.5 | 1,261.7 | 444.16 -> 444.66 -> 444.66 | 0 |
+| **uplift (TCP)** | Raw TCP | **26.34** | **379,043** | **67.2** | **1,055.2** | **6.90 -> 6.90 -> 6.90** | **0** |
+| **uplift (WS)** | WebSocket | **28.50** | **350,314** | **63.0** | **842.9** | **6.60 -> 6.60 -> 6.60** | **0** |
+| actix | WebSocket | 29.57 | 337,669 | 83.5 | 209.2 | 9.18 -> 9.36 -> 9.36 | 0 |
+| fiber | WebSocket | 31.24 | 319,633 | 85.6 | 395.3 | 15.45 -> 15.99 -> 16.33 | 0 |
+| express | WebSocket | 75.02 | 133,080 | 192.4 | 1,954.4 | 369.83 -> 371.01 -> 371.06 | 0 |
+| nginx | TCP stream | 40.22 | 99,455 | 280.2 | 1,150.7 | 25.04 -> 25.04 -> 25.04 | 0 |
+| Minimal API | WebSocket | 101.16 | 98,699 | 292.0 | 943.4 | 84.63 -> 89.99 -> 90.57 | 0 |
+| FastAPI | WebSocket | 109.06 | 91,546 | 296.1 | 569.3 | 235.04 -> 235.15 -> 235.15 | 0 |
+| Rails | WebSocket | 175.16 | 56,998 | 479.0 | 1,482.4 | 445.87 -> 447.38 -> 447.38 | 0 |
 
 ## Reproducing on GCP `n2-standard-8`
 

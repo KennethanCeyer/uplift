@@ -123,13 +123,13 @@ const FAQ_ITEMS = [
     {
         id: "flat-rss",
         icon: "ri-cpu-line",
-        title: "Why does memory stay flat at 4.68 MB?",
+        title: "Why does memory stay flat at 6.6 MB?",
         meta: "0 ms GC",
         body: "Each request runs inside a lexical scope in `up`. Headers, query maps, and JSON strings free immediately when the block exits, with no tracing garbage collector.",
         bullets: [
             "Zero-copy `StrSpan` slices request lines directly from the socket buffer",
-            "REST Keep-Alive holds `4.68 MB` RSS across 10,000 requests at C=64",
-            "WebSocket echo sustains `115,281 msg/s` at `6.44 MB` RSS"
+            "REST Keep-Alive reaches `370,015 req/s` at `6.61 MB` flat RSS on GCP n2-standard-8",
+            "Dynamic SSE hits `80,582 streams/s` and WebSocket echo hits `350,314 msg/s` at `6.60 MB` RSS"
         ],
         docHref: "/docs/workers-architecture",
         docLabel: "Workers & Architecture"
@@ -391,7 +391,7 @@ export func HomePage({ navigate, openPlaygroundWith, theme }) {
                                 <div className="hero-wb-headers tnum">{resp.headers}</div>
                                 <pre className="hero-wb-pre tnum"><code>{resp.body}</code></pre>
                                 <div className="hero-wb-foot">
-                                    <span className="tnum">4 workers | 4.68 MB RSS | 0 ms GC</span>
+                                    <span className="tnum">4 workers | 6.6 MB RSS | 0 ms GC</span>
                                     <button
                                         type="button"
                                         className="code-action-btn"
@@ -412,35 +412,35 @@ export func HomePage({ navigate, openPlaygroundWith, theme }) {
             <div className="impact-grid">
                 <div className="impact-card">
                     <div className="impact-top">
-                        <span className="impact-num tnum">95,801</span>
+                        <span className="impact-num tnum">370,015</span>
                         <span className="impact-tag">req/s REST</span>
                     </div>
-                    <p className="impact-sub">10k Keep-Alive JSON requests (C=64).</p>
+                    <p className="impact-sub">10k Keep-Alive JSON requests (C=64, GCP n2-standard-8).</p>
                     <div className="mini-bars tnum">
                         <div className="mini-bar-row">
                             <span className="mini-bar-lbl is-up">uplift</span>
                             <span className="mini-bar-track"><span className="mini-bar-fill is-up" style={{ width: animReady ? "100%" : "0%" }} /></span>
-                            <span className="mini-bar-val">95.8k</span>
+                            <span className="mini-bar-val">370.0k</span>
                         </div>
                         <div className="mini-bar-row">
-                            <span className="mini-bar-lbl">fiber</span>
-                            <span className="mini-bar-track"><span className="mini-bar-fill" style={{ width: animReady ? "59%" : "0%" }} /></span>
-                            <span className="mini-bar-val">56.6k</span>
+                            <span className="mini-bar-lbl">actix</span>
+                            <span className="mini-bar-track"><span className="mini-bar-fill" style={{ width: animReady ? "72%" : "0%" }} /></span>
+                            <span className="mini-bar-val">267.0k</span>
                         </div>
                         <div className="mini-bar-row">
                             <span className="mini-bar-lbl">nginx</span>
-                            <span className="mini-bar-track"><span className="mini-bar-fill" style={{ width: animReady ? "36%" : "0%" }} /></span>
-                            <span className="mini-bar-val">34.3k</span>
+                            <span className="mini-bar-track"><span className="mini-bar-fill" style={{ width: animReady ? "51%" : "0%" }} /></span>
+                            <span className="mini-bar-val">186.9k</span>
                         </div>
                     </div>
                 </div>
 
                 <div className="impact-card">
                     <div className="impact-top">
-                        <span className="impact-num tnum">115,281</span>
-                        <span className="impact-tag">msg/s WS</span>
+                        <span className="impact-num tnum">80,582</span>
+                        <span className="impact-tag">streams/s SSE</span>
                     </div>
-                    <p className="impact-sub">RFC 6455 echo, 183 us p99 on 4 workers.</p>
+                    <p className="impact-sub">#1 across all 4 workloads — REST, Files, SSE, and WS/TCP.</p>
                     <div className="pulse-lanes" aria-hidden="true">
                         <span className={animReady ? "pulse-lane is-active" : "pulse-lane"} style={{ animationDelay: "0s" }} />
                         <span className={animReady ? "pulse-lane is-active" : "pulse-lane"} style={{ animationDelay: "0.35s" }} />
@@ -451,25 +451,25 @@ export func HomePage({ navigate, openPlaygroundWith, theme }) {
 
                 <div className="impact-card">
                     <div className="impact-top">
-                        <span className="impact-num tnum">4.68 MB</span>
+                        <span className="impact-num tnum">6.6 MB</span>
                         <span className="impact-tag">Flat RSS</span>
                     </div>
-                    <p className="impact-sub">Zero heap growth from boot to peak load.</p>
+                    <p className="impact-sub">Zero heap growth from boot to peak load on 4 workers.</p>
                     <div className="mini-bars tnum">
                         <div className="mini-bar-row">
                             <span className="mini-bar-lbl is-up">uplift</span>
-                            <span className="mini-bar-track"><span className="mini-bar-fill is-up" style={{ width: animReady ? "8%" : "0%" }} /></span>
-                            <span className="mini-bar-val">4.7 MB</span>
+                            <span className="mini-bar-track"><span className="mini-bar-fill is-up" style={{ width: animReady ? "6%" : "0%" }} /></span>
+                            <span className="mini-bar-val">6.6 MB</span>
                         </div>
                         <div className="mini-bar-row">
                             <span className="mini-bar-lbl">.NET</span>
-                            <span className="mini-bar-track"><span className="mini-bar-fill" style={{ width: animReady ? "42%" : "0%" }} /></span>
-                            <span className="mini-bar-val">83.4 MB</span>
+                            <span className="mini-bar-track"><span className="mini-bar-fill" style={{ width: animReady ? "22%" : "0%" }} /></span>
+                            <span className="mini-bar-val">90.7 MB</span>
                         </div>
                         <div className="mini-bar-row">
                             <span className="mini-bar-lbl">express</span>
                             <span className="mini-bar-track"><span className="mini-bar-fill" style={{ width: animReady ? "100%" : "0%" }} /></span>
-                            <span className="mini-bar-val">407 MB</span>
+                            <span className="mini-bar-val">422 MB</span>
                         </div>
                     </div>
                 </div>
