@@ -18,7 +18,7 @@ export func BenchmarksPage() {
             <BenchmarkChart compact={false} />
 
             <div className="note-box">
-                <strong>Environment & Caveats:</strong> Collected on a shared local development machine ({BENCH_ENV.cpu}, {BENCH_ENV.ram}, {BENCH_ENV.os}), not an isolated bare-metal multi-host runner. All traffic runs over <code>127.0.0.1</code> loopback in plaintext HTTP/1.1, SSE, WebSocket, and raw TCP with no TLS termination or external database I/O. Sub-second scenarios record the fastest zero-error run out of 3 consecutive trials across every server. Because <code>nginx</code> has no application runtime for dynamic JSON, SSE, or WebSocket echo, it serves static fixtures for REST/SSE and uses its TCP <code>stream</code> module for sockets.
+                <strong>Environment & Methodology:</strong> Collected on an isolated ephemeral <strong>GCP n2-standard-8</strong> ({BENCH_ENV.cpu}, {BENCH_ENV.ram}, {BENCH_ENV.os}, OS page caches dropped; <a href={BENCH_ENV.runUrl} target="_blank" rel="noopener noreferrer">run 49936781139</a>). All traffic runs over <code>127.0.0.1</code> loopback in plaintext HTTP/1.1, SSE, WebSocket, and raw TCP with no TLS termination or external database I/O. Every server runs in Release mode with 4 workers, 1 warmup pass, and the true median of 5 consecutive zero-error trials. Because <code>nginx</code> has no application runtime for dynamic JSON, SSE, or WebSocket echo, it serves static fixtures for REST/SSE and uses its TCP <code>stream</code> module for sockets.
             </div>
 
             {BENCH_SUITES.map((suite) => <div key={suite.id} style={{ marginTop: "48px" }}>
@@ -55,14 +55,14 @@ export func BenchmarksPage() {
             </div>)}
 
             <div style={{ marginTop: "48px" }}>
-                <h2 className="section-title" style={{ fontSize: "21px" }}>Reproduce Locally</h2>
+                <h2 className="section-title" style={{ fontSize: "21px" }}>Reproduce on GCP n2-standard-8</h2>
                 <p className="section-lead" style={{ marginBottom: "16px" }}>
                     Every competing server source and the pure-up load generator live under <code>benchmarks/</code> in the uplift repository.
                 </p>
                 <CodeBlock
                     title="shell"
                     lang="bash"
-                    code={`git clone https://github.com/KennethanCeyer/uplift.git\ncd uplift\nup run benchmarks/run_benchmarks.up`}
+                    code={`# Run locally\ngit clone https://github.com/KennethanCeyer/uplift.git\ncd uplift\nup run benchmarks/run_benchmarks.up\n\n# Or dispatch on isolated ephemeral GCP n2-standard-8\ngh workflow run bench-n2-gcp.yml -R KennethanCeyer/up --ref main \\\n  -f suite=repo -f target_repo=uplift -f bench_profile=web-servers`}
                 />
             </div>
         </div>

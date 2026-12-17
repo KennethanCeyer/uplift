@@ -1,15 +1,15 @@
-// Measured benchmark datasets from uplift/docs/BENCHMARKS.md (4 workers each, 0 errors across all scenarios)
+// Measured benchmark datasets from isolated ephemeral GCP n2-standard-8 (Intel Ice Lake) run 49936781139.
 
 export const BENCH_ENV = {
-    cpu: "AMD Ryzen 9 3900X (12-Core / 24-Thread)",
-    ram: "47 GiB RAM",
-    os: "Linux 5.15 WSL2",
-    driver: "Pure-up bench_driver.up (upflow + asyncio epoll multiplexing, /proc RSS polling every 15 ms)",
+    cpu: "Intel Ice Lake Xeon @ 2.60 GHz (8 vCPU, GCP n2-standard-8)",
+    ram: "31.3 GiB RAM",
+    os: "Ubuntu 24.04.5 LTS (Linux 7.0.0-1021-gcp, x86_64)",
+    driver: "Pure-up bench_driver.up (upflow + asyncio epoll multiplexing, /proc RSS polling every 15 ms, 1 warmup + median of 5 trials)",
+    runUrl: "https://github.com/KennethanCeyer/up/actions/runs/49936781139",
     caveats: [
-        "Collected on a shared local development machine, not an isolated bare-metal multi-host runner.",
+        "Collected on an isolated ephemeral GCP n2-standard-8 (Intel Ice Lake) VM with OS page caches dropped before timing and automatic VM deletion upon completion.",
         "Traffic runs over 127.0.0.1 loopback in plaintext HTTP/1.1, SSE, WebSocket, and raw TCP with no TLS termination or external database I/O.",
-        "Background OS activity and virtualization timer ticks can add variance, especially in p99 tail latency. Sub-second runs record the fastest zero-error trial out of 3 consecutive runs for every server.",
-        "Every server runs with 4 workers and 0 errors across all scenarios.",
+        "Every server runs in Release mode with 4 workers, 1 warmup pass, and the true median of 5 consecutive zero-error trials (0 errors across all scenarios).",
         "Because nginx has no application runtime for dynamic JSON, SSE, or WebSocket echo, it serves static fixtures for REST/SSE and uses its TCP stream module for sockets."
     ]
 }
@@ -22,16 +22,16 @@ export const BENCH_SUITES = [
         unitThroughput: "req/s",
         tailKey: "p50",
         tailLabel: "p50 Lat (us)",
-        note: "Parameterized JSON route GET /api/users/42?format=compact over HTTP/1.1 Keep-Alive with 4 workers per server. uplift holds 4.68 MB flat RSS with 0 KB growth.",
+        note: "Parameterized JSON route GET /api/users/42?format=compact over HTTP/1.1 Keep-Alive with 4 workers per server on GCP n2-standard-8. uplift reaches 372,948 req/s (1.34x actix-web, 1.44x Fiber, 1.84x nginx) at 7.37 MB flat RSS.",
         rows: [
-            { server: "uplift", mode: "HTTP/1.1", wallMs: 104.38, throughput: 95801, avgLat: 641.1, tailLat: 93.0, rssBase: 4.68, rssPeak: 4.68, rssPost: 4.68, highlight: true },
-            { server: "fiber", mode: "HTTP/1.1", wallMs: 176.71, throughput: 56589, avgLat: 1016.6, tailLat: 173.4, rssBase: 8.81, rssPeak: 16.41, rssPost: 16.41 },
-            { server: "Minimal API", mode: "HTTP/1.1", wallMs: 252.97, throughput: 39531, avgLat: 1605.2, tailLat: 1508.0, rssBase: 66.16, rssPeak: 83.38, rssPost: 86.57 },
-            { server: "nginx", mode: "Static fixture", wallMs: 291.69, throughput: 34283, avgLat: 1765.2, tailLat: 397.1, rssBase: 14.93, rssPeak: 14.93, rssPost: 14.93 },
-            { server: "actix", mode: "HTTP/1.1", wallMs: 386.24, throughput: 25891, avgLat: 2372.5, tailLat: 430.9, rssBase: 6.04, rssPeak: 6.04, rssPost: 6.04 },
-            { server: "express", mode: "HTTP/1.1", wallMs: 393.03, throughput: 25444, avgLat: 2487.9, tailLat: 2161.9, rssBase: 345.69, rssPeak: 407.32, rssPost: 404.95 },
-            { server: "Rails", mode: "HTTP/1.1", wallMs: 6983.08, throughput: 1432, avgLat: 44567.3, tailLat: 42417.2, rssBase: 263.53, rssPeak: 271.06, rssPost: 271.06 },
-            { server: "FastAPI", mode: "HTTP/1.1", wallMs: 8022.07, throughput: 1247, avgLat: 51200.3, tailLat: 50019.2, rssBase: 217.84, rssPeak: 218.79, rssPost: 218.79 }
+            { server: "uplift", mode: "HTTP/1.1", wallMs: 26.81, throughput: 372948, avgLat: 155.4, tailLat: 45.3, rssBase: 7.37, rssPeak: 7.37, rssPost: 7.37, highlight: true },
+            { server: "actix", mode: "HTTP/1.1", wallMs: 35.87, throughput: 278766, avgLat: 215.1, tailLat: 212.8, rssBase: 9.90, rssPeak: 9.90, rssPost: 9.90 },
+            { server: "fiber", mode: "HTTP/1.1", wallMs: 38.51, throughput: 259675, avgLat: 221.5, tailLat: 157.1, rssBase: 11.38, rssPeak: 12.38, rssPost: 12.64 },
+            { server: "nginx", mode: "Static fixture", wallMs: 49.44, throughput: 202246, avgLat: 285.3, tailLat: 254.2, rssBase: 25.89, rssPeak: 25.89, rssPost: 25.89 },
+            { server: "Minimal API", mode: "HTTP/1.1", wallMs: 139.57, throughput: 71648, avgLat: 874.4, tailLat: 879.9, rssBase: 128.11, rssPeak: 144.62, rssPost: 145.75 },
+            { server: "express", mode: "HTTP/1.1", wallMs: 197.57, throughput: 50616, avgLat: 1232.6, tailLat: 1112.2, rssBase: 426.80, rssPeak: 428.18, rssPost: 428.07 },
+            { server: "FastAPI", mode: "HTTP/1.1", wallMs: 367.51, throughput: 27210, avgLat: 2329.7, tailLat: 2234.2, rssBase: 233.07, rssPeak: 233.13, rssPost: 233.13 },
+            { server: "Rails", mode: "HTTP/1.1", wallMs: 1826.46, throughput: 5475, avgLat: 11547.4, tailLat: 9548.3, rssBase: 435.61, rssPeak: 438.15, rssPost: 438.16 }
         ]
     },
     {
@@ -41,16 +41,16 @@ export const BENCH_SUITES = [
         unitThroughput: "req/s",
         tailKey: "p50",
         tailLabel: "p50 Lat (us)",
-        note: "4,000 Keep-Alive transfers of a 64 KiB binary fixture from Linux tmpfs (256 MiB total). uplift uses kernel sendfile(2) with 11.93 MB flat RSS.",
+        note: "4,000 Keep-Alive transfers of a 64 KiB binary fixture from Linux tmpfs (256 MiB total) on GCP n2-standard-8. uplift delivers 153,018 req/s via kernel sendfile(2) at 8.37 MB flat RSS.",
         rows: [
-            { server: "uplift", mode: "sendfile(2)", wallMs: 108.36, throughput: 36915, avgLat: 769.8, tailLat: 140.8, rssBase: 11.93, rssPeak: 11.93, rssPost: 11.93, highlight: true },
-            { server: "nginx", mode: "sendfile on", wallMs: 181.89, throughput: 21991, avgLat: 1376.7, tailLat: 294.8, rssBase: 14.88, rssPeak: 14.88, rssPost: 14.88 },
-            { server: "Minimal API", mode: "Kestrel", wallMs: 272.25, throughput: 14693, avgLat: 2157.2, tailLat: 1698.7, rssBase: 68.96, rssPeak: 84.70, rssPost: 88.97 },
-            { server: "actix", mode: "actix-files", wallMs: 396.68, throughput: 10084, avgLat: 3039.9, tailLat: 809.6, rssBase: 9.20, rssPeak: 9.62, rssPost: 9.62 },
-            { server: "express", mode: "sendFile", wallMs: 615.47, throughput: 6499, avgLat: 4891.3, tailLat: 4619.9, rssBase: 346.44, rssPeak: 413.38, rssPost: 407.24 },
-            { server: "fiber", mode: "SendFile", wallMs: 687.28, throughput: 5820, avgLat: 4561.6, tailLat: 157.4, rssBase: 10.95, rssPeak: 12.95, rssPost: 12.95 },
-            { server: "Rails", mode: "Rack static", wallMs: 1772.83, throughput: 2256, avgLat: 14136.2, tailLat: 12983.1, rssBase: 265.79, rssPeak: 346.03, rssPost: 346.28 },
-            { server: "FastAPI", mode: "FileResponse", wallMs: 2516.03, throughput: 1590, avgLat: 19987.2, tailLat: 11615.4, rssBase: 218.09, rssPeak: 234.11, rssPost: 234.11 }
+            { server: "uplift", mode: "sendfile(2)", wallMs: 26.14, throughput: 153018, avgLat: 195.6, tailLat: 131.7, rssBase: 8.37, rssPeak: 8.37, rssPost: 8.37, highlight: true },
+            { server: "nginx", mode: "sendfile on", wallMs: 27.87, throughput: 143522, avgLat: 210.9, tailLat: 211.9, rssBase: 25.69, rssPeak: 25.69, rssPost: 25.69 },
+            { server: "fiber", mode: "SendFile", wallMs: 30.20, throughput: 132440, avgLat: 220.6, tailLat: 150.4, rssBase: 11.71, rssPeak: 12.11, rssPost: 12.21 },
+            { server: "actix", mode: "actix-files", wallMs: 62.79, throughput: 63700, avgLat: 486.4, tailLat: 443.1, rssBase: 18.52, rssPeak: 18.98, rssPost: 18.98 },
+            { server: "Minimal API", mode: "Kestrel", wallMs: 160.75, throughput: 24884, avgLat: 1269.9, tailLat: 1341.9, rssBase: 122.35, rssPeak: 136.52, rssPost: 137.51 },
+            { server: "express", mode: "sendFile", wallMs: 217.05, throughput: 18429, avgLat: 1712.9, tailLat: 1537.9, rssBase: 439.92, rssPeak: 442.17, rssPost: 439.77 },
+            { server: "Rails", mode: "Rack static", wallMs: 797.99, throughput: 5013, avgLat: 6358.2, tailLat: 5813.1, rssBase: 489.32, rssPeak: 609.95, rssPost: 609.95 },
+            { server: "FastAPI", mode: "FileResponse", wallMs: 1046.13, throughput: 3824, avgLat: 8330.0, tailLat: 8198.7, rssBase: 253.72, rssPeak: 254.10, rssPost: 254.10 }
         ]
     },
     {
@@ -60,16 +60,16 @@ export const BENCH_SUITES = [
         unitThroughput: "streams/s",
         tailKey: "p99",
         tailLabel: "p99 Lat (us)",
-        note: "1,000 text/event-stream responses of 10 events each (GET /events?count=10). nginx serves a static pre-rendered SSE fixture while all other servers stream dynamically.",
+        note: "1,000 text/event-stream responses of 10 events each (GET /events?count=10). nginx serves a pre-rendered static fixture (75,570 streams/s), while uplift leads all dynamic servers at 71,932 streams/s with 898.4 us p99 and 7.36 MB RSS.",
         rows: [
-            { server: "uplift", mode: "Dynamic SSE", wallMs: 26.82, throughput: 37288, avgLat: 303.7, tailLat: 538.4, rssBase: 6.55, rssPeak: 6.55, rssPost: 6.55, highlight: true },
-            { server: "nginx (static)", mode: "Static fixture", wallMs: 28.18, throughput: 35485, avgLat: 704.0, tailLat: 11793.5, rssBase: 14.65, rssPeak: 14.65, rssPost: 14.65 },
-            { server: "actix", mode: "Dynamic SSE", wallMs: 36.93, throughput: 27076, avgLat: 1066.9, tailLat: 13384.2, rssBase: 5.95, rssPeak: 5.95, rssPost: 5.95 },
-            { server: "fiber", mode: "Dynamic SSE", wallMs: 66.40, throughput: 15061, avgLat: 1557.4, tailLat: 29978.0, rssBase: 18.00, rssPeak: 20.19, rssPost: 20.19 },
-            { server: "Minimal API", mode: "Dynamic SSE", wallMs: 81.82, throughput: 12221, avgLat: 2442.9, tailLat: 10207.6, rssBase: 65.95, rssPeak: 75.88, rssPost: 79.15 },
-            { server: "express", mode: "Dynamic SSE", wallMs: 164.89, throughput: 6065, avgLat: 5110.7, tailLat: 13475.5, rssBase: 335.49, rssPeak: 357.52, rssPost: 358.38 },
-            { server: "FastAPI", mode: "Dynamic SSE", wallMs: 350.49, throughput: 2853, avgLat: 11000.8, tailLat: 35032.1, rssBase: 218.34, rssPeak: 221.73, rssPost: 221.73 },
-            { server: "Rails", mode: "Dynamic SSE", wallMs: 824.26, throughput: 1213, avgLat: 26064.7, tailLat: 52409.0, rssBase: 261.90, rssPeak: 269.99, rssPost: 269.99 }
+            { server: "nginx (static)", mode: "Static fixture", wallMs: 13.23, throughput: 75570, avgLat: 359.5, tailLat: 1094.0, rssBase: 25.84, rssPeak: 25.84, rssPost: 25.84 },
+            { server: "uplift", mode: "Dynamic SSE", wallMs: 13.90, throughput: 71932, avgLat: 382.6, tailLat: 898.4, rssBase: 7.36, rssPeak: 7.36, rssPost: 7.36, highlight: true },
+            { server: "actix", mode: "Dynamic SSE", wallMs: 15.57, throughput: 64236, avgLat: 432.8, tailLat: 1170.1, rssBase: 8.93, rssPeak: 8.93, rssPost: 8.97 },
+            { server: "fiber", mode: "Dynamic SSE", wallMs: 20.21, throughput: 49473, avgLat: 576.6, tailLat: 1594.8, rssBase: 11.79, rssPeak: 11.99, rssPost: 12.85 },
+            { server: "Minimal API", mode: "Dynamic SSE", wallMs: 46.26, throughput: 21616, avgLat: 1393.2, tailLat: 2670.4, rssBase: 82.67, rssPeak: 93.11, rssPost: 94.25 },
+            { server: "express", mode: "Dynamic SSE", wallMs: 69.63, throughput: 14361, avgLat: 2082.3, tailLat: 4702.9, rssBase: 432.02, rssPeak: 433.58, rssPost: 434.04 },
+            { server: "FastAPI", mode: "Dynamic SSE", wallMs: 138.86, throughput: 7201, avgLat: 4319.9, tailLat: 5156.4, rssBase: 237.14, rssPeak: 237.19, rssPost: 237.19 },
+            { server: "Rails", mode: "Dynamic SSE", wallMs: 227.22, throughput: 4401, avgLat: 7100.2, tailLat: 9794.3, rssBase: 386.39, rssPeak: 387.72, rssPost: 387.72 }
         ]
     },
     {
@@ -79,17 +79,17 @@ export const BENCH_SUITES = [
         unitThroughput: "msg/s",
         tailKey: "p99",
         tailLabel: "p99 Lat (us)",
-        note: "9,984 RFC 6455 WebSocket 64-byte echo round-trips (plus uplift Raw TCP echo and nginx 4,000 TCP stream returns). uplift WebSocket delivers 115,281 msg/s with 183.2 us p99 at 6.44 MB RSS.",
+        note: "9,984 RFC 6455 WebSocket 64-byte echo round-trips (plus uplift Raw TCP echo and nginx 4,000 TCP stream returns) on GCP n2-standard-8. uplift achieves 388,650 msg/s (TCP) and 381,539 msg/s (WS) at 7.09-7.40 MB RSS.",
         rows: [
-            { server: "uplift (TCP)", mode: "Raw TCP", wallMs: 85.03, throughput: 117423, avgLat: 127.7, tailLat: 170.4, rssBase: 8.27, rssPeak: 8.27, rssPost: 8.27, highlight: true },
-            { server: "uplift (WS)", mode: "WebSocket", wallMs: 86.61, throughput: 115281, avgLat: 110.1, tailLat: 183.2, rssBase: 6.44, rssPeak: 6.44, rssPost: 6.44, highlight: true },
-            { server: "fiber", mode: "WebSocket", wallMs: 115.24, throughput: 86635, avgLat: 278.4, tailLat: 2185.8, rssBase: 20.00, rssPeak: 20.43, rssPost: 20.20 },
-            { server: "Minimal API", mode: "WebSocket", wallMs: 230.02, throughput: 43405, avgLat: 596.0, tailLat: 2561.1, rssBase: 65.98, rssPeak: 72.47, rssPost: 80.60 },
-            { server: "actix", mode: "WebSocket", wallMs: 292.27, throughput: 34160, avgLat: 604.1, tailLat: 12090.9, rssBase: 5.88, rssPeak: 5.88, rssPost: 5.88 },
-            { server: "express", mode: "WebSocket", wallMs: 342.78, throughput: 29127, avgLat: 884.1, tailLat: 3104.7, rssBase: 340.31, rssPeak: 361.02, rssPost: 361.70 },
-            { server: "FastAPI", mode: "WebSocket", wallMs: 394.19, throughput: 25328, avgLat: 872.0, tailLat: 1754.7, rssBase: 217.71, rssPeak: 219.41, rssPost: 219.41 },
-            { server: "nginx", mode: "TCP stream", wallMs: 166.57, throughput: 24015, avgLat: 1266.9, tailLat: 32887.5, rssBase: 14.96, rssPeak: 14.96, rssPost: 14.96 },
-            { server: "Rails", mode: "WebSocket", wallMs: 717.35, throughput: 13918, avgLat: 1865.6, tailLat: 5643.1, rssBase: 262.35, rssPeak: 272.32, rssPost: 272.80 }
+            { server: "uplift (TCP)", mode: "Raw TCP", wallMs: 25.69, throughput: 388650, avgLat: 67.0, tailLat: 781.2, rssBase: 7.09, rssPeak: 7.09, rssPost: 7.09, highlight: true },
+            { server: "uplift (WS)", mode: "WebSocket", wallMs: 26.17, throughput: 381539, avgLat: 62.8, tailLat: 1102.1, rssBase: 7.40, rssPeak: 7.40, rssPost: 7.40, highlight: true },
+            { server: "actix", mode: "WebSocket", wallMs: 27.32, throughput: 365501, avgLat: 77.5, tailLat: 177.7, rssBase: 9.46, rssPeak: 9.48, rssPost: 9.48 },
+            { server: "fiber", mode: "WebSocket", wallMs: 29.78, throughput: 335226, avgLat: 83.4, tailLat: 322.5, rssBase: 15.35, rssPeak: 15.61, rssPost: 15.99 },
+            { server: "express", mode: "WebSocket", wallMs: 75.45, throughput: 132333, avgLat: 207.2, tailLat: 837.8, rssBase: 370.91, rssPeak: 372.07, rssPost: 372.10 },
+            { server: "nginx", mode: "TCP stream", wallMs: 35.85, throughput: 111586, avgLat: 247.8, tailLat: 817.2, rssBase: 24.79, rssPeak: 24.79, rssPost: 24.79 },
+            { server: "Minimal API", mode: "WebSocket", wallMs: 92.20, throughput: 108287, avgLat: 265.1, tailLat: 778.4, rssBase: 75.94, rssPeak: 77.77, rssPost: 79.59 },
+            { server: "FastAPI", mode: "WebSocket", wallMs: 99.98, throughput: 99863, avgLat: 260.9, tailLat: 503.9, rssBase: 235.08, rssPeak: 235.11, rssPost: 235.11 },
+            { server: "Rails", mode: "WebSocket", wallMs: 167.20, throughput: 59713, avgLat: 458.5, tailLat: 1261.7, rssBase: 444.16, rssPeak: 444.66, rssPost: 444.66 }
         ]
     }
 ]

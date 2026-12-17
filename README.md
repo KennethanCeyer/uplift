@@ -127,7 +127,7 @@ Open `http://127.0.0.1:8080/docs` for the built-in Light/Dark OpenAPI 3.1 explor
 
 ## Benchmarks
 
-4 workers each over `127.0.0.1` loopback with 0 errors across REST, 64 KiB static files, SSE, and WebSocket echo (full methodology, environment caveats, and raw tables in [docs/BENCHMARKS.md](./docs/BENCHMARKS.md) and [benchmarks/](./benchmarks/README.md)):
+Measured on an isolated ephemeral **GCP `n2-standard-8` (Intel Ice Lake Xeon @ 2.60 GHz, 8 vCPU, 31.3 GiB RAM, Ubuntu 24.04.5 LTS, OS page caches dropped; [run 49936781139](https://github.com/KennethanCeyer/up/actions/runs/49936781139))** — 4 workers each in Release mode, 1 warmup + median of 5 zero-error trials over `127.0.0.1` loopback across REST, 64 KiB static files, SSE, and WebSocket echo (full methodology and raw tables in [docs/BENCHMARKS.md](./docs/BENCHMARKS.md) and [benchmarks/](./benchmarks/README.md)):
 
 ![Throughput (RPS)](./docs/assets/bench_throughput_dark.svg#gh-dark-mode-only)
 ![Throughput (RPS)](./docs/assets/bench_throughput_light.svg#gh-light-mode-only)
