@@ -1,6 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
 import { highlightCode } from './CodeBlock.upx'
-import { OpenApiPreview } from './OpenApiPreview.upx'
 
 const INSTALL_CMD = "up pkg add uplift"
 
@@ -9,12 +8,11 @@ const TOUR_CHAPTERS = [
         id: "routes",
         num: "01",
         tab: "Routes & Guards",
-        side: "left",
-        title: "Declarative routes. O(1) dispatch.",
-        summary: "Group handlers with @route.group, guard with @middleware, and recover errors with @interceptor.",
-        kind: "code",
         file: "tasks_api.up",
-        badge: "LLVM switch",
+        badge: "O(1) LLVM switch",
+        title: "Routing, Middleware & Interceptors",
+        summary: "Requests flow deterministically through @route.group, @middleware guards, and @interceptor recovery with zero reflection overhead.",
+        chips: ["@route.group", "@middleware", "@interceptor", "O(1) invokeId"],
         code: `import Context from uplift.app.context
 
 @interceptor("envelope")
@@ -37,109 +35,37 @@ class TasksRoutes {
     func getOne(c: Context) -> nil {
         c.json("{\\"id\\":\\"" + c.param("id") + "\\"}")
     }
-}`,
-        callouts: [
-            {
-                id: "intercept",
-                wx: 0.24, wy: 0.16,
-                badge: "@interceptor",
-                title: "Onion Error Recovery",
-                desc: "Wraps responses in after() and catches handler failures cleanly in onError()."
-            },
-            {
-                id: "group",
-                wx: 0.28, wy: 0.62,
-                badge: "@route.group",
-                title: "Nested Prefixes",
-                desc: "Share path prefixes, auth guards, and rate limits across controllers."
-            },
-            {
-                id: "dispatch",
-                wx: 0.34, wy: 0.80,
-                badge: "O(1) invokeId",
-                title: "Zero Reflection Cost",
-                desc: "Annotations compile into a static LLVM jump table at build time."
-            }
-        ]
+}`
     },
     {
         id: "openapi",
         num: "02",
-        tab: "OpenAPI /docs",
-        side: "right",
-        title: "Interactive /docs built in.",
-        summary: "One .useOpenApi() call serves OpenAPI 3.1.0 JSON and a live Try-It-Out console with zero CDN.",
-        kind: "openapi",
+        tab: "OpenAPI 3.1.0",
         file: "GET /docs",
         badge: "OpenAPI 3.1.0",
-        callouts: [
-            {
-                id: "spec",
-                wx: 0.24, wy: 0.24,
-                badge: "JSON Schema 2020-12",
-                title: "Compiled Spec",
-                desc: "Emits /openapi.json directly from @apiSummary and @apiSchema."
-            },
-            {
-                id: "auth",
-                wx: 0.72, wy: 0.20,
-                badge: "HS256 + OAuth",
-                title: "Built-In Authorize",
-                desc: "Mint demo tokens or paste a Bearer JWT right inside the console."
-            },
-            {
-                id: "try",
-                wx: 0.64, wy: 0.64,
-                badge: "Zero CDN",
-                title: "Live Try-It-Out",
-                desc: "Edit params, fire live requests, and copy cURL without external Swagger assets."
-            }
-        ]
+        title: "Built-In OpenAPI 3.1.0 Console",
+        summary: "One .useOpenApi() call compiles JSON Schema 2020-12 specs and serves a split-pane Try-It-Out console with live response telemetry and zero CDN.",
+        chips: ["JSON Schema 2020-12", "HS256 Authorize", "Live Try-It-Out", "Zero CDN"]
     },
     {
         id: "realtime",
         num: "03",
-        tab: "HTTP/2-3, WS & SSE",
-        side: "left",
-        title: "Multiplexed HTTP/2-3, rooms, and streams.",
-        summary: "RFC 9113 HTTP/2, RFC 9114 HTTP/3, RFC 6455 WsHub, and SseBroker ship natively with leak-free cleanup.",
-        kind: "realtime",
-        file: "H2/H3 + WS /chat + SSE /events",
-        badge: "115k msg/s",
-        callouts: [
-            {
-                id: "hub",
-                wx: 0.22, wy: 0.44,
-                badge: "WsHub",
-                title: "7 Cast Modes",
-                desc: "Unicast, roomcast, roomcastOthers, and broadcast from one zero-copy frame."
-            },
-            {
-                id: "sse",
-                wx: 0.76, wy: 0.46,
-                badge: "Last-Event-ID",
-                title: "SSE Replay & HTTP/2-3",
-                desc: "Multiplexed streams and reconnecting SSE clients resume with zero dropped frames."
-            },
-            {
-                id: "raii",
-                wx: 0.34, wy: 0.84,
-                badge: "with / out {}",
-                title: "Leak-Free Cleanup",
-                desc: "Disconnects remove room memberships automatically on scope exit."
-            }
-        ]
+        tab: "H2/H3 · WS · SSE",
+        file: "H2/H3 + WsHub + SseBroker",
+        badge: "0.50x overview",
+        title: "Native HTTP/2, HTTP/3, WsHub & SseBroker",
+        summary: "Zoom out to inspect multiplexed HTTP/2-3 streams, RFC 6455 room broadcasts, and Last-Event-ID SSE replay running in parallel.",
+        chips: ["RFC 9113 h2c", "RFC 9114 QPACK", "WsHub 115k msg/s", "SseBroker replay"]
     },
     {
         id: "testing",
         num: "04",
-        tab: "Zero-Socket Tests",
-        side: "right",
-        title: "Test routes and JWT in memory.",
-        summary: "Run full HTTP requests, auth scopes, and JSON assertions with TestApp without opening a port.",
-        kind: "code",
+        tab: "Zero-Port TestApp",
         file: "app_test.up",
         badge: "0 sockets",
+        title: "Zero-Port TestApp Verification",
+        summary: "Run full HTTP requests, HS256 JWT scopes, and fluent JSON path assertions directly in memory without binding a TCP port.",
+        chips: ["TestApp(app)", ".withJwt()", "0 sockets", "Fluent asserts"],
         code: `import mock
 import UpliftApp from uplift.app.app
 import JwtConfig, JwtService from uplift.security.jwt
@@ -159,45 +85,63 @@ test "in-process routes and JWT auth" {
             .assertOk()
             .assertJsonPathStr("sub", "user:ada")
     }
-}`,
-        callouts: [
-            {
-                id: "mem",
-                wx: 0.30, wy: 0.48,
-                badge: "TestApp(app)",
-                title: "Zero Port Binding",
-                desc: "Dispatches straight through AppEngine in sub-millisecond unit tests."
-            },
-            {
-                id: "jwt",
-                wx: 0.36, wy: 0.68,
-                badge: ".withJwt()",
-                title: "Signed Test Tokens",
-                desc: "Mints real HS256 Bearer headers with custom subjects and scopes."
-            },
-            {
-                id: "assert",
-                wx: 0.44, wy: 0.80,
-                badge: "Fluent Asserts",
-                title: "JSON Path Checks",
-                desc: "Chain status, header, and nested JSON assertions cleanly."
-            }
-        ]
+}`
     }
 ]
 
-const BANDS = [
-    { enterStart: 0.08, dwellStart: 0.16, dwellEnd: 0.27, exitEnd: 0.35, tx: -228, ry: 13.5 },
-    { enterStart: 0.27, dwellStart: 0.36, dwellEnd: 0.47, exitEnd: 0.55, tx: 228,  ry: -13.5 },
-    { enterStart: 0.47, dwellStart: 0.56, dwellEnd: 0.67, exitEnd: 0.75, tx: -228, ry: 13.5 },
-    { enterStart: 0.67, dwellStart: 0.76, dwellEnd: 0.87, exitEnd: 0.94, tx: 228,  ry: -13.5 }
+const OPENAPI_LIVE_OPS = [
+    {
+        id: "tasks_get",
+        method: "GET",
+        path: "/api/v1/tasks/42",
+        schemaName: "TaskDto",
+        fields: [
+            { name: "ok", type: "bool", req: true },
+            { name: "data.id", type: "str", req: true },
+            { name: "data.status", type: "enum", req: true },
+            { name: "data.workers", type: "int", req: false }
+        ],
+        status: "200 OK",
+        baseUs: 93,
+        body: `{\n  "ok": true,\n  "data": {\n    "id": "42",\n    "status": "open",\n    "workers": 4\n  }\n}`
+    },
+    {
+        id: "auth_me",
+        method: "GET",
+        path: "/api/me",
+        schemaName: "PrincipalDto",
+        fields: [
+            { name: "sub", type: "str", req: true },
+            { name: "scope", type: "str[]", req: true },
+            { name: "alg", type: "HS256", req: true },
+            { name: "verified", type: "bool", req: true }
+        ],
+        status: "200 OK",
+        baseUs: 108,
+        body: `{\n  "sub": "user:ada",\n  "scope": ["read"],\n  "alg": "HS256",\n  "verified": true\n}`
+    },
+    {
+        id: "echo_post",
+        method: "POST",
+        path: "/api/echo",
+        schemaName: "EchoPayloadDto",
+        fields: [
+            { name: "hello", type: "str", req: true },
+            { name: "allocBytes", type: "int", req: true },
+            { name: "gcPauseMs", type: "int", req: true }
+        ],
+        status: "200 OK",
+        baseUs: 84,
+        body: `{\n  "hello": "uplift",\n  "allocBytes": 0,\n  "gcPauseMs": 0\n}`
+    }
 ]
 
-const STAGE_W = 1120
-const STAGE_H = 540
-const WIN_W = 600
-const WIN_H = 380
-const PERSPECTIVE = 1600
+const TEST_ASSERTIONS = [
+    { id: "a1", label: "GET /api/me (unauthenticated)", expect: "401 Unauthorized", us: "18 us" },
+    { id: "a2", label: ".withJwt(jwt, \"user:ada\", \"read\")", expect: "HS256 Bearer", us: "24 us" },
+    { id: "a3", label: "GET /api/me (verified principal)", expect: "200 OK", us: "41 us" },
+    { id: "a4", label: ".assertJsonPathStr(\"sub\", \"user:ada\")", expect: "matched", us: "9 us" }
+]
 
 func clamp01(v) {
     if v < 0 { return 0 }
@@ -205,296 +149,851 @@ func clamp01(v) {
     return v
 }
 
-func smoothstep(a, b, x) {
-    const t = clamp01((x - a) / (b - a))
-    return t * t * (3 - 2 * t)
+func stepDampedProgress(current, target, dt, smoothing, maxSpeed) {
+    const delta = target - current
+    if Math.abs(delta) < 0.0005 { return target }
+    const factor = 1 - Math.exp(-smoothing * dt)
+    const rawStep = delta * factor
+    const limit = maxSpeed * dt
+    const step = rawStep > limit ? limit : (rawStep < -limit ? -limit : rawStep)
+    return current + step
 }
 
-func easeOutQuart(t) {
-    const u = 1 - clamp01(t)
-    return 1 - u * u * u * u
-}
-
-func lerp(a, b, t) {
-    return a + (b - a) * t
-}
-
-func evaluateStage(p, reducedMotion) {
-    if reducedMotion {
-        const idx = Math.min(TOUR_CHAPTERS.length - 1, Math.floor(p * TOUR_CHAPTERS.length * 0.9999))
-        const isFinale = p >= 0.91
-        const weights = TOUR_CHAPTERS.map((_, i) => (isFinale ? (i === 0 ? 1 : 0) : (i === idx ? 1 : 0)))
+func getCanvasPalette(isDark) {
+    if isDark {
         return {
-            tx: 0, ty: isFinale ? -48 : 0, tz: 0, rx: 0, ry: 0, sc: isFinale ? 0.80 : 1,
-            shadow: 0,
-            introAlpha: p < 0.08 ? 1 : 0,
-            finaleAlpha: isFinale ? 1 : 0,
-            settleRing: 0,
-            activeChapter: idx,
-            panelAlpha: isFinale ? 0 : 1,
-            panelSide: TOUR_CHAPTERS[idx].side === "left" ? "right" : "left",
-            lineProgress: isFinale ? 0 : 1,
-            viewWeights: weights
+            bg: "#0f0f10",
+            surface: "#151517",
+            border: "#3f3f46",
+            grid: "#262626",
+            fg: "#ffffff",
+            muted: "#a1a1aa",
+            subtle: "#71717a",
+            fillSoft: "rgba(255, 255, 255, 0.08)",
+            fillMid: "rgba(255, 255, 255, 0.22)"
+        }
+    }
+    return {
+        bg: "#fafafa",
+        surface: "#ffffff",
+        border: "#d4d4d8",
+        grid: "#eaeaea",
+        fg: "#101216",
+        muted: "#52525b",
+        subtle: "#71717a",
+        fillSoft: "rgba(16, 18, 22, 0.06)",
+        fillMid: "rgba(16, 18, 22, 0.18)"
+    }
+}
+
+func drawRoundRect(ctx, x, y, w, h, r) {
+    const rad = Math.min(r, w * 0.5, h * 0.5)
+    ctx.beginPath()
+    ctx.moveTo(x + rad, y)
+    ctx.lineTo(x + w - rad, y)
+    ctx.quadraticCurveTo(x + w, y, x + w, y + rad)
+    ctx.lineTo(x + w, y + h - rad)
+    ctx.quadraticCurveTo(x + w, y + h, x + w - rad, y + h)
+    ctx.lineTo(x + rad, y + h)
+    ctx.quadraticCurveTo(x, y + h, x, y + h - rad)
+    ctx.lineTo(x, y + rad)
+    ctx.quadraticCurveTo(x, y, x + rad, y)
+    ctx.closePath()
+}
+
+func drawRoutesScene(ctx, w, h, t, pal) {
+    ctx.fillStyle = pal.bg
+    ctx.fillRect(0, 0, w, h)
+
+    // Subtle monochrome dot grid
+    ctx.fillStyle = pal.grid
+    for (let gx = 16; gx < w; gx = gx + 24) {
+        for (let gy = 14; gy < h; gy = gy + 24) {
+            ctx.fillRect(gx, gy, 1, 1)
         }
     }
 
-    let tx = 0
-    let ty = 0
-    let tz = 0
-    let rx = 0
-    let ry = 0
-    let sc = 1
-    let shadow = 0
-    const viewWeights = [0, 0, 0, 0]
+    const padX = Math.max(16, w * 0.035)
+    const nodes = [
+        { label: "@route.group", sub: "/api/v1/tasks" },
+        { label: "@middleware", sub: "auth guard" },
+        { label: "@interceptor", sub: "envelope" },
+        { label: "getOne(c)", sub: "O(1) invokeId" }
+    ]
+    const count = nodes.length
+    const gap = Math.max(12, w * 0.028)
+    const nodeW = Math.min(136, (w - padX * 2 - gap * (count - 1)) / count)
+    const nodeH = Math.min(54, h * 0.42)
+    const totalW = nodeW * count + gap * (count - 1)
+    const startX = (w - totalW) * 0.5
+    const topY = Math.max(24, (h - nodeH) * 0.44)
+    const railTopY = topY + nodeH * 0.35
+    const railBotY = topY + nodeH + Math.min(24, h * 0.18)
 
-    if p < BANDS[0].enterStart {
-        viewWeights[0] = 1
-    } else if p < BANDS[0].dwellStart {
-        const t = smoothstep(BANDS[0].enterStart, BANDS[0].dwellStart, p)
-        tx = lerp(0, BANDS[0].tx, t)
-        ty = lerp(0, -4, t)
-        tz = lerp(0, 26, t)
-        rx = lerp(0, 2.8, t)
-        ry = lerp(0, BANDS[0].ry, t)
-        sc = lerp(1.0, 0.89, t)
-        shadow = Math.pow(t, 1.15)
-        viewWeights[0] = 1
-    } else if p < BANDS[3].dwellEnd {
-        let handled = false
-        for (let i = 0; i < BANDS.length; i = i + 1) {
-            const b = BANDS[i]
-            if p >= b.dwellStart && p <= b.dwellEnd {
-                const dt = clamp01((p - b.dwellStart) / (b.dwellEnd - b.dwellStart))
-                const micro = Math.sin(dt * Math.PI)
-                tx = b.tx
-                ty = -4 - micro * 3
-                tz = 26 + micro * 6
-                rx = 2.8 + micro * 0.5
-                ry = b.ry + (b.ry > 0 ? -0.8 : 0.8) * dt
-                sc = 0.89 + micro * 0.008
-                shadow = 1.0 + micro * 0.08
-                viewWeights[i] = 1
-                handled = true
-                break
-            }
-            if i < BANDS.length - 1 {
-                const next = BANDS[i + 1]
-                if p > b.dwellEnd && p < next.dwellStart {
-                    const t = smoothstep(b.dwellEnd, next.dwellStart, p)
-                    const arc = Math.sin(t * Math.PI)
-                    tx = lerp(b.tx, next.tx, t)
-                    ty = -4 - arc * 10
-                    tz = 26 + arc * 30
-                    rx = 2.8 + arc * 2.6
-                    ry = lerp(b.ry, next.ry, t)
-                    sc = 0.89 + arc * 0.025
-                    shadow = 1.0 + arc * 0.25
-                    const dissolve = smoothstep(0.14, 0.86, t)
-                    viewWeights[i] = 1 - dissolve
-                    viewWeights[i + 1] = dissolve
-                    handled = true
-                    break
-                }
-            }
-        }
-        if !handled {
-            viewWeights[3] = 1
-        }
+    // Header telemetry label
+    ctx.font = "600 10px 'Roboto Mono', monospace"
+    ctx.fillStyle = pal.subtle
+    ctx.textAlign = "left"
+    ctx.fillText("PACKET TRACE  REQ -> PIPELINE -> RES", padX, 15)
+    ctx.textAlign = "right"
+    ctx.fillText("0 ALLOC · 93 us", w - padX, 15)
+
+    // Ingress rail lines between nodes
+    ctx.strokeStyle = pal.border
+    ctx.lineWidth = 1.25
+    for (let i = 0; i < count - 1; i = i + 1) {
+        const x1 = startX + i * (nodeW + gap) + nodeW
+        const x2 = startX + (i + 1) * (nodeW + gap)
+        ctx.beginPath()
+        ctx.moveTo(x1, railTopY)
+        ctx.lineTo(x2, railTopY)
+        ctx.stroke()
+    }
+
+    // Unwind return rail underneath
+    const firstMidX = startX + nodeW * 0.5
+    const lastMidX = startX + (count - 1) * (nodeW + gap) + nodeW * 0.5
+    ctx.beginPath()
+    ctx.setLineDash([4, 4])
+    ctx.moveTo(lastMidX, topY + nodeH)
+    ctx.lineTo(lastMidX, railBotY)
+    ctx.lineTo(firstMidX, railBotY)
+    ctx.lineTo(firstMidX, topY + nodeH)
+    ctx.stroke()
+    ctx.setLineDash([])
+
+    // Compute cycle position (0..1: 0..0.58 forward ingress, 0.58..1.0 unwind return)
+    const cycle = (t * 0.32) % 1
+    let activeNode = -1
+    let pktX = startX
+    let pktY = railTopY
+    let isUnwind = false
+
+    if cycle < 0.58 {
+        const f = cycle / 0.58
+        pktX = startX + f * totalW
+        pktY = railTopY
+        activeNode = Math.min(count - 1, Math.floor(f * count))
     } else {
-        const landT = clamp01((p - BANDS[3].dwellEnd) / (0.955 - BANDS[3].dwellEnd))
-        const ease = easeOutQuart(landT)
-        const arc = Math.sin(landT * Math.PI)
-        tx = lerp(BANDS[3].tx, 0, ease)
-        ty = lerp(-4, -84, ease) - arc * 10
-        tz = lerp(26, 0, ease) + arc * 18
-        rx = lerp(2.8, 0, ease)
-        ry = lerp(BANDS[3].ry, 0, ease)
-        sc = lerp(0.89, 0.72, ease)
-        shadow = Math.pow(1 - ease, 1.45)
-
-        const backToHero = smoothstep(0.08, 0.72, landT)
-        viewWeights[3] = 1 - backToHero
-        viewWeights[0] = backToHero
+        const u = (cycle - 0.58) / 0.42
+        isUnwind = true
+        pktX = lastMidX - u * (lastMidX - firstMidX)
+        pktY = railBotY
+        activeNode = Math.max(0, count - 1 - Math.floor(u * count))
     }
 
-    const introAlpha = 1 - smoothstep(0.035, 0.10, p)
-    const finaleAlpha = smoothstep(0.915, 0.975, p)
-    const settleRing = Math.sin(smoothstep(0.92, 0.985, p) * Math.PI)
+    // Draw nodes
+    for (let i = 0; i < count; i = i + 1) {
+        const nx = startX + i * (nodeW + gap)
+        const isLit = i === activeNode
+        drawRoundRect(ctx, nx, topY, nodeW, nodeH, 6)
+        ctx.fillStyle = isLit ? pal.fillSoft : pal.surface
+        ctx.fill()
+        ctx.strokeStyle = isLit ? pal.fg : pal.border
+        ctx.lineWidth = isLit ? 1.5 : 1
+        ctx.stroke()
 
-    let activeChapter = 0
-    let panelAlpha = 0
-    let lineProgress = 0
-    for (let i = 0; i < BANDS.length; i = i + 1) {
-        const b = BANDS[i]
-        const winIn = smoothstep(b.enterStart + 0.04, b.dwellStart + 0.018, p)
-        const winOut = 1 - smoothstep(b.dwellEnd - 0.015, b.exitEnd - 0.025, p)
-        const alpha = winIn * winOut
-        if alpha > panelAlpha {
-            panelAlpha = alpha
-            activeChapter = i
-            const lIn = smoothstep(b.dwellStart - 0.01, b.dwellStart + 0.035, p)
-            const lOut = 1 - smoothstep(b.dwellEnd - 0.018, b.dwellEnd + 0.015, p)
-            lineProgress = lIn * lOut
+        // Active status dot
+        ctx.beginPath()
+        ctx.arc(nx + nodeW - 10, topY + 11, isLit ? 3 : 2, 0, Math.PI * 2)
+        ctx.fillStyle = isLit ? pal.fg : pal.border
+        ctx.fill()
+
+        ctx.textAlign = "left"
+        ctx.font = "600 11px 'Roboto Mono', monospace"
+        ctx.fillStyle = isLit ? pal.fg : pal.muted
+        ctx.fillText(nodes[i].label, nx + 10, topY + 22)
+
+        ctx.font = "400 10px 'Roboto Mono', monospace"
+        ctx.fillStyle = pal.subtle
+        ctx.fillText(nodes[i].sub, nx + 10, topY + 39)
+    }
+
+    // Unwind label
+    ctx.textAlign = "center"
+    ctx.font = "500 9.5px 'Roboto Mono', monospace"
+    ctx.fillStyle = isUnwind ? pal.fg : pal.subtle
+    ctx.fillText(isUnwind ? "<- after() envelope · 200 OK" : "unwind path · after() / onError()", w * 0.5, railBotY + 13)
+
+    // Draw animated monochrome packet pulse + trail
+    const trailDir = isUnwind ? 1 : -1
+    for (let k = 3; k >= 1; k = k - 1) {
+        ctx.beginPath()
+        ctx.arc(pktX + trailDir * k * 7, pktY, Math.max(1.5, 4 - k * 0.7), 0, Math.PI * 2)
+        ctx.fillStyle = pal.fillMid
+        ctx.fill()
+    }
+    ctx.beginPath()
+    ctx.arc(pktX, pktY, 4.2, 0, Math.PI * 2)
+    ctx.fillStyle = pal.fg
+    ctx.fill()
+}
+
+func drawOpenApiScene(ctx, w, h, t, pal, pulseNonce) {
+    ctx.fillStyle = pal.bg
+    ctx.fillRect(0, 0, w, h)
+
+    const pad = 12
+    const splitX = Math.max(118, w * 0.36)
+
+    // Left: Wire pulse rail
+    ctx.font = "600 9.5px 'Roboto Mono', monospace"
+    ctx.fillStyle = pal.subtle
+    ctx.textAlign = "left"
+    ctx.fillText("LIVE WIRE", pad, 14)
+
+    const railY = h * 0.58
+    const rStart = pad + 4
+    const rEnd = splitX - 16
+    ctx.strokeStyle = pal.border
+    ctx.lineWidth = 1.2
+    ctx.beginPath()
+    ctx.moveTo(rStart, railY)
+    ctx.lineTo(rEnd, railY)
+    ctx.stroke()
+
+    ctx.beginPath()
+    ctx.arc(rStart, railY, 3, 0, Math.PI * 2)
+    ctx.arc(rEnd, railY, 3, 0, Math.PI * 2)
+    ctx.fillStyle = pal.fg
+    ctx.fill()
+
+    const phase = (t * 0.85 + pulseNonce * 0.37) % 1
+    const px = rStart + phase * (rEnd - rStart)
+    ctx.fillStyle = pal.fg
+    ctx.fillRect(px - 7, railY - 2, 14, 4)
+
+    ctx.font = "400 9.5px 'Roboto Mono', monospace"
+    ctx.fillStyle = pal.muted
+    ctx.fillText("REQ", rStart, railY + 16)
+    ctx.textAlign = "right"
+    ctx.fillText("200", rEnd, railY + 16)
+
+    // Vertical divider
+    ctx.strokeStyle = pal.grid
+    ctx.lineWidth = 1
+    ctx.beginPath()
+    ctx.moveTo(splitX, 8)
+    ctx.lineTo(splitX, h - 8)
+    ctx.stroke()
+
+    // Right: Monochrome latency bar telemetry
+    const chartX = splitX + 14
+    const chartW = w - chartX - pad
+    const baseLine = h - 14
+    const maxBarH = Math.max(20, h - 32)
+
+    ctx.textAlign = "left"
+    ctx.font = "600 9.5px 'Roboto Mono', monospace"
+    ctx.fillStyle = pal.subtle
+    ctx.fillText("LATENCY DISTRIBUTION (us)", chartX, 14)
+
+    ctx.strokeStyle = pal.grid
+    ctx.beginPath()
+    ctx.moveTo(chartX, baseLine)
+    ctx.lineTo(chartX + chartW, baseLine)
+    ctx.stroke()
+
+    const bars = 24
+    const step = chartW / bars
+    const bw = Math.max(2, step - 3)
+    const tick = Math.floor(t * 2.5) + pulseNonce
+    for (let i = 0; i < bars; i = i + 1) {
+        const seed = Math.sin((i + tick) * 1.35) * 0.5 + 0.5
+        const seed2 = Math.cos((i + tick) * 0.62) * 0.5 + 0.5
+        const norm = 0.25 + (seed * 0.45 + seed2 * 0.25)
+        const bh = Math.max(4, norm * maxBarH)
+        const isLatest = i === bars - 1
+        ctx.fillStyle = isLatest ? pal.fg : pal.border
+        ctx.fillRect(chartX + i * step, baseLine - bh, bw, bh)
+    }
+}
+
+func drawMultiStreamScene(ctx, w, h, t, pal) {
+    ctx.fillStyle = pal.bg
+    ctx.fillRect(0, 0, w, h)
+
+    // Subtle background grid
+    ctx.strokeStyle = pal.grid
+    ctx.lineWidth = 1
+    const cols = 3
+    const colW = w / cols
+    for (let c = 1; c < cols; c = c + 1) {
+        ctx.beginPath()
+        ctx.moveTo(c * colW, 12)
+        ctx.lineTo(c * colW, h - 12)
+        ctx.stroke()
+    }
+
+    // Column 1: HTTP/2 & HTTP/3 Multiplexed Stream Lanes
+    const p1 = 22
+    const c1W = colW - p1 * 2
+    ctx.textAlign = "left"
+    ctx.font = "600 18px 'Roboto Mono', monospace"
+    ctx.fillStyle = pal.fg
+    ctx.fillText("H2/H3 STREAM MULTIPLEXER", p1, 34)
+
+    const streamIds = ["#1", "#3", "#5", "#7"]
+    const laneTop = 64
+    const laneGap = (h - 94) / 4
+    for (let i = 0; i < 4; i = i + 1) {
+        const ly = laneTop + i * laneGap
+        ctx.font = "600 16px 'Roboto Mono', monospace"
+        ctx.fillStyle = pal.muted
+        ctx.fillText(streamIds[i], p1, ly + 6)
+
+        const rx = p1 + 42
+        const rw = c1W - 42
+        ctx.strokeStyle = pal.border
+        ctx.lineWidth = 2
+        ctx.beginPath()
+        ctx.moveTo(rx, ly)
+        ctx.lineTo(rx + rw, ly)
+        ctx.stroke()
+
+        // Two interleaved packets per stream
+        for (let k = 0; k < 2; k = k + 1) {
+            const prog = (t * (0.34 + i * 0.05) + i * 0.21 + k * 0.5) % 1
+            const px = rx + prog * (rw - 44)
+            drawRoundRect(ctx, px, ly - 9, 44, 18, 4)
+            ctx.fillStyle = k === 0 ? pal.fg : pal.surface
+            ctx.fill()
+            ctx.strokeStyle = pal.fg
+            ctx.lineWidth = 1.5
+            ctx.stroke()
         }
     }
 
-    const panelSide = TOUR_CHAPTERS[activeChapter].side === "left" ? "right" : "left"
+    // Column 2: WsHub Fan-Out Broadcast
+    const c2X = colW + p1
+    const c2W = colW - p1 * 2
+    ctx.textAlign = "left"
+    ctx.font = "600 18px 'Roboto Mono', monospace"
+    ctx.fillStyle = pal.fg
+    ctx.fillText("WSHUB ROOMCAST (#lobby)", c2X, 34)
 
-    return {
-        tx: tx,
-        ty: ty,
-        tz: tz,
-        rx: rx,
-        ry: ry,
-        sc: sc,
-        shadow: shadow,
-        introAlpha: introAlpha,
-        finaleAlpha: finaleAlpha,
-        settleRing: settleRing,
-        activeChapter: activeChapter,
-        panelAlpha: panelAlpha,
-        panelSide: panelSide,
-        lineProgress: lineProgress,
-        viewWeights: viewWeights
+    const hubX = c2X + 12
+    const hubY = h * 0.54 - 36
+    const hubW = 104
+    const hubH = 72
+    drawRoundRect(ctx, hubX, hubY, hubW, hubH, 8)
+    ctx.fillStyle = pal.surface
+    ctx.fill()
+    ctx.strokeStyle = pal.fg
+    ctx.lineWidth = 2
+    ctx.stroke()
+    ctx.font = "700 17px 'Roboto Mono', monospace"
+    ctx.fillStyle = pal.fg
+    ctx.fillText("WsHub", hubX + 18, hubY + 32)
+    ctx.font = "400 14px 'Roboto Mono', monospace"
+    ctx.fillStyle = pal.muted
+    ctx.fillText("3 peers", hubX + 18, hubY + 54)
+
+    const peers = ["peer:ada", "peer:lin", "peer:kai"]
+    const peerX = c2X + c2W - 122
+    const peerW = 114
+    const peerH = 44
+    for (let i = 0; i < 3; i = i + 1) {
+        const py = 64 + i * ((h - 110) / 2.2)
+        const startX = hubX + hubW
+        const startY = hubY + hubH * 0.5
+        const endX = peerX
+        const endY = py + peerH * 0.5
+        const midX = (startX + endX) * 0.5
+
+        ctx.strokeStyle = pal.border
+        ctx.lineWidth = 2
+        ctx.beginPath()
+        ctx.moveTo(startX, startY)
+        ctx.bezierCurveTo(midX, startY, midX, endY, endX, endY)
+        ctx.stroke()
+
+        // Traveling broadcast pulse
+        const pt = (t * 0.55 + i * 0.08) % 1
+        const u = 1 - pt
+        const bx = u * u * u * startX + 3 * u * u * pt * midX + 3 * u * pt * pt * midX + pt * pt * pt * endX
+        const by = u * u * u * startY + 3 * u * u * pt * startY + 3 * u * pt * pt * endY + pt * pt * pt * endY
+        ctx.beginPath()
+        ctx.arc(bx, by, 6.5, 0, Math.PI * 2)
+        ctx.fillStyle = pal.fg
+        ctx.fill()
+
+        drawRoundRect(ctx, peerX, py, peerW, peerH, 6)
+        ctx.fillStyle = pt > 0.85 ? pal.fillSoft : pal.surface
+        ctx.fill()
+        ctx.strokeStyle = pt > 0.85 ? pal.fg : pal.border
+        ctx.lineWidth = pt > 0.85 ? 2 : 1.5
+        ctx.stroke()
+        ctx.font = "600 15px 'Roboto Mono', monospace"
+        ctx.fillStyle = pal.fg
+        ctx.fillText(peers[i], peerX + 14, py + 27)
     }
+
+    // Column 3: SseBroker Monotonic Replay Stream
+    const c3X = colW * 2 + p1
+    const c3W = colW - p1 * 2
+    ctx.textAlign = "left"
+    ctx.font = "600 18px 'Roboto Mono', monospace"
+    ctx.fillStyle = pal.fg
+    ctx.fillText("SSEBROKER REPLAY (orders)", c3X, 34)
+
+    const trackY = h * 0.55
+    ctx.strokeStyle = pal.border
+    ctx.lineWidth = 2
+    ctx.beginPath()
+    ctx.moveTo(c3X, trackY)
+    ctx.lineTo(c3X + c3W, trackY)
+    ctx.stroke()
+
+    const slots = 4
+    const slotW = (c3W - 36) / slots
+    const shift = (t * 0.45) % 1
+    for (let i = 0; i < slots; i = i + 1) {
+        const sx = c3X + i * (slotW + 12) + shift * 14
+        const isHead = i === slots - 1
+        drawRoundRect(ctx, sx, trackY - 34, slotW - 4, 68, 6)
+        ctx.fillStyle = isHead ? pal.fillSoft : pal.surface
+        ctx.fill()
+        ctx.strokeStyle = isHead ? pal.fg : pal.border
+        ctx.lineWidth = isHead ? 2 : 1.5
+        ctx.stroke()
+
+        ctx.font = "700 15px 'Roboto Mono', monospace"
+        ctx.fillStyle = pal.fg
+        ctx.fillText("id:" + (39 + i), sx + 10, trackY - 8)
+        ctx.font = "400 13px 'Roboto Mono', monospace"
+        ctx.fillStyle = pal.muted
+        ctx.fillText("ord_" + (39 + i), sx + 10, trackY + 18)
+    }
+
+    ctx.font = "500 14px 'Roboto Mono', monospace"
+    ctx.fillStyle = pal.subtle
+    ctx.fillText("Last-Event-ID cursor -> 0 dropped events", c3X, h - 24)
 }
 
-func projectWindowPoint(wx, wy, st) {
-    const lx0 = (wx - 0.5) * WIN_W * st.sc
-    const ly0 = (wy - 0.5) * WIN_H * st.sc
-    const radY = (st.ry * Math.PI) / 180
-    const radX = (st.rx * Math.PI) / 180
-    const cy = Math.cos(radY)
-    const sy = Math.sin(radY)
-    const cx = Math.cos(radX)
-    const sx = Math.sin(radX)
+func drawTestingScene(ctx, w, h, t, pal) {
+    ctx.fillStyle = pal.bg
+    ctx.fillRect(0, 0, w, h)
 
-    const x1 = lx0 * cy
-    const z1 = -lx0 * sy
-    const y2 = ly0 * cx - z1 * sx
-    const z2 = ly0 * sx + z1 * cx + st.tz
+    const pad = 14
+    ctx.textAlign = "left"
+    ctx.font = "600 9.5px 'Roboto Mono', monospace"
+    ctx.fillStyle = pal.subtle
+    ctx.fillText("IN-MEMORY DISPATCH · 0 TCP SOCKETS", pad, 14)
 
-    const persp = PERSPECTIVE / Math.max(400, PERSPECTIVE - z2)
-    return {
-        x: STAGE_W * 0.5 + st.tx + x1 * persp,
-        y: STAGE_H * 0.5 + st.ty + y2 * persp
-    }
+    const boxW = Math.min(108, w * 0.28)
+    const boxH = 38
+    const topY = 28
+    const leftX = pad
+    const rightX = Math.max(leftX + boxW + 44, w - pad - boxW)
+
+    // Direct memory link
+    const midY = topY + boxH * 0.5
+    ctx.strokeStyle = pal.fg
+    ctx.lineWidth = 1.5
+    ctx.beginPath()
+    ctx.moveTo(leftX + boxW, midY)
+    ctx.lineTo(rightX, midY)
+    ctx.stroke()
+
+    // Traveling memory frame pulse
+    const p = (t * 0.72) % 1
+    const px = leftX + boxW + p * (rightX - (leftX + boxW))
+    ctx.beginPath()
+    ctx.arc(px, midY, 3.8, 0, Math.PI * 2)
+    ctx.fillStyle = pal.fg
+    ctx.fill()
+
+    // TestApp box
+    drawRoundRect(ctx, leftX, topY, boxW, boxH, 5)
+    ctx.fillStyle = pal.surface
+    ctx.fill()
+    ctx.strokeStyle = pal.fg
+    ctx.lineWidth = 1.25
+    ctx.stroke()
+    ctx.font = "600 10.5px 'Roboto Mono', monospace"
+    ctx.fillStyle = pal.fg
+    ctx.fillText("TestApp(app)", leftX + 10, topY + 17)
+    ctx.font = "400 9.5px 'Roboto Mono', monospace"
+    ctx.fillStyle = pal.subtle
+    ctx.fillText("HS256 + mock", leftX + 10, topY + 30)
+
+    // AppEngine box
+    drawRoundRect(ctx, rightX, topY, boxW, boxH, 5)
+    ctx.fillStyle = pal.surface
+    ctx.fill()
+    ctx.strokeStyle = pal.fg
+    ctx.lineWidth = 1.25
+    ctx.stroke()
+    ctx.font = "600 10.5px 'Roboto Mono', monospace"
+    ctx.fillStyle = pal.fg
+    ctx.fillText("AppEngine", rightX + 10, topY + 17)
+    ctx.font = "400 9.5px 'Roboto Mono', monospace"
+    ctx.fillStyle = pal.subtle
+    ctx.fillText("direct call", rightX + 10, topY + 30)
+
+    // Bypassed TCP socket indicator
+    const skipY = topY + boxH + 14
+    const skipW = Math.min(200, w - pad * 2)
+    const skipX = (w - skipW) * 0.5
+    ctx.strokeStyle = pal.border
+    ctx.lineWidth = 1
+    ctx.setLineDash([4, 4])
+    drawRoundRect(ctx, skipX, skipY, skipW, 24, 4)
+    ctx.stroke()
+    ctx.setLineDash([])
+    ctx.textAlign = "center"
+    ctx.font = "500 9.5px 'Roboto Mono', monospace"
+    ctx.fillStyle = pal.subtle
+    ctx.fillText("TCP SOCKET / PORT BINDING · BYPASSED", w * 0.5, skipY + 15)
 }
 
-func RealtimeStageWidget() {
-    const [mode, setMode] = useState("ws")
+func ProtocolCanvas({ mode, theme, isVisible, isActive, reducedMotion, pulseNonce, className, ariaLabel }) {
+    const canvasRef = useRef(null)
+    const frameCountRef = useRef(0)
 
-    const events = mode === "ws"
-        ? [
-            "roomcastOthers(\"lobby\") -> 3 peers (110 us)",
-            "unicastEvent(\"ada\", \"ack\") -> 1 peer (42 us)",
-            "out {} -> left #lobby cleanly"
-        ]
-        : [
-            "id: 41 | event: order.updated",
-            "data: {\"orderId\":\"ord_41\",\"status\":\"shipped\"}",
-            "replay: Last-Event-ID caught up 2 clients"
-        ]
+    useEffect(() => {
+        if typeof window === "undefined" { return }
+        const canvas = canvasRef.current
+        if !canvas { return }
+        const ctx = canvas.getContext("2d")
+        if !ctx { return }
 
-    return <div className="ul-rt-widget">
-        <div className="ul-rt-bar">
-            <div className="ul-rt-tabs">
-                <span className={mode === "ws" ? "ul-rt-tab is-active" : "ul-rt-tab"} onClick={() => setMode("ws")}>
-                    WsHub Rooms
-                </span>
-                <span className={mode === "sse" ? "ul-rt-tab is-active" : "ul-rt-tab"} onClick={() => setMode("sse")}>
-                    SseBroker Topics
-                </span>
-            </div>
-            <span className="ul-tour-win-mode tnum">HTTP/2 + HTTP/3 + WS</span>
-        </div>
+        const isDark = theme === "dark"
+        const pal = getCanvasPalette(isDark)
+        let rafId = 0
+        let width = 0
+        let height = 0
+        let startTs = 0
 
-        <svg viewBox="0 0 560 176" className="ul-rt-svg" role="img" aria-label="Event fan-out diagram from hub to peers">
-            <rect x="16" y="54" width="144" height="66" rx="6" className="flow-svg-box" />
-            <text x="32" y="82" className="flow-svg-title">{mode === "ws" ? "WsHub" : "SseBroker"}</text>
-            <text x="32" y="102" className="flow-svg-label">{mode === "ws" ? "room: #lobby" : "topic: orders"}</text>
+        const resize = () => {
+            const rect = canvas.getBoundingClientRect()
+            width = Math.max(120, Math.round(rect.width || canvas.clientWidth || 480))
+            height = Math.max(64, Math.round(rect.height || canvas.clientHeight || 120))
+            const dpr = Math.min(window.devicePixelRatio || 1, 2)
+            canvas.width = Math.round(width * dpr)
+            canvas.height = Math.round(height * dpr)
+            ctx.setTransform(dpr, 0, 0, dpr, 0, 0)
+        }
 
-            {[
-                { label: "peer: ada", meta: mode === "ws" ? "ws fd=14" : "id=41", y: 18 },
-                { label: "peer: lin", meta: mode === "ws" ? "ws fd=18" : "id=41", y: 70 },
-                { label: "peer: kai", meta: mode === "ws" ? "ws fd=21" : "replayed", y: 122 }
-            ].map((peer) => {
-                const targetY = peer.y + 18
-                const pts = "160,87 240,87 268," + targetY + " 354," + targetY
-                return <g key={peer.label}>
-                    <polyline points={pts} className="ul-rt-line" />
-                    <circle cx="354" cy={targetY} r="2.6" className="ul-leader-dot" />
-                    <rect x="360" y={peer.y} width="184" height="36" rx="5" className="flow-svg-track" />
-                    <text x="374" y={peer.y + 22} className="flow-svg-val">{peer.label}</text>
-                    <text x="532" y={peer.y + 22} textAnchor="end" className="flow-svg-label">{peer.meta}</text>
-                </g>
-            })}
-        </svg>
+        const renderAt = (elapsedSec) => {
+            if width <= 0 || height <= 0 { resize() }
+            if mode === "routes" {
+                drawRoutesScene(ctx, width, height, elapsedSec, pal)
+            } else if mode === "openapi" {
+                drawOpenApiScene(ctx, width, height, elapsedSec, pal, pulseNonce || 0)
+            } else if mode === "realtime" {
+                drawMultiStreamScene(ctx, width, height, elapsedSec, pal)
+            } else {
+                drawTestingScene(ctx, width, height, elapsedSec, pal)
+            }
+            frameCountRef.current = frameCountRef.current + 1
+            canvas.setAttribute("data-frames", String(frameCountRef.current))
+        }
 
-        <div className="ul-rt-log tnum">
-            {events.map((line, i) => <div key={i} className="ul-rt-log-line">{line}</div>)}
-        </div>
-    </div>
+        const isReducedNow = () => {
+            if reducedMotion { return true }
+            if typeof window !== "undefined" && window.matchMedia {
+                return window.matchMedia("(prefers-reduced-motion: reduce)").matches
+            }
+            return false
+        }
+
+        const canRun = () => {
+            return Boolean(isVisible && isActive && !isReducedNow() && document.visibilityState === "visible")
+        }
+
+        const stopLoop = () => {
+            if rafId !== 0 {
+                window.cancelAnimationFrame(rafId)
+                rafId = 0
+            }
+            canvas.setAttribute("data-running", "false")
+        }
+
+        const tick = (now) => {
+            rafId = 0
+            if !canRun() {
+                canvas.setAttribute("data-running", "false")
+                return
+            }
+            if startTs === 0 { startTs = now }
+            const elapsedSec = (now - startTs) / 1000
+            renderAt(elapsedSec)
+            rafId = window.requestAnimationFrame(tick)
+        }
+
+        const syncLoop = () => {
+            if canRun() {
+                canvas.setAttribute("data-running", "true")
+                if rafId === 0 {
+                    rafId = window.requestAnimationFrame(tick)
+                }
+            } else {
+                stopLoop()
+                renderAt(0.42)
+            }
+        }
+
+        resize()
+        renderAt(0.42)
+        syncLoop()
+
+        const onVis = () => syncLoop()
+        const onResize = () => {
+            resize()
+            renderAt(0.42)
+        }
+
+        document.addEventListener("visibilitychange", onVis)
+        window.addEventListener("resize", onResize, { passive: true })
+
+        let ro = null
+        if typeof ResizeObserver !== "undefined" {
+            ro = new ResizeObserver(() => {
+                resize()
+                if !canRun() { renderAt(0.42) }
+            })
+            ro.observe(canvas)
+        }
+
+        return () => {
+            stopLoop()
+            document.removeEventListener("visibilitychange", onVis)
+            window.removeEventListener("resize", onResize)
+            if ro { ro.disconnect() }
+        }
+    }, [mode, theme, isVisible, isActive, reducedMotion, pulseNonce])
+
+    return <canvas
+        ref={canvasRef}
+        className={className || "ul-proto-canvas"}
+        aria-label={ariaLabel}
+        role="img"
+        data-mode={mode}
+    />
 }
 
 export func UpliftScrollShowcase({ navigate, theme }) {
+    const sectionRef = useRef(null)
     const trackRef = useRef(null)
-    const [progress, setProgress] = useState(0)
-    const [mobileIdx, setMobileIdx] = useState(0)
-    const [hoveredCallout, setHoveredCallout] = useState("")
-    const [copiedInstall, setCopiedInstall] = useState(false)
-    const [reducedMotion, setReducedMotion] = useState(false)
+    const sentinelRefs = useRef([null, null, null, null])
+    const mobileTrackRef = useRef(null)
+    const observerLockedRef = useRef(false)
+    const lockTimerRef = useRef(null)
 
+    const [activeIdx, setActiveIdx] = useState(0)
+    const [isInViewport, setIsInViewport] = useState(true)
+    const [reducedMotion, setReducedMotion] = useState(false)
+    const [dampedEntry, setDampedEntry] = useState(1)
+    const [copiedInstall, setCopiedInstall] = useState(false)
+
+    // Chapter 2 interactive OpenAPI split-pane state
+    const [oapiIdx, setOapiIdx] = useState(0)
+    const [oapiPulse, setOapiPulse] = useState(1)
+    const [oapiLatency, setOapiLatency] = useState(93)
+
+    // Track prefers-reduced-motion live
     useEffect(() => {
         if typeof window === "undefined" { return }
         const mq = window.matchMedia("(prefers-reduced-motion: reduce)")
         setReducedMotion(mq.matches)
+        const onChange = (e) => setReducedMotion(e.matches)
+        if mq.addEventListener {
+            mq.addEventListener("change", onChange)
+            return () => mq.removeEventListener("change", onChange)
+        }
+        return undefined
+    }, [])
 
-        let rafId = 0
-        const update = () => {
-            rafId = 0
-            const el = trackRef.current
-            if !el { return }
-            const rect = el.getBoundingClientRect()
-            const scrollable = Math.max(1, rect.height - window.innerHeight)
-            const clamped = clamp01(-rect.top / scrollable)
-            setProgress(clamped)
+    // Section visibility observer to pause off-screen canvases
+    useEffect(() => {
+        if typeof window === "undefined" || typeof IntersectionObserver === "undefined" { return }
+        const sec = sectionRef.current
+        if !sec { return }
+        const io = new IntersectionObserver(
+            (entries) => {
+                for (let i = 0; i < entries.length; i = i + 1) {
+                    setIsInViewport(entries[i].isIntersecting)
+                }
+            },
+            { threshold: 0.01 }
+        )
+        io.observe(sec)
+        return () => io.disconnect()
+    }, [])
+
+    // Discrete sentinel IntersectionObserver (desktop > 1080px)
+    useEffect(() => {
+        if typeof window === "undefined" || typeof IntersectionObserver === "undefined" { return }
+        const nodes = sentinelRefs.current
+        const io = new IntersectionObserver(
+            (entries) => {
+                if observerLockedRef.current { return }
+                if window.innerWidth <= 1080 { return }
+                for (let i = 0; i < entries.length; i = i + 1) {
+                    const entry = entries[i]
+                    if entry.isIntersecting {
+                        const raw = entry.target.getAttribute("data-chapter-idx")
+                        const idx = Number(raw)
+                        if !Number.isNaN(idx) && idx >= 0 && idx < TOUR_CHAPTERS.length {
+                            setActiveIdx(idx)
+                        }
+                    }
+                }
+            },
+            { rootMargin: "-45% 0px -45% 0px", threshold: 0 }
+        )
+
+        for (let i = 0; i < nodes.length; i = i + 1) {
+            if nodes[i] { io.observe(nodes[i]) }
         }
 
-        const onScroll = () => {
-            if rafId === 0 {
-                rafId = window.requestAnimationFrame(update)
+        const unlockObserver = () => {
+            observerLockedRef.current = false
+            if lockTimerRef.current != null {
+                clearTimeout(lockTimerRef.current)
+                lockTimerRef.current = null
             }
         }
 
-        update()
-        window.addEventListener("scroll", onScroll, { passive: true })
-        window.addEventListener("resize", onScroll, { passive: true })
+        window.addEventListener("wheel", unlockObserver, { passive: true })
+        window.addEventListener("touchstart", unlockObserver, { passive: true })
+        window.addEventListener("scrollend", unlockObserver, { passive: true })
+
         return () => {
-            if rafId !== 0 { window.cancelAnimationFrame(rafId) }
-            window.removeEventListener("scroll", onScroll)
-            window.removeEventListener("resize", onScroll)
+            io.disconnect()
+            unlockObserver()
+            window.removeEventListener("wheel", unlockObserver)
+            window.removeEventListener("touchstart", unlockObserver)
+            window.removeEventListener("scrollend", unlockObserver)
         }
     }, [])
 
-    const jumpToTarget = (targetProgress, idx) => {
-        if idx >= 0 { setMobileIdx(idx) }
-        if typeof window === "undefined" || !trackRef.current { return }
-        if window.innerWidth <= 1080 {
-            setProgress(targetProgress)
+    // Subtle damped entry settle only (never drives text opacity or chapter switch)
+    useEffect(() => {
+        if typeof window === "undefined" { return }
+        if reducedMotion {
+            setDampedEntry(1)
             return
         }
-        const rect = trackRef.current.getBoundingClientRect()
-        const top = rect.top + window.scrollY
-        const scrollable = Math.max(1, rect.height - window.innerHeight)
-        window.scrollTo({ top: top + clamp01(targetProgress) * scrollable, behavior: "smooth" })
+        let current = 1
+        let target = 1
+        let rafId = 0
+        let lastTs = 0
+
+        const computeTarget = () => {
+            const el = trackRef.current
+            if !el || window.innerWidth <= 1080 { return 1 }
+            const rect = el.getBoundingClientRect()
+            const vh = Math.max(1, window.innerHeight)
+            return clamp01((vh - rect.top) / (vh * 0.85))
+        }
+
+        const step = (now) => {
+            rafId = 0
+            if lastTs === 0 { lastTs = now }
+            const dt = Math.min(0.05, Math.max(0.001, (now - lastTs) / 1000))
+            lastTs = now
+            current = stepDampedProgress(current, target, dt, 10, 2.2)
+            setDampedEntry(Number(current.toFixed(4)))
+            if Math.abs(target - current) >= 0.0005 {
+                rafId = window.requestAnimationFrame(step)
+            }
+        }
+
+        const onScroll = () => {
+            target = computeTarget()
+            if rafId === 0 {
+                lastTs = 0
+                rafId = window.requestAnimationFrame(step)
+            }
+        }
+
+        target = computeTarget()
+        current = target
+        setDampedEntry(Number(current.toFixed(4)))
+
+        window.addEventListener("scroll", onScroll, { passive: true })
+        return () => {
+            if rafId !== 0 { window.cancelAnimationFrame(rafId) }
+            window.removeEventListener("scroll", onScroll)
+        }
+    }, [reducedMotion])
+
+    // Gentle live latency tick while OpenAPI chapter is active & visible
+    useEffect(() => {
+        if activeIdx !== 1 || !isInViewport || reducedMotion { return }
+        const op = OPENAPI_LIVE_OPS[oapiIdx] || OPENAPI_LIVE_OPS[0]
+        const timer = setInterval(() => {
+            setOapiPulse((n) => {
+                const next = n + 1
+                const jitter = ((next * 7) % 11) - 5
+                setOapiLatency(op.baseUs + jitter)
+                return next
+            })
+        }, 2200)
+        return () => clearInterval(timer)
+    }, [activeIdx, oapiIdx, isInViewport, reducedMotion])
+
+    const selectChapter = (idx) => {
+        setActiveIdx(idx)
+        if typeof window === "undefined" { return }
+
+        if window.innerWidth <= 1080 {
+            const mt = mobileTrackRef.current
+            if mt {
+                const slideW = mt.clientWidth
+                mt.scrollTo({ left: idx * slideW, behavior: reducedMotion ? "auto" : "smooth" })
+            }
+            return
+        }
+
+        const trackEl = trackRef.current
+        const sentEl = sentinelRefs.current[idx]
+        if !trackEl || !sentEl { return }
+
+        const trackRect = trackEl.getBoundingClientRect()
+        const trackTop = trackRect.top + window.scrollY
+        const sentRect = sentEl.getBoundingClientRect()
+        const sentMidY = sentRect.top + window.scrollY + sentRect.height * 0.5
+        const vh = window.innerHeight
+
+        let targetTop = sentMidY - vh * 0.5
+        if idx === 0 {
+            targetTop = trackTop + vh * 0.10
+        } else if idx === TOUR_CHAPTERS.length - 1 {
+            targetTop = trackTop + Math.max(0, trackEl.offsetHeight - vh - vh * 0.14)
+        }
+
+        observerLockedRef.current = true
+        if lockTimerRef.current != null { clearTimeout(lockTimerRef.current) }
+        lockTimerRef.current = setTimeout(() => {
+            observerLockedRef.current = false
+            lockTimerRef.current = null
+        }, 800)
+
+        window.scrollTo({
+            top: Math.max(0, targetTop),
+            behavior: reducedMotion ? "auto" : "smooth"
+        })
     }
 
-    const go = (e, path) => {
-        if navigate {
-            e.preventDefault()
-            navigate(path)
+    const onMobileTrackScroll = () => {
+        const mt = mobileTrackRef.current
+        if !mt || mt.clientWidth <= 0 { return }
+        const idx = Math.round(mt.scrollLeft / mt.clientWidth)
+        if idx >= 0 && idx < TOUR_CHAPTERS.length && idx !== activeIdx {
+            setActiveIdx(idx)
         }
+    }
+
+    const fireOpenApiOp = (idx) => {
+        const op = OPENAPI_LIVE_OPS[idx] || OPENAPI_LIVE_OPS[0]
+        setOapiIdx(idx)
+        setOapiPulse((n) => n + 1)
+        const jitter = ((oapiPulse * 5) % 9) - 4
+        setOapiLatency(op.baseUs + jitter)
     }
 
     const copyInstall = () => {
@@ -505,266 +1004,397 @@ export func UpliftScrollShowcase({ navigate, theme }) {
         setTimeout(() => setCopiedInstall(false), 1600)
     }
 
-    const st = evaluateStage(progress, reducedMotion)
-    const active = TOUR_CHAPTERS[st.activeChapter] || TOUR_CHAPTERS[0]
-    const mobileActive = TOUR_CHAPTERS[mobileIdx] || TOUR_CHAPTERS[0]
-    const isDark = theme === "dark"
-    const isFinale = progress >= 0.90
-
-    const winTransform = "perspective(" + PERSPECTIVE + "px) translate3d(" + st.tx.toFixed(1) + "px, " + st.ty.toFixed(1) + "px, " + st.tz.toFixed(1) + "px) rotateX(" + st.rx.toFixed(2) + "deg) rotateY(" + st.ry.toFixed(2) + "deg) scale(" + st.sc.toFixed(4) + ")"
-
-    let dynamicShadow = "none"
-    if st.shadow > 0.008 {
-        const s = st.shadow
-        const dirX = Math.round(-st.ry * 1.35 * s)
-        const y1 = Math.round(26 * s)
-        const blur1 = Math.round(64 * s)
-        const spread1 = -Math.round(14 * s)
-        const alpha1 = isDark ? (0.72 * s).toFixed(3) : (0.18 * s).toFixed(3)
-        const y2 = Math.round(10 * s)
-        const blur2 = Math.round(24 * s)
-        const alpha2 = isDark ? (0.48 * s).toFixed(3) : (0.10 * s).toFixed(3)
-        const rim = isDark ? ", 0 0 0 1px rgba(255, 255, 255, " + (0.10 * s).toFixed(3) + ")" : ""
-        dynamicShadow = dirX + "px " + y1 + "px " + blur1 + "px " + spread1 + "px rgba(0, 0, 0, " + alpha1 + "), " + Math.round(dirX * 0.4) + "px " + y2 + "px " + blur2 + "px -6px rgba(0, 0, 0, " + alpha2 + ")" + rim
-    }
-
-    const panelIsRight = st.panelSide === "right"
-    const panelShiftPx = Math.round((1 - st.panelAlpha) * (panelIsRight ? 28 : -28))
-    const panelStyle = {
-        opacity: Number(st.panelAlpha.toFixed(3)),
-        transform: "translate3d(" + panelShiftPx + "px, 0px, 0px)",
-        pointerEvents: st.panelAlpha > 0.35 ? "auto" : "none"
-    }
-
-    const slotYs = [228, 322, 416]
-    const finaleShiftPx = Math.round((1 - st.finaleAlpha) * 24)
-    const finaleStyle = {
-        opacity: Number(st.finaleAlpha.toFixed(3)),
-        transform: "translate3d(0px, " + finaleShiftPx + "px, 0px)",
-        pointerEvents: st.finaleAlpha > 0.45 ? "auto" : "none"
-    }
-
-    const introStyle = {
-        opacity: Number(st.introAlpha.toFixed(3)),
-        transform: "translate3d(0px, " + Math.round((1 - st.introAlpha) * -10) + "px, 0px)",
-        pointerEvents: st.introAlpha > 0.2 ? "auto" : "none"
-    }
-
-    const navChapterIdx = isFinale ? -1 : (st.introAlpha > 0.55 ? -1 : st.activeChapter)
-
-    // Pick displayed window header from dominant view weight
-    let dominantIdx = 0
-    let maxW = -1
-    for (let i = 0; i < st.viewWeights.length; i = i + 1) {
-        if st.viewWeights[i] > maxW {
-            maxW = st.viewWeights[i]
-            dominantIdx = i
+    const go = (e, path) => {
+        if navigate {
+            e.preventDefault()
+            navigate(path)
         }
     }
-    const winMeta = TOUR_CHAPTERS[dominantIdx] || TOUR_CHAPTERS[0]
 
-    return <section className="ul-tour-section" aria-label="Interactive framework walkthrough">
-        <div className="ul-tour-track" ref={trackRef}>
-            <div className="ul-tour-sticky">
-                <div className="container">
-                    <div className="ul-tour-top">
-                        <div className="ul-tour-meta">
-                            <p className="section-eyebrow tnum">
-                                {isFinale
-                                    ? "FINALE  READY TO SHIP"
-                                    : (st.introAlpha > 0.55 ? "00 / 04  FRAMEWORK WALKTHROUGH" : active.num + " / 04  FRAMEWORK WALKTHROUGH")}
-                            </p>
-                        </div>
+    const active = TOUR_CHAPTERS[activeIdx] || TOUR_CHAPTERS[0]
+    const activeOp = OPENAPI_LIVE_OPS[oapiIdx] || OPENAPI_LIVE_OPS[0]
+    const entryScale = reducedMotion ? 1 : (0.988 + dampedEntry * 0.012)
+    const railPct = Math.round(((activeIdx + 1) / TOUR_CHAPTERS.length) * 100)
 
-                        <div className="ul-tour-nav" role="tablist" aria-label="Framework chapters">
-                            {TOUR_CHAPTERS.map((ch, idx) => <button
-                                key={ch.id}
-                                type="button"
-                                role="tab"
-                                aria-selected={idx === navChapterIdx}
-                                className={idx === navChapterIdx ? "ul-tour-tab is-active" : "ul-tour-tab"}
-                                onClick={() => jumpToTarget((BANDS[idx].dwellStart + BANDS[idx].dwellEnd) * 0.5, idx)}
-                            >
-                                <span className="tnum">{ch.num}</span>
-                                <span>{ch.tab}</span>
-                            </button>)}
-                            <button
-                                type="button"
-                                role="tab"
-                                aria-selected={isFinale}
-                                className={isFinale ? "ul-tour-tab is-active" : "ul-tour-tab"}
-                                onClick={() => jumpToTarget(0.99, -1)}
-                            >
-                                <i className="ri-download-line" aria-hidden="true" />
-                                <span>Install</span>
-                            </button>
-                        </div>
+    const renderChapterViewport = (chIdx, isMobile) => {
+        const ch = TOUR_CHAPTERS[chIdx]
+        const sceneActive = isMobile ? (activeIdx === chIdx) : (activeIdx === chIdx)
+
+        if chIdx === 0 {
+            return <div className="ul-scene-routes">
+                <div className="ul-canvas-band">
+                    <ProtocolCanvas
+                        mode="routes"
+                        theme={theme}
+                        isVisible={isInViewport}
+                        isActive={sceneActive}
+                        reducedMotion={reducedMotion}
+                        pulseNonce={0}
+                        className="ul-proto-canvas is-routes"
+                        ariaLabel="Monochrome packet trace across route.group, middleware, and interceptor"
+                    />
+                </div>
+                <div className="ul-code-pane">
+                    <pre className="ul-tour-code"><code>{highlightCode(ch.code, "up")}</code></pre>
+                </div>
+            </div>
+        }
+
+        if chIdx === 1 {
+            return <div className={sceneActive ? "ul-scene-openapi is-active" : "ul-scene-openapi"}>
+                <div className="ul-oapi-left">
+                    <div className="ul-oapi-pane-head">
+                        <span>COMPILED SPEC</span>
+                        <span className="tnum">3.1.0</span>
                     </div>
-
-                    <div className="ul-tour-rail" aria-hidden="true">
-                        <div className="ul-tour-rail-fill" style={{ width: Math.max(4, Math.round(progress * 100)) + "%" }} />
-                    </div>
-
-                    <div className="ul-tour-stage-wrap">
-                        <div className="ul-tour-intro-cue" style={introStyle}>
-                            <span className="ul-tour-intro-label">Scroll to inspect the uplift runtime</span>
-                            <i className="ri-arrow-down-line ul-tour-intro-arrow" aria-hidden="true" />
-                        </div>
-
-                        <div className="ul-tour-window-layer">
-                            <div
-                                className={st.settleRing > 0.15 ? "ul-tour-window is-settled" : "ul-tour-window"}
-                                style={{ transform: winTransform, boxShadow: dynamicShadow }}
-                            >
-                                <div className="ul-tour-win-bar">
-                                    <span className="ul-tour-win-cmd">
-                                        <i className="ri-code-s-slash-line" aria-hidden="true" />
-                                        <code>{winMeta.file}</code>
-                                    </span>
-                                    <span className="ul-tour-win-mode tnum">{winMeta.badge}</span>
-                                </div>
-
-                                <div className="ul-tour-stage">
-                                    {TOUR_CHAPTERS.map((ch, idx) => {
-                                        const w = st.viewWeights[idx] || 0
-                                        const layerScale = 1 + (1 - w) * 0.014
-                                        return <div
-                                            key={ch.id}
-                                            className={ch.kind === "openapi" ? "ul-tour-scene-layer is-openapi" : "ul-tour-scene-layer"}
-                                            style={{
-                                                opacity: Number(w.toFixed(4)),
-                                                transform: "scale(" + layerScale.toFixed(4) + ")",
-                                                pointerEvents: w > 0.5 ? "auto" : "none"
-                                            }}
-                                        >
-                                            {ch.kind === "code" && <pre className="ul-tour-code"><code>{highlightCode(ch.code, "up")}</code></pre>}
-                                            {ch.kind === "openapi" && <OpenApiPreview compact={true} />}
-                                            {ch.kind === "realtime" && <RealtimeStageWidget />}
-                                        </div>
-                                    })}
-                                </div>
-                            </div>
-                        </div>
-
-                        <svg
-                            className="ul-leader-svg"
-                            viewBox={"0 0 " + STAGE_W + " " + STAGE_H}
-                            preserveAspectRatio="xMidYMid meet"
-                            aria-hidden="true"
-                            style={{ opacity: Number(st.lineProgress.toFixed(3)), visibility: st.lineProgress > 0.005 ? "visible" : "hidden" }}
+                    <div className="ul-oapi-op-list">
+                        {OPENAPI_LIVE_OPS.map((op, idx) => <button
+                            key={op.id}
+                            type="button"
+                            className={idx === oapiIdx ? "ul-oapi-op-btn is-active" : "ul-oapi-op-btn"}
+                            onClick={() => fireOpenApiOp(idx)}
                         >
-                            {active.callouts.map((c, idx) => {
-                                const pt = projectWindowPoint(c.wx, c.wy, st)
-                                const ly = slotYs[idx] || 260
-                                const lx = panelIsRight ? 696 : 424
-                                const ex = panelIsRight ? 648 : 472
-                                const isHot = hoveredCallout === c.id
-                                const seg1 = Math.hypot(ex - pt.x, ly - pt.y)
-                                const seg2 = Math.abs(lx - ex)
-                                const totalLen = Math.ceil(seg1 + seg2) + 8
-                                const dashOffset = Math.round(totalLen * (1 - st.lineProgress))
-                                return <g key={active.id + "-" + c.id} className={isHot ? "ul-leader-group is-hot" : "ul-leader-group"}>
-                                    <polyline
-                                        points={pt.x.toFixed(1) + "," + pt.y.toFixed(1) + " " + ex + "," + ly + " " + lx + "," + ly}
-                                        className="ul-leader-line"
-                                        style={{ strokeDasharray: String(totalLen), strokeDashoffset: String(dashOffset) }}
-                                    />
-                                    <circle cx={pt.x.toFixed(1)} cy={pt.y.toFixed(1)} r={isHot ? "9" : "7"} className="ul-leader-ring" />
-                                    <circle cx={pt.x.toFixed(1)} cy={pt.y.toFixed(1)} r="3.2" className="ul-leader-dot" />
-                                    <circle cx={lx} cy={ly} r="2.6" className="ul-leader-end" />
-                                </g>
-                            })}
-                        </svg>
-
-                        <div
-                            className={panelIsRight ? "ul-tour-panel is-right" : "ul-tour-panel is-left"}
-                            style={panelStyle}
-                        >
-                            <div className="ul-panel-head">
-                                <span className="ul-panel-step tnum">{active.num}</span>
-                                <h2 className="ul-tour-heading">{active.title}</h2>
-                                <p className="ul-tour-sub">{active.summary}</p>
-                            </div>
-
-                            <div className="ul-callout-stack">
-                                {active.callouts.map((c, idx) => {
-                                    const stagger = clamp01((st.panelAlpha - idx * 0.12) / 0.72)
-                                    const itemShift = Math.round((1 - stagger) * (panelIsRight ? 18 : -18))
-                                    return <div
-                                        key={active.id + "-" + c.id}
-                                        className={hoveredCallout === c.id ? "ul-callout-item is-hot" : "ul-callout-item"}
-                                        style={{
-                                            opacity: Number(stagger.toFixed(3)),
-                                            transform: "translate3d(" + itemShift + "px, 0px, 0px)"
-                                        }}
-                                        onMouseEnter={() => setHoveredCallout(c.id)}
-                                        onMouseLeave={() => setHoveredCallout("")}
-                                    >
-                                        <div className="ul-callout-head">
-                                            <span className="ul-callout-badge tnum">{c.badge}</span>
-                                            <strong className="ul-callout-title">{c.title}</strong>
-                                        </div>
-                                        <p className="ul-callout-desc">{c.desc}</p>
-                                    </div>
-                                })}
-                            </div>
-                        </div>
-
-                        <div className="ul-tour-finale" style={finaleStyle}>
-                            <div className="ul-finale-inner">
-                                <div className="ul-finale-copy">
-                                    <p className="section-eyebrow">Ready to ship</p>
-                                    <h3 className="ul-finale-title">Build native HTTP/1.1, HTTP/2, HTTP/3, and WebSocket services.</h3>
-                                    <p className="ul-finale-sub">Zero garbage collection pauses, built-in OpenAPI /docs, and single-binary deployment.</p>
-                                </div>
-                                <div className="ul-finale-actions">
-                                    <a href="/install" className="btn-primary" onClick={(e) => go(e, "/install")}>
-                                        <i className="ri-download-line" aria-hidden="true" />
-                                        <span>Install uplift</span>
-                                    </a>
-                                    <a href="/playground" className="btn-secondary" onClick={(e) => go(e, "/playground")}>
-                                        <i className="ri-play-line" aria-hidden="true" />
-                                        <span>Playground</span>
-                                    </a>
-                                    <div className="ul-finale-cmd">
-                                        <code className="install-cmd">{INSTALL_CMD}</code>
-                                        <button type="button" className="code-action-btn" onClick={copyInstall} aria-label="Copy install command">
-                                            <i className={copiedInstall ? "ri-check-line" : "ri-file-copy-line"} aria-hidden="true" />
-                                        </button>
-                                    </div>
-                                </div>
-                            </div>
-                        </div>
+                            <span className="ul-oapi-method">{op.method}</span>
+                            <span className="ul-oapi-path">{op.path}</span>
+                        </button>)}
                     </div>
-
-                    <div className="ul-mobile-tour">
-                        <div className="ul-tour-window">
-                            <div className="ul-tour-win-bar">
-                                <span className="ul-tour-win-cmd">
-                                    <i className="ri-code-s-slash-line" aria-hidden="true" />
-                                    <code>{mobileActive.file}</code>
-                                </span>
-                                <span className="ul-tour-win-mode tnum">{mobileActive.badge}</span>
-                            </div>
-                            <div className={mobileActive.kind === "openapi" ? "ul-tour-stage is-openapi" : "ul-tour-stage"}>
-                                {mobileActive.kind === "code" && <pre className="ul-tour-code"><code>{highlightCode(mobileActive.code, "up")}</code></pre>}
-                                {mobileActive.kind === "openapi" && <OpenApiPreview compact={true} />}
-                                {mobileActive.kind === "realtime" && <RealtimeStageWidget />}
-                            </div>
+                    <div className="ul-oapi-schema-box">
+                        <div className="ul-oapi-schema-title">
+                            <span>Schema · {activeOp.schemaName}</span>
+                            <span className="tnum">2020-12</span>
                         </div>
-                        <div className="ul-mobile-head">
-                            <p className="section-eyebrow tnum">{mobileActive.num} / 04  {mobileActive.tab}</p>
-                            <h2 className="ul-tour-heading">{mobileActive.title}</h2>
-                            <p className="ul-tour-sub">{mobileActive.summary}</p>
-                        </div>
-                        <div className="ul-mobile-callouts">
-                            {mobileActive.callouts.map((c) => <div key={mobileActive.id + "-m-" + c.id} className="ul-mobile-callout">
-                                <span className="ul-callout-badge tnum">{c.badge}</span>
-                                <strong className="ul-callout-title">{c.title}</strong>
-                                <p className="ul-callout-desc">{c.desc}</p>
+                        <div className="ul-oapi-fields">
+                            {activeOp.fields.map((f) => <div key={f.name} className="ul-oapi-field-row">
+                                <code>{f.name}</code>
+                                <span className="ul-oapi-field-type">{f.type}</span>
                             </div>)}
                         </div>
                     </div>
+                </div>
+
+                <div className="ul-oapi-right">
+                    <div className="ul-oapi-trybar">
+                        <span className="ul-oapi-try-method">{activeOp.method}</span>
+                        <code className="ul-oapi-try-path">{activeOp.path}</code>
+                        <button
+                            type="button"
+                            className="ul-oapi-exec-btn"
+                            onClick={() => fireOpenApiOp(oapiIdx)}
+                        >
+                            <i className="ri-send-plane-2-line" aria-hidden="true" />
+                            <span>Try</span>
+                        </button>
+                    </div>
+
+                    <div className="ul-oapi-canvas-wrap">
+                        <ProtocolCanvas
+                            mode="openapi"
+                            theme={theme}
+                            isVisible={isInViewport}
+                            isActive={sceneActive}
+                            reducedMotion={reducedMotion}
+                            pulseNonce={oapiPulse}
+                            className="ul-proto-canvas is-openapi"
+                            ariaLabel="Live OpenAPI request wire pulse and latency distribution"
+                        />
+                    </div>
+
+                    <div className="ul-oapi-resp-head tnum">
+                        <span className="ul-oapi-status">{activeOp.status}</span>
+                        <span className="ul-oapi-lat">{oapiLatency} us · 0 ms GC · req #{oapiPulse}</span>
+                    </div>
+                    <pre className="ul-oapi-json tnum"><code>{highlightCode(activeOp.body, "json")}</code></pre>
+                </div>
+            </div>
+        }
+
+        if chIdx === 2 {
+            return <div className="ul-scene-overview-wrap">
+                <div className={sceneActive ? "ul-overview-world is-zoomed-out" : "ul-overview-world"}>
+                    <div className="ul-overview-topbar tnum">
+                        <span>MULTI-STREAM WORKSPACE OVERVIEW</span>
+                        <span>ZOOM 0.50x · 3 PARALLEL PROTOCOLS · 0 DROP</span>
+                    </div>
+                    <div className="ul-overview-cards">
+                        <div className="ul-overview-card">
+                            <div className="ul-overview-card-head">
+                                <span className="ul-overview-card-title">HTTP/2 & HTTP/3</span>
+                                <span className="ul-overview-card-badge tnum">RFC 9113 / 9114</span>
+                            </div>
+                            <div className="ul-overview-card-metric tnum">95,801 req/s</div>
+                            <p className="ul-overview-card-desc">h2c multiplexing, HPACK/QPACK headers, and Alt-Svc HTTP/3 stream dispatch.</p>
+                            <div className="ul-overview-card-foot tnum">streams: #1 #3 #5 #7 · 4.68 MB RSS</div>
+                        </div>
+
+                        <div className="ul-overview-card">
+                            <div className="ul-overview-card-head">
+                                <span className="ul-overview-card-title">WsHub Rooms</span>
+                                <span className="ul-overview-card-badge tnum">RFC 6455</span>
+                            </div>
+                            <div className="ul-overview-card-metric tnum">115,281 msg/s</div>
+                            <p className="ul-overview-card-desc">7 cast modes (unicast, roomcastOthers, broadcast) with zero-copy frames.</p>
+                            <div className="ul-overview-card-foot tnum">room: #lobby · 3 peers · 183 us p99</div>
+                        </div>
+
+                        <div className="ul-overview-card">
+                            <div className="ul-overview-card-head">
+                                <span className="ul-overview-card-title">SseBroker Channels</span>
+                                <span className="ul-overview-card-badge tnum">Last-Event-ID</span>
+                            </div>
+                            <div className="ul-overview-card-metric tnum">0 dropped</div>
+                            <p className="ul-overview-card-desc">Topic fan-out with automatic replay on reconnect and with/out RAII cleanup.</p>
+                            <div className="ul-overview-card-foot tnum">topic: orders · id: 41 · auto-leave</div>
+                        </div>
+                    </div>
+
+                    <div className="ul-overview-canvas-panel">
+                        <ProtocolCanvas
+                            mode="realtime"
+                            theme={theme}
+                            isVisible={isInViewport}
+                            isActive={sceneActive}
+                            reducedMotion={reducedMotion}
+                            pulseNonce={0}
+                            className="ul-proto-canvas is-overview"
+                            ariaLabel="Parallel real-time packet pulses across HTTP/2-3 streams, WsHub rooms, and SseBroker channels"
+                        />
+                    </div>
+                </div>
+            </div>
+        }
+
+        return <div className="ul-scene-testing">
+            <div className="ul-test-code-col">
+                <pre className="ul-tour-code"><code>{highlightCode(ch.code, "up")}</code></pre>
+            </div>
+            <div className="ul-test-runner-col">
+                <div className="ul-test-runner-head tnum">
+                    <span>IN-MEMORY RUNNER</span>
+                    <span>4 / 4 PASS · 92 us</span>
+                </div>
+                <div className="ul-test-canvas-wrap">
+                    <ProtocolCanvas
+                        mode="testing"
+                        theme={theme}
+                        isVisible={isInViewport}
+                        isActive={sceneActive}
+                        reducedMotion={reducedMotion}
+                        pulseNonce={0}
+                        className="ul-proto-canvas is-testing"
+                        ariaLabel="In-memory TestApp dispatch directly into AppEngine bypassing TCP sockets"
+                    />
+                </div>
+                <div className="ul-test-assert-list">
+                    {TEST_ASSERTIONS.map((a) => <div key={a.id} className="ul-test-assert-row">
+                        <i className="ri-checkbox-circle-line ul-test-pass-icon" aria-hidden="true" />
+                        <div className="ul-test-assert-body">
+                            <code className="ul-test-assert-label">{a.label}</code>
+                            <span className="ul-test-assert-expect tnum">{a.expect}</span>
+                        </div>
+                        <span className="ul-test-assert-us tnum">{a.us}</span>
+                    </div>)}
+                </div>
+            </div>
+        </div>
+    }
+
+    return <section
+        ref={sectionRef}
+        className="ul-tour-section"
+        aria-label="Interactive uplift runtime showcase"
+    >
+        {/* Desktop Sticky Fixed-Anchor Track (296dvh total, 4 discrete sentinel bands) */}
+        <div className="ul-tour-track" ref={trackRef}>
+            <div className="ul-tour-sentinels" aria-hidden="true">
+                {TOUR_CHAPTERS.map((ch, idx) => <div
+                    key={ch.id}
+                    ref={(el) => { sentinelRefs.current[idx] = el }}
+                    data-chapter-idx={idx}
+                    className={"ul-tour-sentinel ul-tour-sentinel-" + idx}
+                />)}
+            </div>
+
+            <div className="ul-tour-sticky">
+                <div className="container">
+                    <div className="ul-tour-top">
+                        <p className="section-eyebrow tnum">
+                            {active.num} / 04 · RUNTIME WALKTHROUGH
+                        </p>
+                        <div className="ul-tour-rail" aria-hidden="true">
+                            <div className="ul-tour-rail-fill" style={{ width: railPct + "%" }} />
+                        </div>
+                    </div>
+
+                    <div className="ul-tour-layout">
+                        {/* Left Fixed Reading Anchor Column (max-width: 400px) */}
+                        <div className="ul-tour-anchor">
+                            <div
+                                className="ul-anchor-tablist"
+                                role="tablist"
+                                aria-label="Framework walkthrough chapters"
+                                aria-orientation="vertical"
+                            >
+                                {TOUR_CHAPTERS.map((ch, idx) => {
+                                    const isAct = idx === activeIdx
+                                    return <div
+                                        key={ch.id}
+                                        className={isAct ? "ul-anchor-item is-active" : "ul-anchor-item"}
+                                    >
+                                        <button
+                                            type="button"
+                                            role="tab"
+                                            id={"ul-tab-" + ch.id}
+                                            aria-selected={isAct}
+                                            aria-controls={"ul-panel-" + ch.id}
+                                            className="ul-anchor-trigger"
+                                            onClick={() => selectChapter(idx)}
+                                        >
+                                            <span className="ul-anchor-num tnum">{ch.num}</span>
+                                            <span className="ul-anchor-title">{ch.title}</span>
+                                        </button>
+
+                                        <div
+                                            id={"ul-panel-" + ch.id}
+                                            role="tabpanel"
+                                            aria-labelledby={"ul-tab-" + ch.id}
+                                            className="ul-anchor-body-wrap"
+                                        >
+                                            <div className="ul-anchor-body-inner">
+                                                <p className="ul-anchor-summary">{ch.summary}</p>
+                                                <div className="ul-anchor-chips">
+                                                    {ch.chips.map((chip) => <span key={chip} className="ul-anchor-chip tnum">{chip}</span>)}
+                                                </div>
+                                            </div>
+                                        </div>
+                                    </div>
+                                })}
+                            </div>
+
+                            <div className="ul-anchor-foot">
+                                <div className="ul-anchor-cmd">
+                                    <code>{INSTALL_CMD}</code>
+                                    <button
+                                        type="button"
+                                        className="code-action-btn"
+                                        onClick={copyInstall}
+                                        aria-label="Copy install command"
+                                    >
+                                        <i className={copiedInstall ? "ri-check-line" : "ri-file-copy-line"} aria-hidden="true" />
+                                    </button>
+                                </div>
+                                <div className="ul-anchor-links">
+                                    <a href="/install" className="ul-anchor-link" onClick={(e) => go(e, "/install")}>
+                                        <i className="ri-download-line" aria-hidden="true" />
+                                        <span>Install</span>
+                                    </a>
+                                    <a href="/playground" className="ul-anchor-link" onClick={(e) => go(e, "/playground")}>
+                                        <i className="ri-play-line" aria-hidden="true" />
+                                        <span>Playground</span>
+                                    </a>
+                                </div>
+                            </div>
+                        </div>
+
+                        {/* Right Front-Facing Fixed Window Stage (0deg, zero tilt, zero shadow) */}
+                        <div className="ul-tour-stage-col">
+                            <div
+                                className="ul-stage-window"
+                                style={{ transform: "scale(" + entryScale.toFixed(4) + ")" }}
+                            >
+                                <div className="ul-win-chrome">
+                                    <div className="ul-win-tabs" role="tablist" aria-label="Window scenes">
+                                        {TOUR_CHAPTERS.map((ch, idx) => <button
+                                            key={ch.id}
+                                            type="button"
+                                            role="tab"
+                                            aria-selected={idx === activeIdx}
+                                            className={idx === activeIdx ? "ul-win-tab is-active" : "ul-win-tab"}
+                                            onClick={() => selectChapter(idx)}
+                                        >
+                                            <i className={
+                                                idx === 0 ? "ri-route-line"
+                                                    : (idx === 1 ? "ri-file-list-3-line"
+                                                        : (idx === 2 ? "ri-broadcast-line" : "ri-shield-check-line"))
+                                            } aria-hidden="true" />
+                                            <span>{ch.tab}</span>
+                                        </button>)}
+                                    </div>
+                                    <span className="ul-win-badge tnum">{active.badge}</span>
+                                </div>
+
+                                <div className="ul-win-viewport">
+                                    {TOUR_CHAPTERS.map((ch, idx) => <div
+                                        key={ch.id}
+                                        className={idx === activeIdx ? "ul-win-scene is-active" : "ul-win-scene"}
+                                        aria-hidden={idx !== activeIdx}
+                                    >
+                                        {renderChapterViewport(idx, false)}
+                                    </div>)}
+                                </div>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+            </div>
+        </div>
+
+        {/* Mobile / Tablet (<= 1080px): Zero scroll-jacking, horizontal snap track + dots */}
+        <div className="ul-mobile-showcase">
+            <div className="container">
+                <div className="ul-mobile-top">
+                    <p className="section-eyebrow tnum">{active.num} / 04 · RUNTIME WALKTHROUGH</p>
+                    <div className="ul-mobile-tabs" role="tablist" aria-label="Walkthrough chapters">
+                        {TOUR_CHAPTERS.map((ch, idx) => <button
+                            key={ch.id}
+                            type="button"
+                            role="tab"
+                            aria-selected={idx === activeIdx}
+                            className={idx === activeIdx ? "ul-mobile-tab is-active" : "ul-mobile-tab"}
+                            onClick={() => selectChapter(idx)}
+                        >
+                            <span className="tnum">{ch.num}</span>
+                            <span>{ch.tab}</span>
+                        </button>)}
+                    </div>
+                </div>
+
+                <div
+                    ref={mobileTrackRef}
+                    className="ul-mobile-snap-track"
+                    onScroll={onMobileTrackScroll}
+                >
+                    {TOUR_CHAPTERS.map((ch, idx) => <article key={ch.id} className="ul-mobile-slide">
+                        <div className="ul-mobile-slide-head">
+                            <h2 className="ul-mobile-slide-title">{ch.title}</h2>
+                            <p className="ul-mobile-slide-summary">{ch.summary}</p>
+                            <div className="ul-anchor-chips">
+                                {ch.chips.map((chip) => <span key={chip} className="ul-anchor-chip tnum">{chip}</span>)}
+                            </div>
+                        </div>
+                        <div className="ul-stage-window is-mobile">
+                            <div className="ul-win-chrome">
+                                <span className="ul-win-file">
+                                    <i className="ri-code-s-slash-line" aria-hidden="true" />
+                                    <code>{ch.file}</code>
+                                </span>
+                                <span className="ul-win-badge tnum">{ch.badge}</span>
+                            </div>
+                            <div className="ul-win-viewport is-mobile">
+                                {renderChapterViewport(idx, true)}
+                            </div>
+                        </div>
+                    </article>)}
+                </div>
+
+                <div className="ul-mobile-dots" aria-label="Slide indicators">
+                    {TOUR_CHAPTERS.map((ch, idx) => <button
+                        key={ch.id}
+                        type="button"
+                        className={idx === activeIdx ? "ul-mobile-dot is-active" : "ul-mobile-dot"}
+                        aria-label={"Go to chapter " + ch.num + ": " + ch.title}
+                        aria-current={idx === activeIdx ? "true" : "false"}
+                        onClick={() => selectChapter(idx)}
+                    />)}
                 </div>
             </div>
         </div>
