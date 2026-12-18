@@ -414,7 +414,7 @@ export func PlaygroundPage({ initialPresetId, initialTab }) {
                                         if isActive { rowCls = rowCls + " is-active" }
                                         return <div key={idx} className={rowCls}>
                                             <span className="trace-idx tnum">{idx + 1}</span>
-                                            <div>
+                                            <div className="trace-body">
                                                 <div className="trace-head">
                                                     <span className="trace-stage">{step.stage}</span>
                                                     <span className="trace-phase">{step.phase}</span>
