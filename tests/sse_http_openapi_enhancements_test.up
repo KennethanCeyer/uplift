@@ -17,6 +17,16 @@ import OpenApiGenerator from mvc.openapi
 import UpliftServer from runtime.server
 import fastQueryParamInt, runQueuedWorkerLoopEx from runtime.event_loop
 
+func readAllTcp(fd: int, maxBytes: int) -> str {
+    sb = StrBuf()
+    while sb.len() < maxBytes {
+        chunk = net.readFd(fd, maxBytes - sb.len())
+        if len(chunk) == 0 { break }
+        sb.append(chunk)
+    }
+    return sb.str()
+}
+
 func tcpEchoClientAndStop(port: int, cancelHandle: int) -> str {
     time.sleepMs(25)
     tFd = net.connect("127.0.0.1", port)
@@ -80,7 +90,7 @@ test "sse zero-alloc framing, retry, comment, and stream batching" {
         assertEq(st.flushBatch(List<SseEvent>()), 0)
     }
 
-    wire = net.readFd(cfd, 8192)
+    wire = readAllTcp(cfd, 8192)
     assertTrue(wire.contains("Content-Type: text/event-stream"))
     assertTrue(wire.contains("retry: 3000\n\n"))
     assertTrue(wire.contains(": stream ready\n\n"))
@@ -126,13 +136,14 @@ test "sse broker replayAfter, topicReplayAfter, totalSubscriberCount, and broadc
         assertEq(broker.totalSubscriberCount(), 0)
     }
 
-    r1 = net.readFd(c1, 8192)
-    r2 = net.readFd(c2, 8192)
+    net.closeFd(s1)
+    net.closeFd(s2)
+
+    r1 = readAllTcp(c1, 8192)
+    r2 = readAllTcp(c2, 8192)
     assertTrue(r1.contains(": draining\n\n"))
     assertTrue(r2.contains(": draining\n\n"))
 
-    net.closeFd(s1)
-    net.closeFd(s2)
     net.closeFd(c1)
     net.closeFd(c2)
     net.closeFd(lfd)
@@ -192,7 +203,7 @@ test "http request lastEventId, acceptsEventStream, response accepted/eventStrea
     assertTrue(ctxLive.written)
     assertTrue(!ctxLive.keepAlive)
     net.closeFd(sfd)
-    liveWire = net.readFd(cfd, 4096)
+    liveWire = readAllTcp(cfd, 4096)
     assertTrue(liveWire.contains("HTTP/1.1 200 OK"))
     assertTrue(liveWire.contains("retry: 1200\n\n"))
     assertTrue(liveWire.contains("id: 50\nevent: sync\ndata: ready\n\n"))
@@ -316,15 +327,16 @@ test "fastQueryParamInt, stopGraceful drain, and runQueuedWorkerLoopEx" {
     net.setTimeout(cfd, 2000, 2000)
     net.writeAllFd(cfd, "GET /events?count=2 HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
     time.sleepMs(10)
-    assertTrue(asyncio.fdqPush(fdq, sfd))
+    pushed = asyncio.fdqPush(fdq, sfd)
     asyncio.wakeSignal(wfd)
-    resp = net.readFd(cfd, 4096)
-    assertTrue(resp.contains("id: 1\nevent: tick"))
-    assertTrue(resp.contains("id: 2\nevent: tick"))
+    resp = readAllTcp(cfd, 4096)
     net.closeFd(cfd)
     net.closeFd(lfd)
     cancel.trigger(ch)
     asyncio.wakeSignal(wfd)
     doneReqs = down worker
+    assertTrue(pushed)
+    assertTrue(resp.contains("id: 1\nevent: tick"))
+    assertTrue(resp.contains("id: 2\nevent: tick"))
     assertTrue(doneReqs >= 1)
 }
