@@ -73,7 +73,7 @@ export func InstallPage({ navigate }) {
         <div className="container" style={{ maxWidth: "820px" }}>
             <p className="section-eyebrow">Install</p>
             <h1 className="section-title">Install uplift</h1>
-            <p className="section-lead">Single native binary or up package. Zero runtime dependencies.</p>
+            <p className="section-lead">Single binary or up package. Zero runtime dependencies.</p>
 
             <div className="install-tabs" role="tablist" aria-label="Install methods">
                 {INSTALL_TABS.map((t) => <button

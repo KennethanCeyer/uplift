@@ -24,7 +24,7 @@ export const DOC_CHAPTERS = [
                 steps: [
                     {
                         title: "Install the standalone uplift CLI (no compiler required)",
-                        text: "Download the native `v0.1.0` binary onto your `PATH` and start a 4-worker HTTP/WS/SSE server right away."
+                        text: "Download the `v0.1.0` binary onto your `PATH` and start a 4 worker HTTP/WS/SSE server right away."
                     },
                     {
                         title: "Or add uplift to an up project via up pkg",
@@ -97,7 +97,7 @@ func main() {
             {
                 id: "run-and-verify",
                 heading: "3. Run and Verify with curl",
-                body: "Run `main.up` directly with `up run` (or compile a standalone native binary with `up build main.up -O3 -o server`). Press `Ctrl+C` at any time to drain active connections cleanly.",
+                body: "Run `main.up` directly with `up run` (or compile a standalone binary with `up build main.up -O3 -o server`). Press `Ctrl+C` at any time to drain active connections cleanly.",
                 codeTitle: "shell",
                 codeLang: "bash",
                 code: `up run main.up
@@ -981,7 +981,7 @@ func handleRequest(gs: GracefulShutdown) -> int {
         slug: "workers-architecture",
         group: "Real-Time & Runtime",
         title: "Workers & Architecture",
-        subtitle: "6-layer clean design, SO_REUSEPORT, and flat RSS",
+        subtitle: "6 layer design, SO_REUSEPORT, and flat RSS",
         description: "Understand how `uplift` distributes connections evenly across CPU cores using `upflow`, `asyncio`, and lexical scope memory reclamation.",
         editUrl: "https://github.com/KennethanCeyer/uplift/edit/main/docs/ARCHITECTURE.md",
         sections: [
@@ -1352,7 +1352,7 @@ test "stubbed upstream responses" {
             {
                 id: "testing-helpers",
                 heading: "Testing Primitives Reference",
-                body: "Switch seamlessly between zero-socket unit tests (`TestApp`, `TestRouterHarness`) and live TCP integration tests (`TestClient`).",
+                body: "Switch directly between zero-socket unit tests (`TestApp`, `TestRouterHarness`) and live TCP integration tests (`TestClient`).",
                 table: {
                     headers: ["Type", "Scope", "Key Assertions & Helpers"],
                     rows: [
@@ -1397,7 +1397,7 @@ test "stubbed upstream responses" {
         group: "Security, API & Testing",
         title: "Production Deployment",
         subtitle: "TLS reverse proxies (Caddy/nginx), -O3 binaries, and SIGTERM",
-        description: "Compile `-O3` native binaries, terminate TLS in Caddy or nginx, and drain connections cleanly on `SIGTERM`.",
+        description: "Compile `-O3` binaries, terminate TLS in Caddy or nginx, and drain connections cleanly on `SIGTERM`.",
         editUrl: "https://github.com/KennethanCeyer/uplift/edit/main/docs/GETTING_STARTED.md",
         sections: [
             {

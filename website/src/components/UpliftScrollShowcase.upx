@@ -50,10 +50,10 @@ class TasksRoutes {
     {
         id: "realtime",
         num: "03",
-        tab: "H2/H3 · WS · SSE",
+        tab: "H2/H3, WS, SSE",
         file: "H2/H3 + WsHub + SseBroker",
         badge: "0.50x overview",
-        title: "Native HTTP/2, HTTP/3, WsHub & SseBroker",
+        title: "HTTP/2, HTTP/3, WsHub and SseBroker",
         summary: "Zoom out to inspect multiplexed HTTP/2-3 streams, RFC 6455 room broadcasts, and Last-Event-ID SSE replay running in parallel.",
         chips: ["RFC 9113 h2c", "RFC 9114 QPACK", "WsHub 115k msg/s", "SseBroker replay"]
     },
@@ -236,7 +236,7 @@ func drawRoutesScene(ctx, w, h, t, pal) {
     ctx.textAlign = "left"
     ctx.fillText("PACKET TRACE  REQ -> PIPELINE -> RES", padX, 15)
     ctx.textAlign = "right"
-    ctx.fillText("0 ALLOC · 93 us", w - padX, 15)
+    ctx.fillText("0 ALLOC, 93 us", w - padX, 15)
 
     // Ingress rail lines between nodes
     ctx.strokeStyle = pal.border
@@ -313,7 +313,7 @@ func drawRoutesScene(ctx, w, h, t, pal) {
     ctx.textAlign = "center"
     ctx.font = "500 9.5px 'Roboto Mono', monospace"
     ctx.fillStyle = isUnwind ? pal.fg : pal.subtle
-    ctx.fillText(isUnwind ? "<- after() envelope · 200 OK" : "unwind path · after() / onError()", w * 0.5, railBotY + 13)
+    ctx.fillText(isUnwind ? "<- after() envelope, 200 OK" : "unwind path, after() / onError()", w * 0.5, railBotY + 13)
 
     // Draw animated monochrome packet pulse + trail
     const trailDir = isUnwind ? 1 : -1
@@ -579,7 +579,7 @@ func drawTestingScene(ctx, w, h, t, pal) {
     ctx.textAlign = "left"
     ctx.font = "600 9.5px 'Roboto Mono', monospace"
     ctx.fillStyle = pal.subtle
-    ctx.fillText("IN-MEMORY DISPATCH · 0 TCP SOCKETS", pad, 14)
+    ctx.fillText("IN-MEMORY DISPATCH, 0 TCP SOCKETS", pad, 14)
 
     const boxW = Math.min(108, w * 0.28)
     const boxH = 38
@@ -645,7 +645,7 @@ func drawTestingScene(ctx, w, h, t, pal) {
     ctx.textAlign = "center"
     ctx.font = "500 9.5px 'Roboto Mono', monospace"
     ctx.fillStyle = pal.subtle
-    ctx.fillText("TCP SOCKET / PORT BINDING · BYPASSED", w * 0.5, skipY + 15)
+    ctx.fillText("TCP SOCKET / PORT BINDING, BYPASSED", w * 0.5, skipY + 15)
 }
 
 func ProtocolCanvas({ mode, theme, isVisible, isActive, reducedMotion, pulseNonce, className, ariaLabel }) {
@@ -1060,7 +1060,7 @@ export func UpliftScrollShowcase({ navigate, theme }) {
                     </div>
                     <div className="ul-oapi-schema-box">
                         <div className="ul-oapi-schema-title">
-                            <span>Schema · {activeOp.schemaName}</span>
+                            <span>Schema, {activeOp.schemaName}</span>
                             <span className="tnum">2020-12</span>
                         </div>
                         <div className="ul-oapi-fields">
@@ -1101,7 +1101,7 @@ export func UpliftScrollShowcase({ navigate, theme }) {
 
                     <div className="ul-oapi-resp-head tnum">
                         <span className="ul-oapi-status">{activeOp.status}</span>
-                        <span className="ul-oapi-lat">{oapiLatency} us · 0 ms GC · req #{oapiPulse}</span>
+                        <span className="ul-oapi-lat">{oapiLatency} us, 0 ms GC, req #{oapiPulse}</span>
                     </div>
                     <pre className="ul-oapi-json tnum"><code>{highlightCode(activeOp.body, "json")}</code></pre>
                 </div>
@@ -1113,7 +1113,7 @@ export func UpliftScrollShowcase({ navigate, theme }) {
                 <div className={sceneActive ? "ul-overview-world is-zoomed-out" : "ul-overview-world"}>
                     <div className="ul-overview-topbar tnum">
                         <span>MULTI-STREAM WORKSPACE OVERVIEW</span>
-                        <span>ZOOM 0.50x · 3 PARALLEL PROTOCOLS · 0 DROP</span>
+                        <span>ZOOM 0.50x, 3 PARALLEL PROTOCOLS, 0 DROP</span>
                     </div>
                     <div className="ul-overview-cards">
                         <div className="ul-overview-card">
@@ -1123,7 +1123,7 @@ export func UpliftScrollShowcase({ navigate, theme }) {
                             </div>
                             <div className="ul-overview-card-metric tnum">95,801 req/s</div>
                             <p className="ul-overview-card-desc">h2c multiplexing, HPACK/QPACK headers, and Alt-Svc HTTP/3 stream dispatch.</p>
-                            <div className="ul-overview-card-foot tnum">streams: #1 #3 #5 #7 · 4.68 MB RSS</div>
+                            <div className="ul-overview-card-foot tnum">streams: #1 #3 #5 #7, 4.68 MB RSS</div>
                         </div>
 
                         <div className="ul-overview-card">
@@ -1133,7 +1133,7 @@ export func UpliftScrollShowcase({ navigate, theme }) {
                             </div>
                             <div className="ul-overview-card-metric tnum">115,281 msg/s</div>
                             <p className="ul-overview-card-desc">7 cast modes (unicast, roomcastOthers, broadcast) with zero-copy frames.</p>
-                            <div className="ul-overview-card-foot tnum">room: #lobby · 3 peers · 183 us p99</div>
+                            <div className="ul-overview-card-foot tnum">room: #lobby, 3 peers, 183 us p99</div>
                         </div>
 
                         <div className="ul-overview-card">
@@ -1143,7 +1143,7 @@ export func UpliftScrollShowcase({ navigate, theme }) {
                             </div>
                             <div className="ul-overview-card-metric tnum">0 dropped</div>
                             <p className="ul-overview-card-desc">Topic fan-out with automatic replay on reconnect and with/out RAII cleanup.</p>
-                            <div className="ul-overview-card-foot tnum">topic: orders · id: 41 · auto-leave</div>
+                            <div className="ul-overview-card-foot tnum">topic: orders, id: 41, auto-leave</div>
                         </div>
                     </div>
 
@@ -1170,7 +1170,7 @@ export func UpliftScrollShowcase({ navigate, theme }) {
             <div className="ul-test-runner-col">
                 <div className="ul-test-runner-head tnum">
                     <span>IN-MEMORY RUNNER</span>
-                    <span>4 / 4 PASS · 92 us</span>
+                    <span>4 / 4 PASS, 92 us</span>
                 </div>
                 <div className="ul-test-canvas-wrap">
                     <ProtocolCanvas
@@ -1218,7 +1218,7 @@ export func UpliftScrollShowcase({ navigate, theme }) {
                 <div className="container">
                     <div className="ul-tour-top">
                         <p className="section-eyebrow tnum">
-                            {active.num} / 04 · RUNTIME WALKTHROUGH
+                            {active.num} / 04, RUNTIME WALKTHROUGH
                         </p>
                         <div className="ul-tour-rail" aria-hidden="true">
                             <div className="ul-tour-rail-fill" style={{ width: railPct + "%" }} />
@@ -1342,7 +1342,7 @@ export func UpliftScrollShowcase({ navigate, theme }) {
         <div className="ul-mobile-showcase">
             <div className="container">
                 <div className="ul-mobile-top">
-                    <p className="section-eyebrow tnum">{active.num} / 04 · RUNTIME WALKTHROUGH</p>
+                    <p className="section-eyebrow tnum">{active.num} / 04, RUNTIME WALKTHROUGH</p>
                     <div className="ul-mobile-tabs" role="tablist" aria-label="Walkthrough chapters">
                         {TOUR_CHAPTERS.map((ch, idx) => <button
                             key={ch.id}

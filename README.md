@@ -6,7 +6,7 @@
 <h1 align="center">uplift</h1>
 
 <p align="center">
-  A fast, native web framework for <a href="https://uplang.dev">up</a> with HTTPS/TLS, REST, OpenAPI 3.1, WebSockets, SSE, OAuth 2.0, and MCP.
+  A fast web framework for <a href="https://uplang.dev">up</a> with HTTPS/TLS, REST, OpenAPI 3.1, WebSockets, SSE, OAuth 2.0, and MCP.
 </p>
 
 <p align="center">
@@ -21,7 +21,7 @@
   <img src="./docs/assets/demo_light.svg#gh-light-mode-only" width="800" alt="uplift terminal demo" />
 </p>
 
-`uplift` compiles web APIs, static/SPA hosts, real-time WebSocket/SSE services, and MCP servers into single native binaries using ~5 to 12 MB of memory with no garbage collector pauses. Native TLS 1.2/1.3, CORS, CSRF, gzip/deflate compression, cookies, multipart uploads, JWT/OAuth 2.0, and interactive OpenAPI 3.1 docs are built in.
+`uplift` compiles web APIs, static/SPA hosts, real-time WebSocket/SSE services, and MCP servers into single binaries using ~5 to 12 MB of memory with no garbage collector pauses. TLS 1.2/1.3, CORS, CSRF, gzip/deflate compression, cookies, multipart uploads, JWT/OAuth 2.0, and interactive OpenAPI 3.1 docs are built in.
 
 ## Install
 
@@ -126,12 +126,12 @@ Open `http://127.0.0.1:8080/docs` for the built-in Light/Dark OpenAPI 3.1 explor
 ## Highlights
 
 - **Real-time WebSockets & SSE:** Built-in `WsHub` rooms (`unicast`, `broadcast`, `roomcast`, `multicast`), `SseBroker` pub/sub with `Last-Event-ID` replay, and deterministic `with`/`out` cleanup ([guide](./docs/guides/sse_and_sockets.md)).
-- **HTTPS, Security & Uploads:** Native TLS 1.2/1.3 with ALPN (`h2`/`http/1.1`), mTLS, CORS, CSRF, rate limiting, signed cookies, `multipart/form-data`, and gzip/deflate compression ([guide](./docs/guides/https_and_tls.md)).
-- **Auth & MCP built in:** HS256 JWT, OAuth 2.0 (Client Credentials, PKCE `S256`, refresh rotation), and native Streamable HTTP (`POST /mcp`) + stdio (`uplift mcp`) MCP `2025-03-26` ([auth](./docs/guides/auth_and_oauth.md), [MCP](./docs/guides/mcp.md)).
+- **HTTPS, Security and Uploads:** TLS 1.2/1.3 with ALPN (`h2`/`http/1.1`), mTLS, CORS, CSRF, rate limiting, signed cookies, `multipart/form-data`, and gzip/deflate compression ([guide](./docs/guides/https_and_tls.md)).
+- **Auth & MCP built in:** HS256 JWT, OAuth 2.0 (Client Credentials, PKCE `S256`, refresh rotation), and Streamable HTTP (`POST /mcp`) + stdio (`uplift mcp`) MCP `2025-03-26` ([auth](./docs/guides/auth_and_oauth.md), [MCP](./docs/guides/mcp.md)).
 
 ## Benchmarks
 
-Measured on an isolated ephemeral **GCP `n2-standard-8` (Intel Ice Lake Xeon @ 2.60 GHz, 8 vCPU, 31.3 GiB RAM, Ubuntu 24.04.5 LTS, OS page caches dropped; [run 50118969076](https://github.com/KennethanCeyer/up/actions/runs/50118969076))** — 4 workers each in Release mode, 1 warmup + median of 5 zero-error trials over `127.0.0.1` loopback across REST, 64 KiB static files, SSE, and WebSocket echo. `uplift` ranks **#1 across all 4 workloads** in throughput, average latency, and memory footprint (`6.6–7.4 MB` flat RSS; full methodology and raw tables in [docs/BENCHMARKS.md](./docs/BENCHMARKS.md) and [benchmarks/](./benchmarks/README.md)):
+Measured on an isolated **GCP `n2-standard-8` (Intel Ice Lake Xeon @ 2.60 GHz, 8 vCPU, 31.3 GiB RAM, Ubuntu 24.04.5 LTS, OS page caches dropped; [run 50118969076](https://github.com/KennethanCeyer/up/actions/runs/50118969076))** with 4 workers each in Release mode, 1 warmup + median of 5 zero-error trials over `127.0.0.1` loopback across REST, 64 KiB static files, SSE, and WebSocket echo. `uplift` ranks **#1 across all 4 workloads** in throughput, average latency, and memory footprint (`6.6–7.4 MB` flat RSS; full methodology and raw tables in [docs/BENCHMARKS.md](./docs/BENCHMARKS.md) and [benchmarks/](./benchmarks/README.md)):
 
 ![Throughput (RPS)](./docs/assets/bench_throughput_dark.svg#gh-dark-mode-only)
 ![Throughput (RPS)](./docs/assets/bench_throughput_light.svg#gh-light-mode-only)
@@ -155,7 +155,7 @@ Measured on an isolated ephemeral **GCP `n2-standard-8` (Intel Ice Lake Xeon @ 2
 | Guide | What it covers |
 | --- | --- |
 | [Getting Started](./docs/GETTING_STARTED.md) | Launch your first HTTPS, JSON, WebSocket, and SSE app |
-| [HTTPS, TLS & Proxies](./docs/guides/https_and_tls.md) | Native TLS 1.2/1.3, mTLS, `308` redirect, and nginx/Caddy proxy setup |
+| [HTTPS, TLS & Proxies](./docs/guides/https_and_tls.md) | TLS 1.2/1.3, mTLS, `308` redirect, and nginx/Caddy proxy setup |
 | [CORS, CSRF & Security](./docs/guides/cors_and_security.md) | Multi-origin CORS, CSP/HSTS headers, CSRF, and rate limiting |
 | [Cookies, Uploads & Compression](./docs/guides/forms_cookies_compression.md) | Signed cookies, multipart uploads, gzip/deflate, and `/healthz` |
 | [MVC, Interceptors & OpenAPI](./docs/guides/mvc_and_openapi.md) | `@route.group`, `@middleware`, `@interceptor`, `/openapi.json`, and `/docs` |

@@ -440,7 +440,7 @@ export func HomePage({ navigate, openPlaygroundWith, theme }) {
                         <span className="impact-num tnum">80,582</span>
                         <span className="impact-tag">streams/s SSE</span>
                     </div>
-                    <p className="impact-sub">#1 across all 4 workloads — REST, Files, SSE, and WS/TCP.</p>
+                    <p className="impact-sub">#1 across all 4 workloads: REST, Files, SSE, and WS/TCP.</p>
                     <div className="pulse-lanes" aria-hidden="true">
                         <span className={animReady ? "pulse-lane is-active" : "pulse-lane"} style={{ animationDelay: "0s" }} />
                         <span className={animReady ? "pulse-lane is-active" : "pulse-lane"} style={{ animationDelay: "0.35s" }} />
