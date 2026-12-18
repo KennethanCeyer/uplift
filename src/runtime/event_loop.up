@@ -954,6 +954,9 @@ func runWorkerCoreFull(workerId: int, listenFd: int, fdqHandle: int, wakeFd: int
             asyncio.loopDel(loopId, listenFd)
             listenRegistered = false
         }
+        if isDraining && (activeConnHandle == 0 || atomic.load(activeConnHandle) == 0) && len(readBufs) == 0 {
+            break
+        }
         # Drain any pre-queued fds before entering epoll_wait
         if fdqHandle != 0 {
             qFd0 = asyncio.fdqPop(fdqHandle)

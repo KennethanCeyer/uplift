@@ -74,7 +74,12 @@ test "sse zero-alloc framing, retry, comment, and stream batching" {
     port = net.port(lfd)
     cfd = net.connect("127.0.0.1", port)
     assertTrue(cfd >= 0)
-    sfd = net.accept(lfd)
+    sfd = -1
+    for _ in range(100) {
+        sfd = net.accept(lfd)
+        if sfd >= 0 { break }
+        time.sleepMs(2)
+    }
     assertTrue(sfd >= 0)
     net.setTimeout(cfd, 2000, 2000)
 
