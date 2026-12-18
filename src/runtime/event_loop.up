@@ -1,26 +1,22 @@
-##! Non-blocking asyncio (epoll) multi-protocol worker reactor handling HTTP/1.1 Keep-Alive, REST JSON, zero-copy sendfile static files, side-coroutine SSE streaming, WebSockets, and raw TCP echo.
+##! Multi-worker non-blocking asyncio reactor engine (epoll/kqueue/WSAPoll) supporting HTTP/1.1 Keep-Alive, HTTP/2 h2c multiplexing, SSE, WebSocket RFC 6455, raw TCP echo, Slowloris timeouts, and graceful drain.
 
 import net
-import os
 import asyncio
+import time
 import cancel
 import atomic
-import time
-import json
-import ServerConfig, TransportMode from core.types
-import jsonEscape, eqIgnoreCase from core.extensions
 import HttpRequest, parseHttpRequest from protocol.http_parser
-import HttpResponse, fastWriteJson from protocol.http_codec
-import H2Session, h2IsPreface, h2IsPartialPreface, h2DecodeFrame, h2EncodeSettings, h2EncodeSettingsAck, h2EncodePingAck, h2EncodeWindowUpdate, h2EncodeGoaway, h2EncodeResponseFrames, h2cUpgradeResponse from protocol.http2
-import sseEventGenerator, pumpSseSideStream, sseCloseResponseHeaders, appendDecimalInt from protocol.sse
-import wsHandshakeResponse, wsDecodeFrame, wsEncodeFrame from protocol.socket
+import HttpResponse from protocol.http_codec
+import wsHandshakeResponse, wsDecodeFrame from protocol.socket
+import H2Session, h2IsPreface, h2IsPartialPreface, h2EncodeSettings, h2EncodeResponseFrames, h2cUpgradeResponse from protocol.http2
 import Router from routing.router
-import serveStaticFileZeroCopy, StaticFileCache from runtime.static_files
-import buildBuiltInOpenApiJson, buildBuiltInDocsHtml from mvc.builtin_api
-import OAuth2Provider, createDefaultOAuth2Provider, parseOAuthBody from security.oauth2
-import McpServer, createBuiltInUpliftMcpServer from mcp.mcp
+import StaticFileCache from runtime.static_files
+import OAuth2Provider from security.oauth2
+import McpServer from mcp.mcp
+import IoPoller, ConnTimeoutWheel, ensurePollerFdCapacity from runtime.poller
+import WorkerServices, formatRouterTableJsonImpl, buildDefaultRouterImpl, resolveMultiplexedHttpResponseImpl, processH2ConnectionBufferImpl, fastQueryParamImpl, fastQueryParamIntImpl, tryFastHttpGetWithBufImpl, dispatchHttpRequestLazyImpl from runtime.http_dispatch
 
-## Per-connection state tracked by a single-threaded asyncio worker event loop.
+## Per-connection state tracked by each worker event loop (HTTP/1.1, WebSocket, or raw TCP echo).
 class ConnState {
     fd: int
     mode: int
@@ -28,10 +24,10 @@ class ConnState {
     lastActiveMs: int
     requestsHandled: int
 
-    ## Initializes per-connection reactor state.
-    ## @param fd Accepted client socket descriptor.
-    ## @param mode Connection protocol mode (0=HTTP, 1=TCP Echo, 2=WebSocket).
-    ## @param nowMs Current monotonic millisecond timestamp.
+    ## Initializes a connection state record.
+    ## @param fd Client socket descriptor.
+    ## @param mode Initial protocol mode (1=HTTP, 2=TCP echo, 3=WebSocket).
+    ## @param nowMs Current monotonic/wall millisecond timestamp.
     func init(fd: int, mode: int, nowMs: int) {
         this.fd = fd
         this.mode = mode
@@ -41,308 +37,11 @@ class ConnState {
     }
 }
 
-## Formats registered routes from `router` into a compact JSON string (used by `/api/routes` and MCP).
-## @param router Configured Router instance.
-## @param methodFilter Optional HTTP verb filter (empty for all).
-## @returns Serialized JSON routes object.
-func formatRouterTableJson(router: Router, methodFilter: str) -> str {
-    sbR = StrBuf()
-    sbR.append("{\"count\":" + str(router.routeCount()) + ",\"routes\":[")
-    selected = router.routes
-    if methodFilter != "" {
-        selected = router.routesForMethod(methodFilter)
-    }
-    for ri in range(len(selected)) {
-        if ri > 0 { sbR.append(",") }
-        rt = selected[ri]
-        sbR.append("{\"method\":\"" + rt.method + "\",\"pattern\":\"" + rt.pattern.jsonEscape() + "\",\"tag\":\"" + rt.tag + "\"}")
-    }
-    sbR.append("]}")
-    return sbR.str()
-}
-
-## Lazy worker-local container for OAuth 2.0 / JWT and MCP services so non-auth/TCP/WS workers pay zero startup memory or CPU.
-class WorkerServices {
-    oauthReady: bool
-    mcpReady: bool
-    oauthProv: OAuth2Provider?
-    mcpSrv: McpServer?
-
-    ## Initializes an empty lazy service container.
-    func init() {
-        this.oauthReady = false
-        this.mcpReady = false
-        this.oauthProv = nil
-        this.mcpSrv = nil
-    }
-
-    ## Returns the worker-local `OAuth2Provider`, creating it lazily on first auth/JWT request.
-    ## @returns Initialized `OAuth2Provider`.
-    func getOAuth() -> OAuth2Provider {
-        if !this.oauthReady {
-            jwtSecret = os.env("UPLIFT_JWT_SECRET")
-            if jwtSecret == "" { jwtSecret = "uplift-dev-jwt-secret-change-me" }
-            this.oauthProv = createDefaultOAuth2Provider("http://127.0.0.1:8080", jwtSecret)
-            this.oauthReady = true
-        }
-        return this.oauthProv.expect("oauth provider initialized")
-    }
-
-    ## Returns the worker-local `McpServer`, creating it lazily on first `POST /mcp` request.
-    ## @param router Configured Router instance for route introspection resources.
-    ## @returns Initialized `McpServer`.
-    func getMcp(router: Router) -> McpServer {
-        if !this.mcpReady {
-            this.mcpSrv = createBuiltInUpliftMcpServer(buildBuiltInOpenApiJson(), formatRouterTableJson(router, ""))
-            this.mcpReady = true
-        }
-        return this.mcpSrv.expect("mcp server initialized")
-    }
-}
-
-## Ensures O(1) fd-indexed state arrays can address descriptor `fd`.
-## @param modes Per-fd protocol mode table (`0`=unused, `1`=HTTP, `2`=TCP, `3`=WS).
-## @param activeMs Per-fd last activity millisecond table.
-## @param fd File descriptor index to accommodate.
-func ensureFdCapacity(modes: List<int>, activeMs: List<int>, fd: int) -> nil {
-    while len(modes) <= fd {
-        modes.push(0)
-        activeMs.push(0)
-    }
-}
-
-## Registers an accepted client descriptor into a worker's epoll loop and O(1) fd state tables.
-## @param loopId Worker asyncio epoll handle.
-## @param cfd Accepted non-blocking client descriptor.
-## @param initMode Protocol mode (`1`=HTTP, `2`=TCP, `3`=WS).
-## @param nowMs Current monotonic millisecond timestamp.
-## @param fdModes Per-fd mode table.
-## @param fdActiveMs Per-fd activity timestamp table.
-## @param activeFds Compact list of open client fds for timeout sweep and teardown.
-## @param activeConnHandle Shared atomic active-connection gauge handle.
-func registerWorkerClientFd(loopId: int, cfd: int, initMode: int, nowMs: int, fdModes: List<int>, fdActiveMs: List<int>, activeFds: List<int>, activeConnHandle: int) -> nil {
-    ensureFdCapacity(fdModes, fdActiveMs, cfd)
-    if fdModes[cfd] == 0 {
-        activeFds.push(cfd)
-    }
-    fdModes[cfd] = initMode
-    fdActiveMs[cfd] = nowMs
-    asyncio.loopAdd(loopId, cfd, 9, cfd)
-    if activeConnHandle != 0 { atomic.add(activeConnHandle, 1) }
-}
-
-## Built-in high-performance handler dispatcher supporting REST JSON, lazy OAuth 2.0 / JWT, lazy MCP, SSE side streams, static zero-copy files, OpenAPI `/docs`, and health checks.
-## @param clientFd Connected client socket descriptor.
-## @param req Parsed HTTP request with route parameters populated.
-## @param router Configured Router instance.
-## @param staticRoot Static file root directory (empty if disabled).
-## @param cancelHandle Server/request cooperative cancellation token handle.
-## @param reqCountHandle Shared atomic request counter handle.
-## @param cancelCountHandle Shared atomic cancelled-request counter handle.
-## @param services Lazy worker-local `WorkerServices` container.
-## @returns True if the TCP connection should stay open (Keep-Alive), false if it should be closed.
-func dispatchHttpRequestLazy(clientFd: int, req: HttpRequest, router: Router, staticRoot: str, cancelHandle: int, reqCountHandle: int, cancelCountHandle: int, services: WorkerServices) -> bool {
-    if cancelHandle != 0 && cancel.isCancelled(cancelHandle) {
-        if cancelCountHandle != 0 { atomic.add(cancelCountHandle, 1) }
-        res503 = HttpResponse().status(503).setKeepAlive(false).json("{\"error\":\"server shutting down\"}")
-        res503.writeToFd(clientFd)
-        return false
-    }
-
-    if reqCountHandle != 0 { atomic.add(reqCountHandle, 1) }
-
-    # Fast path for built-in benchmark & framework endpoints
-    if req.method == "GET" {
-        if req.path == "/health" {
-            fastWriteJson(clientFd, "{\"status\":\"ok\",\"server\":\"uplift\"}", req.keepAlive)
-            return req.keepAlive
-        }
-        if req.path == "/api/json" || req.path == "/json" {
-            fastWriteJson(clientFd, "{\"message\":\"Hello from uplift\",\"framework\":\"uplift\",\"zeroCopy\":true}", req.keepAlive)
-            return req.keepAlive
-        }
-        if req.path == "/sse" || req.path == "/events" {
-            cnt = 10
-            cStr = req.queryOr("count", "")
-            if cStr != "" {
-                parsedC = cStr.toInt()
-                if parsedC > 0 && parsedC <= 10000 { cnt = parsedC }
-            }
-            startId = 1
-            leId = req.headerOr("last-event-id", "")
-            if leId != "" {
-                startId = leId.toInt() + 1
-                if startId <= 0 { startId = 1 }
-            }
-            reqTok = cancel.child(cancelHandle)
-            gen = side sseEventGenerator("tick", cnt, startId)
-            pumpSseSideStream(clientFd, gen, reqTok)
-            cancel.free(reqTok)
-            return false
-        }
-    }
-
-    # Route table lookup (static O(1) map + dynamic :param / *wildcard)
-    rm = router.matchRoute(req.method, req.path)
-    if rm.matched {
-        req.params = rm.params
-        hid = rm.handlerId
-        if hid == 100 {
-            uid = req.paramOr("id", "0")
-            qFmt = req.queryOr("format", "full")
-            body = "{\"id\":\"" + uid.jsonEscape() + "\",\"name\":\"user-" + uid.jsonEscape() + "\",\"format\":\"" + qFmt.jsonEscape() + "\",\"ok\":true}"
-            fastWriteJson(clientFd, body, req.keepAlive)
-            return req.keepAlive
-        }
-        if hid == 101 {
-            bodyEcho = "{\"echo\":\"" + req.body.jsonEscape() + "\",\"bytes\":" + str(len(req.body)) + "}"
-            fastWriteJson(clientFd, bodyEcho, req.keepAlive)
-            return req.keepAlive
-        }
-        if hid == 102 {
-            fastWriteJson(clientFd, formatRouterTableJson(router, req.queryOr("method", "")), req.keepAlive)
-            return req.keepAlive
-        }
-        if hid == 103 && staticRoot != "" {
-            relP = "/" + req.paramOr("filepath", "index.html")
-            serveStaticFileZeroCopy(clientFd, req, staticRoot, relP)
-            return req.keepAlive
-        }
-        if hid == 104 {
-            fastWriteJson(clientFd, buildBuiltInOpenApiJson(), req.keepAlive)
-            return req.keepAlive
-        }
-        if hid == 105 {
-            resDocs = HttpResponse().status(200).setKeepAlive(req.keepAlive).html(buildBuiltInDocsHtml())
-            resDocs.writeToFd(clientFd)
-            return req.keepAlive
-        }
-        if hid == 106 {
-            oauthProv = services.getOAuth()
-            fastWriteJson(clientFd, oauthProv.discoveryMetadataJson(), req.keepAlive)
-            return req.keepAlive
-        }
-        if hid == 107 {
-            oauthProv = services.getOAuth()
-            params = parseOAuthBody(req.body)
-            if !params.has("grant_type") && params.has("grantType") { params["grant_type"] = params["grantType"] }
-            if !params.has("client_id") && params.has("clientId") { params["client_id"] = params["clientId"] }
-            if !params.has("client_secret") && params.has("clientSecret") { params["client_secret"] = params["clientSecret"] }
-            tokRes = oauthProv.exchangeToken(params, req.headerOr("authorization", ""))
-            resTok = HttpResponse().status(tokRes.statusCode).header("Cache-Control", "no-store").header("Pragma", "no-cache").setKeepAlive(req.keepAlive).json(tokRes.toJson())
-            resTok.writeToFd(clientFd)
-            return req.keepAlive
-        }
-        if hid == 108 {
-            oauthProv = services.getOAuth()
-            ar = oauthProv.authorize(
-                req.queryOr("client_id", ""),
-                req.queryOr("redirect_uri", ""),
-                req.queryOr("scope", ""),
-                req.queryOr("state", ""),
-                req.queryOr("sub", "demo-user"),
-                req.queryOr("code_challenge", ""),
-                req.queryOr("code_challenge_method", "S256")
-            )
-            if !ar.ok {
-                errAuth = json.object()
-                errAuth.setStr("error", ar.error)
-                errAuth.setStr("error_description", ar.errorDescription)
-                resAe = HttpResponse().status(400).setKeepAlive(req.keepAlive).json(errAuth.stringify())
-                resAe.writeToFd(clientFd)
-                return req.keepAlive
-            }
-            okAuth = json.object()
-            okAuth.setStr("code", ar.code)
-            okAuth.setStr("state", ar.state)
-            okAuth.setStr("redirect_uri", ar.redirectLocation)
-            fastWriteJson(clientFd, okAuth.stringify(), req.keepAlive)
-            return req.keepAlive
-        }
-        if hid == 109 {
-            oauthProv = services.getOAuth()
-            ip = parseOAuthBody(req.body)
-            tokIn = ""
-            if ip.has("token") { tokIn = ip["token"] }
-            fastWriteJson(clientFd, oauthProv.introspect(tokIn), req.keepAlive)
-            return req.keepAlive
-        }
-        if hid == 110 {
-            oauthProv = services.getOAuth()
-            rp = parseOAuthBody(req.body)
-            tokRev = ""
-            if rp.has("token") { tokRev = rp["token"] }
-            revoked = oauthProv.revoke(tokRev)
-            rObj = json.object()
-            rObj.setBool("revoked", revoked)
-            fastWriteJson(clientFd, rObj.stringify(), req.keepAlive)
-            return req.keepAlive
-        }
-        if hid == 111 {
-            oauthProv = services.getOAuth()
-            vr = oauthProv.verifyAccessToken(req.headerOr("authorization", ""), ["read"])
-            if !vr.ok {
-                errMe = json.object()
-                errMe.setStr("error", vr.error)
-                errMe.setStr("path", "/api/me")
-                res401 = HttpResponse().status(401).header("WWW-Authenticate", "Bearer realm=\"uplift\"").setKeepAlive(req.keepAlive).json(errMe.stringify())
-                res401.writeToFd(clientFd)
-                return req.keepAlive
-            }
-            meObj = json.object()
-            meObj.setStr("sub", vr.claims.sub)
-            meObj.setStr("iss", vr.claims.iss)
-            meObj.setStr("aud", vr.claims.aud)
-            meObj.setStr("scope", vr.claims.scope)
-            meObj.setStr("jti", vr.claims.jti)
-            meObj.setBool("authenticated", true)
-            fastWriteJson(clientFd, meObj.stringify(), req.keepAlive)
-            return req.keepAlive
-        }
-        if hid == 112 {
-            mcpSrv = services.getMcp(router)
-            mRes = mcpSrv.handleHttpPost(req.body, req.headerOr("mcp-session-id", ""))
-            resMcp = HttpResponse().status(mRes.statusCode).setKeepAlive(req.keepAlive)
-            if mRes.sessionId != "" {
-                resMcp.header("Mcp-Session-Id", mRes.sessionId)
-            }
-            if mRes.body != "" {
-                resMcp.json(mRes.body)
-            } else {
-                resMcp.text("")
-            }
-            resMcp.writeToFd(clientFd)
-            return req.keepAlive
-        }
-        # Generic registered route response
-        fastWriteJson(clientFd, "{\"handler\":" + str(hid) + ",\"path\":\"" + req.path.jsonEscape() + "\"}", req.keepAlive)
-        return req.keepAlive
-    }
-
-    if rm.methodNotAllowed {
-        res405 = HttpResponse().status(405).header("Allow", rm.allowedMethods).setKeepAlive(req.keepAlive).json("{\"error\":\"method not allowed\"}")
-        res405.writeToFd(clientFd)
-        return req.keepAlive
-    }
-
-    # Static file fallback when staticRoot is configured and path starts with /static/ or /files/
-    if staticRoot != "" && (req.method == "GET" || req.method == "HEAD") {
-        if req.path.startsWith("/static/") {
-            rel = req.path.readN(7, len(req.path) - 7).toStr()
-            serveStaticFileZeroCopy(clientFd, req, staticRoot, rel)
-            return req.keepAlive
-        }
-        if req.path.startsWith("/files/") {
-            rel2 = req.path.readN(6, len(req.path) - 6).toStr()
-            serveStaticFileZeroCopy(clientFd, req, staticRoot, rel2)
-            return req.keepAlive
-        }
-    }
-
-    res404 = HttpResponse().status(404).setKeepAlive(req.keepAlive).json("{\"error\":\"not found\",\"path\":\"" + req.path.jsonEscape() + "\"}")
-    res404.writeToFd(clientFd)
-    return req.keepAlive
-}
+## Formats the live Router table into a compact JSON string, optionally filtered by HTTP method.
+## @param router Active Router instance.
+## @param methodFilter Optional uppercase HTTP verb filter, or empty string for all routes.
+## @returns JSON object string listing matched routes.
+func formatRouterTableJson(router: Router, methodFilter: str) -> str { return formatRouterTableJsonImpl(router, methodFilter) }
 
 ## Built-in high-performance handler dispatcher accepting explicit OAuth 2.0 and MCP service instances.
 ## @param clientFd Connected client socket descriptor.
@@ -354,57 +53,23 @@ func dispatchHttpRequestLazy(clientFd: int, req: HttpRequest, router: Router, st
 ## @param cancelCountHandle Shared atomic cancelled-request counter handle.
 ## @param oauthProv Worker-local OAuth2Provider handling JWT/OAuth endpoints.
 ## @param mcpSrv Worker-local McpServer handling Streamable HTTP `POST /mcp`.
-## @returns True if the TCP connection should stay open (Keep-Alive), false if it should be closed.
+## @returns True if the TCP connection should stay open (Keep-Alive).
 func dispatchHttpRequestFull(clientFd: int, req: HttpRequest, router: Router, staticRoot: str, cancelHandle: int, reqCountHandle: int, cancelCountHandle: int, oauthProv: OAuth2Provider, mcpSrv: McpServer) -> bool {
     svcs = WorkerServices()
     svcs.oauthProv = oauthProv
     svcs.oauthReady = true
     svcs.mcpSrv = mcpSrv
     svcs.mcpReady = true
-    return dispatchHttpRequestLazy(clientFd, req, router, staticRoot, cancelHandle, reqCountHandle, cancelCountHandle, svcs)
+    return dispatchHttpRequestLazyImpl(clientFd, req, router, staticRoot, cancelHandle, reqCountHandle, cancelCountHandle, svcs)
 }
 
-## Resolves an HttpRequest into an HttpResponse for HTTP/2 multiplexed streams and HTTP/3 request streams.
-## @param req Parsed HttpRequest (`HTTP/2.0` or `HTTP/3.0`).
+## Resolves an HTTP/2 or HTTP/3 multiplexed request against built-in endpoints and `router`.
+## @param req Decoded HTTP/2 or HTTP/3 HttpRequest.
 ## @param router Configured Router instance.
 ## @returns Populated HttpResponse ready for HPACK/QPACK framing.
-func resolveMultiplexedHttpResponse(req: HttpRequest, router: Router) -> HttpResponse {
-    if req.method == "GET" {
-        if req.path == "/health" {
-            return HttpResponse().status(200).json("{\"status\":\"ok\",\"server\":\"uplift\",\"protocol\":\"" + req.version + "\"}")
-        }
-        if req.path == "/api/json" || req.path == "/json" {
-            return HttpResponse().status(200).json("{\"message\":\"Hello from uplift\",\"framework\":\"uplift\",\"protocol\":\"" + req.version + "\",\"zeroCopy\":true}")
-        }
-        if req.path == "/openapi.json" {
-            return HttpResponse().status(200).json(buildBuiltInOpenApiJson())
-        }
-        if req.path == "/docs" || req.path == "/docs/" {
-            return HttpResponse().status(200).html(buildBuiltInDocsHtml())
-        }
-        if req.path == "/api/routes" {
-            return HttpResponse().status(200).json(formatRouterTableJson(router, ""))
-        }
-    }
-    if req.method == "POST" && req.path == "/api/echo" {
-        return HttpResponse().status(200).json("{\"echo\":\"" + req.body.jsonEscape() + "\",\"protocol\":\"" + req.version + "\"}")
-    }
-    m = router.matchRoute(req.method, req.path)
-    if m.matched {
-        if m.handlerId == 104 {
-            uid = ""
-            if m.params.has("id") { uid = m.params["id"] }
-            return HttpResponse().status(200).json("{\"id\":\"" + uid.jsonEscape() + "\",\"name\":\"user-" + uid.jsonEscape() + "\",\"protocol\":\"" + req.version + "\",\"ok\":true}")
-        }
-        return HttpResponse().status(200).json("{\"ok\":true,\"path\":\"" + req.path.jsonEscape() + "\",\"protocol\":\"" + req.version + "\"}")
-    }
-    if m.methodNotAllowed {
-        return HttpResponse().status(405).header("Allow", m.allowedMethods).json("{\"error\":\"method not allowed\"}")
-    }
-    return HttpResponse().status(404).json("{\"error\":\"not found\",\"path\":\"" + req.path.jsonEscape() + "\"}")
-}
+func resolveMultiplexedHttpResponse(req: HttpRequest, router: Router) -> HttpResponse { return resolveMultiplexedHttpResponseImpl(req, router) }
 
-## Processes buffered RFC 9113 HTTP/2 frames on `tagFd`, replying to SETTINGS/PING/WINDOW_UPDATE and dispatching completed streams.
+## Processes buffered RFC 9113 HTTP/2 frames on `tagFd` with flow control (`WINDOW_UPDATE`), `SETTINGS`, `PING`, `CONTINUATION`, `RST_STREAM`, and `GOAWAY`.
 ## @param tagFd Connected HTTP/2 client socket descriptor.
 ## @param sess Per-connection H2Session state.
 ## @param rawBuf Buffered raw bytes to parse.
@@ -412,63 +77,7 @@ func resolveMultiplexedHttpResponse(req: HttpRequest, router: Router) -> HttpRes
 ## @param reqCounter Single-element counter box incremented per completed HTTP/2 stream.
 ## @returns Remaining unconsumed bytes (or `"__CLOSE__"` to terminate the connection).
 func processH2ConnectionBuffer(tagFd: int, sess: H2Session, rawBuf: str, router: Router, reqCounter: List<int>) -> str {
-    cur = rawBuf
-    if sess.awaitingPreface {
-        if h2IsPartialPreface(cur) { return cur }
-        if h2IsPreface(cur) {
-            sess.awaitingPreface = false
-            if len(cur) > 24 { cur = cur.readN(24, len(cur) - 24).toStr() }
-            else { cur = "" }
-        } else {
-            sess.awaitingPreface = false
-        }
-    }
-    while len(cur) >= 9 {
-        fr = h2DecodeFrame(cur, sess.maxFrameSize)
-        if !fr.valid {
-            net.writeAllFd(tagFd, h2EncodeGoaway(sess.lastStreamId, 1))
-            return "__CLOSE__"
-        }
-        if !fr.complete { break }
-        if fr.consumedBytes >= len(cur) { cur = "" }
-        else { cur = cur.readN(fr.consumedBytes, len(cur) - fr.consumedBytes).toStr() }
-
-        if fr.frameType == 4 {
-            if (fr.flags & 1) == 0 {
-                if net.writeAllFd(tagFd, h2EncodeSettingsAck()) < 0 { return "__CLOSE__" }
-            }
-        } else if fr.frameType == 6 {
-            if (fr.flags & 1) == 0 {
-                if net.writeAllFd(tagFd, h2EncodePingAck(fr.payload)) < 0 { return "__CLOSE__" }
-            }
-        } else if fr.frameType == 7 {
-            sess.closed = true
-            return "__CLOSE__"
-        } else if fr.frameType == 3 {
-            sess.onReset(fr.streamId)
-        } else if fr.frameType == 1 {
-            req = sess.onHeaders(fr.streamId, fr.flags, fr.payload)
-            if req.complete {
-                res = resolveMultiplexedHttpResponse(req, router)
-                wire = h2EncodeResponseFrames(fr.streamId, res)
-                if net.writeAllFd(tagFd, wire) < 0 { return "__CLOSE__" }
-                reqCounter[0] = reqCounter[0] + 1
-            }
-        } else if fr.frameType == 0 {
-            if len(fr.payload) > 0 {
-                wu = h2EncodeWindowUpdate(0, len(fr.payload)) + h2EncodeWindowUpdate(fr.streamId, len(fr.payload))
-                net.writeAllFd(tagFd, wu)
-            }
-            req = sess.onData(fr.streamId, fr.flags, fr.payload)
-            if req.complete {
-                res = resolveMultiplexedHttpResponse(req, router)
-                wire = h2EncodeResponseFrames(fr.streamId, res)
-                if net.writeAllFd(tagFd, wire) < 0 { return "__CLOSE__" }
-                reqCounter[0] = reqCounter[0] + 1
-            }
-        }
-    }
-    return cur
+    return processH2ConnectionBufferImpl(tagFd, sess, rawBuf, router, reqCounter)
 }
 
 ## Convenience wrapper preserving the 7-argument HTTP dispatcher signature with lazy default OAuth 2.0 and MCP services.
@@ -481,8 +90,7 @@ func processH2ConnectionBuffer(tagFd: int, sess: H2Session, rawBuf: str, router:
 ## @param cancelCountHandle Shared atomic cancelled-request counter handle.
 ## @returns True if Keep-Alive connection should remain open.
 func dispatchHttpRequest(clientFd: int, req: HttpRequest, router: Router, staticRoot: str, cancelHandle: int, reqCountHandle: int, cancelCountHandle: int) -> bool {
-    svcs = WorkerServices()
-    return dispatchHttpRequestLazy(clientFd, req, router, staticRoot, cancelHandle, reqCountHandle, cancelCountHandle, svcs)
+    return dispatchHttpRequestLazyImpl(clientFd, req, router, staticRoot, cancelHandle, reqCountHandle, cancelCountHandle, WorkerServices())
 }
 
 ## Extracts a single URL query parameter value from a raw query StrSpan without allocating a map.
@@ -490,187 +98,16 @@ func dispatchHttpRequest(clientFd: int, req: HttpRequest, router: Router, static
 ## @param key Target query key to locate.
 ## @param fallback Default value when key is absent.
 ## @returns Raw parameter value string or `fallback`.
-func fastQueryParam(qSp: StrSpan, key: str, fallback: str) -> str {
-    qn = len(qSp)
-    kn = len(key)
-    if qn == 0 || kn == 0 { return fallback }
-    pos = 0
-    while pos < qn {
-        amp = qSp.indexOfByte(38, pos)
-        segEnd = amp
-        if segEnd < 0 { segEnd = qn }
-        eq = qSp.indexOfByte(61, pos)
-        if eq > pos && eq < segEnd && (eq - pos) == kn {
-            if qSp.readN(pos, kn).eqStr(key) {
-                return qSp.readN(eq + 1, segEnd - eq - 1).toStr()
-            }
-        }
-        pos = segEnd + 1
-    }
-    return fallback
-}
+func fastQueryParam(qSp: StrSpan, key: str, fallback: str) -> str { return fastQueryParamImpl(qSp, key, fallback) }
 
-## Extracts a single non-negative integer URL query parameter directly from a raw query StrSpan without allocating a string.
+## Extracts a single non-negative integer URL query parameter directly from a raw query StrSpan.
 ## @param qSp Zero-copy StrSpan view over the query string without leading `?`.
 ## @param key Target query key to locate.
 ## @param fallback Default value when key is absent or non-numeric.
 ## @returns Parsed non-negative integer value or `fallback`.
-func fastQueryParamInt(qSp: StrSpan, key: str, fallback: int) -> int {
-    qn = len(qSp)
-    kn = len(key)
-    if qn == 0 || kn == 0 { return fallback }
-    pos = 0
-    while pos < qn {
-        amp = qSp.indexOfByte(38, pos)
-        segEnd = amp
-        if segEnd < 0 { segEnd = qn }
-        eq = qSp.indexOfByte(61, pos)
-        if eq > pos && eq < segEnd && (eq - pos) == kn {
-            if qSp.readN(pos, kn).eqStr(key) {
-                vPos = eq + 1
-                if vPos >= segEnd { return fallback }
-                acc = 0
-                while vPos < segEnd {
-                    b = qSp.byteAt(vPos)
-                    if b < 48 || b > 57 { return fallback }
-                    acc = acc * 10 + (b - 48)
-                    vPos += 1
-                }
-                return acc
-            }
-        }
-        pos = segEnd + 1
-    }
-    return fallback
-}
-
-## Zero-allocation fast path for single-packet HTTP/1.1 GET requests using a reusable worker-local scratch `StrBuf` for SSE framing.
-## Returns `1` (handled, keep-alive), `2` (handled, close connection), or `0` (not eligible; fall through to full parser).
-## @param clientFd Connected client socket descriptor.
-## @param raw Single-packet receive buffer.
-## @param fileCache Worker-local StaticFileCache instance.
-## @param staticRoot Configured static file root directory.
-## @param cancelHandle Server cooperative cancellation handle.
-## @param sseScratch Reusable worker-local `StrBuf` cleared and filled for batched SSE frame output.
-## @returns `0` to fall back, `1` if handled and keep-alive, `2` if handled and close.
-func tryFastHttpGetWithBuf(clientFd: int, raw: str, fileCache: StaticFileCache, staticRoot: str, cancelHandle: int, sseScratch: StrBuf) -> int {
-    n = len(raw)
-    if n < 18 { return 0 }
-    sp = raw.readN(0, n)
-    # Require "GET /" prefix and exact single-request "\r\n\r\n" terminator at end of chunk
-    if sp.byteAt(0) != 71 || sp.byteAt(1) != 69 || sp.byteAt(2) != 84 || sp.byteAt(3) != 32 || sp.byteAt(4) != 47 {
-        return 0
-    }
-    if sp.byteAt(n - 4) != 13 || sp.byteAt(n - 3) != 10 || sp.byteAt(n - 2) != 13 || sp.byteAt(n - 1) != 10 {
-        return 0
-    }
-    lineEnd = sp.indexOfByte(13, 4)
-    if lineEnd <= 13 || lineEnd + 1 >= n || sp.byteAt(lineEnd + 1) != 10 { return 0 }
-    sp2 = sp.indexOfByte(32, 4)
-    if sp2 <= 4 || sp2 >= lineEnd { return 0 }
-    if !sp.readN(sp2 + 1, lineEnd - sp2 - 1).eqStr("HTTP/1.1") { return 0 }
-
-    # Reject fast path if request contains Upgrade, Range, If-None-Match, Last-Event-ID, or pipelined second request
-    hdrBlock = sp.readN(lineEnd + 2, n - lineEnd - 4)
-    keepAlive = true
-    pos = 0
-    hn = len(hdrBlock)
-    while pos < hn {
-        nl = hdrBlock.indexOfByte(13, pos)
-        if nl < 0 { break }
-        if nl == pos {
-            # Another \r\n\r\n appeared before end -> pipelined request, fall back
-            return 0
-        }
-        b0 = hdrBlock.byteAt(pos)
-        # Check U/u (Upgrade), R/r (Range), I/i (If-None-Match), L/l (Last-Event-ID), C/c (Connection)
-        if b0 == 85 || b0 == 117 || b0 == 82 || b0 == 114 || b0 == 73 || b0 == 105 || b0 == 76 || b0 == 108 {
-            return 0
-        }
-        if b0 == 67 || b0 == 99 {
-            col = hdrBlock.indexOfByte(58, pos)
-            if col > pos && col < nl && hdrBlock.readN(pos, col - pos).eqIgnoreCase("connection") {
-                vs = col + 1
-                while vs < nl && hdrBlock.byteAt(vs) == 32 { vs += 1 }
-                vSp = hdrBlock.readN(vs, nl - vs)
-                if vSp.eqIgnoreCase("close") { keepAlive = false }
-                else if !vSp.eqIgnoreCase("keep-alive") { return 0 }
-            }
-        }
-        pos = nl + 2
-    }
-
-    if cancelHandle != 0 && cancel.isCancelled(cancelHandle) { return 0 }
-
-    targetLen = sp2 - 4
-    targetSp = sp.readN(4, targetLen)
-    qIdx = targetSp.indexOfByte(63, 0)
-    pathLen = targetLen
-    if qIdx >= 0 { pathLen = qIdx }
-    pathSp = targetSp.readN(0, pathLen)
-
-    if pathSp.eqStr("/health") {
-        fastWriteJson(clientFd, "{\"status\":\"ok\",\"server\":\"uplift\"}", keepAlive)
-        if keepAlive { return 1 }
-        return 2
-    }
-    if pathSp.eqStr("/api/json") || pathSp.eqStr("/json") {
-        fastWriteJson(clientFd, "{\"message\":\"Hello from uplift\",\"framework\":\"uplift\",\"zeroCopy\":true}", keepAlive)
-        if keepAlive { return 1 }
-        return 2
-    }
-    if pathLen > 11 && pathSp.readN(0, 11).eqStr("/api/users/") {
-        idSp = pathSp.readN(11, pathLen - 11)
-        if idSp.indexOfByte(47, 0) < 0 {
-            uid = idSp.toStr()
-            qFmt = "full"
-            if qIdx >= 0 {
-                qFmt = fastQueryParam(targetSp.readN(qIdx + 1, targetLen - qIdx - 1), "format", "full")
-            }
-            body = "{\"id\":\"" + uid.jsonEscape() + "\",\"name\":\"user-" + uid.jsonEscape() + "\",\"format\":\"" + qFmt.jsonEscape() + "\",\"ok\":true}"
-            fastWriteJson(clientFd, body, keepAlive)
-            if keepAlive { return 1 }
-            return 2
-        }
-    }
-    if pathSp.eqStr("/events") || pathSp.eqStr("/sse") {
-        cnt = 10
-        if qIdx >= 0 {
-            pc = fastQueryParamInt(targetSp.readN(qIdx + 1, targetLen - qIdx - 1), "count", 10)
-            if pc > 0 && pc <= 10000 { cnt = pc }
-        }
-        clear(sseScratch)
-        sseScratch.append(sseCloseResponseHeaders())
-        si = 1
-        while si <= cnt {
-            if (si & 63) == 0 && cancelHandle != 0 && cancel.isCancelled(cancelHandle) { break }
-            sseScratch.append("id: ")
-            appendDecimalInt(sseScratch, si)
-            sseScratch.append("\nevent: tick\ndata: {\"seq\":")
-            appendDecimalInt(sseScratch, si)
-            sseScratch.append(",\"topic\":\"tick\"}\n\n")
-            if sseScratch.len() >= 4096 {
-                if net.writeAllFd(clientFd, sseScratch.str()) < 0 { return 2 }
-                clear(sseScratch)
-            }
-            si += 1
-        }
-        if sseScratch.len() > 0 {
-            net.writeAllFd(clientFd, sseScratch.str())
-        }
-        return 2
-    }
-    if staticRoot != "" && pathLen > 8 && pathSp.readN(0, 8).eqStr("/static/") {
-        rel = pathSp.readN(7, pathLen - 7).toStr()
-        fileCache.serveFastGet(clientFd, rel, keepAlive)
-        if keepAlive { return 1 }
-        return 2
-    }
-    return 0
-}
+func fastQueryParamInt(qSp: StrSpan, key: str, fallback: int) -> int { return fastQueryParamIntImpl(qSp, key, fallback) }
 
 ## Zero-allocation fast path for single-packet HTTP/1.1 GET requests without Upgrade/Range/If-None-Match/Last-Event-ID headers.
-## Returns `1` (handled, keep-alive), `2` (handled, close connection), or `0` (not eligible; fall through to full parser).
 ## @param clientFd Connected client socket descriptor.
 ## @param raw Single-packet receive buffer.
 ## @param fileCache Worker-local StaticFileCache instance.
@@ -678,37 +115,15 @@ func tryFastHttpGetWithBuf(clientFd: int, raw: str, fileCache: StaticFileCache, 
 ## @param cancelHandle Server cooperative cancellation handle.
 ## @returns `0` to fall back, `1` if handled and keep-alive, `2` if handled and close.
 func tryFastHttpGet(clientFd: int, raw: str, fileCache: StaticFileCache, staticRoot: str, cancelHandle: int) -> int {
-    return tryFastHttpGetWithBuf(clientFd, raw, fileCache, staticRoot, cancelHandle, StrBuf())
+    return tryFastHttpGetWithBufImpl(clientFd, raw, fileCache, staticRoot, cancelHandle, StrBuf())
 }
 
-## Creates the default Router populated with REST, echo, route introspection, and static file endpoints.
+## Creates the default Router populated with REST, echo, route introspection, OAuth, MCP, and static file endpoints.
 ## @param hasStatic True when static file serving should be mounted on `/static/*filepath`.
 ## @returns Populated Router instance.
-func buildDefaultRouter(hasStatic: bool) -> Router {
-    r = Router()
-    r.addRoute("GET", "/health", 1, "system", 100)
-    r.addRoute("GET", "/api/json", 2, "api", 100)
-    r.addRoute("GET", "/events", 3, "sse", 90)
-    r.addRoute("GET", "/api/users/:id", 100, "api", 80)
-    r.addRoute("POST", "/api/echo", 101, "api", 80)
-    r.addRoute("GET", "/api/routes", 102, "system", 70)
-    r.addRoute("GET", "/openapi.json", 104, "system", 70)
-    r.addRoute("GET", "/docs", 105, "system", 70)
-    r.addRoute("GET", "/.well-known/oauth-authorization-server", 106, "auth", 70)
-    r.addRoute("POST", "/oauth/token", 107, "auth", 70)
-    r.addRoute("GET", "/oauth/authorize", 108, "auth", 70)
-    r.addRoute("POST", "/oauth/introspect", 109, "auth", 70)
-    r.addRoute("POST", "/oauth/revoke", 110, "auth", 70)
-    r.addRoute("GET", "/api/me", 111, "auth", 70)
-    r.addRoute("POST", "/mcp", 112, "mcp", 70)
-    if hasStatic {
-        r.addRoute("GET", "/static/*filepath", 103, "static", 50)
-    }
-    return r
-}
+func buildDefaultRouter(hasStatic: bool) -> Router { return buildDefaultRouterImpl(hasStatic) }
 
 ## Processes a full HTTP/1.1, WebSocket upgrade, h2c upgrade, or HTTP/2 preface receive buffer for `tagFd`.
-## Returns the next connection mode (`1` HTTP, `3` WebSocket, `5` HTTP/2) or `-1` when the connection should be closed.
 ## @param tagFd Client socket descriptor.
 ## @param chunk Newly received bytes.
 ## @param maxBodyBytes Maximum allowed HTTP body size in bytes.
@@ -723,9 +138,7 @@ func buildDefaultRouter(hasStatic: bool) -> Router {
 ## @returns Next connection mode (`1`, `3`, `5`) or `-1` to close.
 func processHttpChunkFull(tagFd: int, chunk: str, maxBodyBytes: int, router: Router, staticRoot: str, cancelHandle: int, cancelCountHandle: int, services: WorkerServices, readBufs: Map<int, str>, h2Sessions: Map<int, H2Session>, h2ReqBox: List<int>) -> int {
     curHttp = chunk
-    if len(readBufs) > 0 && readBufs.has(tagFd) {
-        curHttp = readBufs[tagFd] + chunk
-    }
+    if len(readBufs) > 0 && readBufs.has(tagFd) { curHttp = readBufs[tagFd] + chunk }
     if h2IsPartialPreface(curHttp) {
         readBufs[tagFd] = curHttp
         return 1
@@ -733,22 +146,13 @@ func processHttpChunkFull(tagFd: int, chunk: str, maxBodyBytes: int, router: Rou
     if h2IsPreface(curHttp) {
         sess = H2Session()
         h2Sessions[tagFd] = sess
-        if net.writeAllFd(tagFd, h2EncodeSettings(128, 65535, 16384)) < 0 {
-            return -1
-        }
+        if net.writeAllFd(tagFd, h2EncodeSettings(128, 65535, 16384)) < 0 { return -1 }
         remAfterPref = ""
-        if len(curHttp) > 24 {
-            remAfterPref = curHttp.readN(24, len(curHttp) - 24).toStr()
-        }
-        remH2 = processH2ConnectionBuffer(tagFd, sess, remAfterPref, router, h2ReqBox)
-        if remH2 == "__CLOSE__" {
-            return -1
-        }
-        if len(remH2) > 0 {
-            readBufs[tagFd] = remH2
-        } else if len(readBufs) > 0 && readBufs.has(tagFd) {
-            readBufs.delete(tagFd)
-        }
+        if len(curHttp) > 24 { remAfterPref = curHttp.readN(24, len(curHttp) - 24).toStr() }
+        remH2 = processH2ConnectionBufferImpl(tagFd, sess, remAfterPref, router, h2ReqBox)
+        if remH2 == "__CLOSE__" { return -1 }
+        if len(remH2) > 0 { readBufs[tagFd] = remH2 }
+        else if len(readBufs) > 0 && readBufs.has(tagFd) { readBufs.delete(tagFd) }
         return 5
     }
 
@@ -758,51 +162,38 @@ func processHttpChunkFull(tagFd: int, chunk: str, maxBodyBytes: int, router: Rou
         req = parseHttpRequest(curHttp, maxBodyBytes)
         if !req.valid {
             if req.payloadTooLarge {
-                res413 = HttpResponse().problem(413, "Payload Too Large", "Request exceeds configured maximum body limit (" + str(maxBodyBytes) + " bytes)").setKeepAlive(false)
-                res413.writeToFd(tagFd)
+                HttpResponse().problem(413, "Payload Too Large", "Request exceeds configured maximum body limit (" + str(maxBodyBytes) + " bytes)").setKeepAlive(false).writeToFd(tagFd)
             } else {
-                res400 = HttpResponse().status(400).setKeepAlive(false).json("{\"error\":\"malformed http request\"}")
-                res400.writeToFd(tagFd)
+                HttpResponse().status(400).setKeepAlive(false).json("{\"error\":\"malformed http request\"}").writeToFd(tagFd)
             }
             shouldClose = true
             break
         }
         if !req.complete { break }
-
-        if req.consumedBytes >= len(curHttp) {
-            curHttp = ""
-        } else {
-            curHttp = curHttp.readN(req.consumedBytes, len(curHttp) - req.consumedBytes).toStr()
-        }
+        if req.consumedBytes >= len(curHttp) { curHttp = "" }
+        else { curHttp = curHttp.readN(req.consumedBytes, len(curHttp) - req.consumedBytes).toStr() }
 
         if req.isWebSocketUpgrade && req.wsKey != "" {
-            hs = wsHandshakeResponse(req.wsKey)
-            if net.writeAllFd(tagFd, hs) < 0 {
-                shouldClose = true
-            } else {
-                nextMode = 3
-            }
+            if net.writeAllFd(tagFd, wsHandshakeResponse(req.wsKey)) < 0 { shouldClose = true }
+            else { nextMode = 3 }
             break
         }
-
         if req.headers.has("upgrade") && req.headers["upgrade"].toLower() == "h2c" {
             sessUp = H2Session()
             sessUp.lastStreamId = 1
             sessUp.awaitingPreface = true
             h2Sessions[tagFd] = sessUp
             req.version = "HTTP/2.0"
-            resUp = resolveMultiplexedHttpResponse(req, router)
+            resUp = resolveMultiplexedHttpResponseImpl(req, router)
             wireUp = h2cUpgradeResponse() + h2EncodeSettings(128, 65535, 16384) + h2EncodeResponseFrames(1, resUp)
-            if net.writeAllFd(tagFd, wireUp) < 0 {
-                shouldClose = true
-            } else {
+            if net.writeAllFd(tagFd, wireUp) < 0 { shouldClose = true }
+            else {
                 nextMode = 5
                 h2ReqBox[0] += 1
             }
             break
         }
-
-        keepOpen = dispatchHttpRequestLazy(tagFd, req, router, staticRoot, cancelHandle, 0, cancelCountHandle, services)
+        keepOpen = dispatchHttpRequestLazyImpl(tagFd, req, router, staticRoot, cancelHandle, 0, cancelCountHandle, services)
         h2ReqBox[0] += 1
         if !keepOpen {
             shouldClose = true
@@ -819,15 +210,12 @@ func processHttpChunkFull(tagFd: int, chunk: str, maxBodyBytes: int, router: Rou
     return nextMode
 }
 
-## Admits a newly accepted/popped client socket into the worker loop, performing an opportunistic non-blocking read in HTTP mode so short-lived requests (such as bounded SSE streams) complete without epoll registration overhead.
-## @param loopId Active asyncio loop handle.
-## @param cfd Newly accepted client socket descriptor.
-## @param initMode Initial connection protocol mode (`1` HTTP, `2` TCP echo).
-## @param nowMs Current monotonic millisecond timestamp.
-## @param fdModes Per-fd mode table.
-## @param fdActiveMs Per-fd last-activity timestamp table.
-## @param activeFds Active fd list for idle sweeps.
-## @param activeConnHandle Shared atomic active-connections handle.
+## Admits a newly accepted client socket into `poller` and `wheel`, performing an opportunistic non-blocking HTTP read so short-lived streams complete with zero epoll overhead.
+## @param poller Active `IoPoller`.
+## @param wheel Active `ConnTimeoutWheel`.
+## @param cfd Accepted client descriptor.
+## @param initMode Initial connection protocol mode (`1`=HTTP, `2`=TCP echo).
+## @param nowMs Current millisecond timestamp.
 ## @param maxBodyBytes Maximum allowed HTTP body size.
 ## @param router Worker Router instance.
 ## @param fileCache Worker StaticFileCache instance.
@@ -840,28 +228,29 @@ func processHttpChunkFull(tagFd: int, chunk: str, maxBodyBytes: int, router: Rou
 ## @param h2ReqBox Single-element counter box incremented with handled requests.
 ## @param sseScratch Reusable worker-local `StrBuf` for SSE framing.
 ## @returns Number of requests completed inline during admission.
-func admitWorkerClientFd(loopId: int, cfd: int, initMode: int, nowMs: int, fdModes: List<int>, fdActiveMs: List<int>, activeFds: List<int>, activeConnHandle: int, maxBodyBytes: int, router: Router, fileCache: StaticFileCache, staticRoot: str, cancelHandle: int, cancelCountHandle: int, services: WorkerServices, readBufs: Map<int, str>, h2Sessions: Map<int, H2Session>, h2ReqBox: List<int>, sseScratch: StrBuf) -> int {
+func admitWorkerClientFd(poller: IoPoller, wheel: ConnTimeoutWheel, cfd: int, initMode: int, nowMs: int, maxBodyBytes: int, router: Router, fileCache: StaticFileCache, staticRoot: str, cancelHandle: int, cancelCountHandle: int, services: WorkerServices, readBufs: Map<int, str>, h2Sessions: Map<int, H2Session>, h2ReqBox: List<int>, sseScratch: StrBuf) -> int {
     if initMode != 1 {
-        registerWorkerClientFd(loopId, cfd, initMode, nowMs, fdModes, fdActiveMs, activeFds, activeConnHandle)
+        wheel.track(poller, cfd, initMode, nowMs)
         return 0
     }
     chunk0 = net.readFd(cfd, 16384)
     rc0 = net.lastStatus()
     if rc0 == -2 {
-        registerWorkerClientFd(loopId, cfd, 1, nowMs, fdModes, fdActiveMs, activeFds, activeConnHandle)
+        wheel.track(poller, cfd, 1, nowMs)
+        wheel.markPartialRequest(cfd, nowMs)
         return 0
     }
     if rc0 == 0 || rc0 == -1 {
         net.closeFd(cfd)
         return 0
     }
-    fastRc0 = tryFastHttpGetWithBuf(cfd, chunk0, fileCache, staticRoot, cancelHandle, sseScratch)
+    fastRc0 = tryFastHttpGetWithBufImpl(cfd, chunk0, fileCache, staticRoot, cancelHandle, sseScratch)
     if fastRc0 == 2 {
         net.closeFd(cfd)
         return 1
     }
     if fastRc0 == 1 {
-        registerWorkerClientFd(loopId, cfd, 1, nowMs, fdModes, fdActiveMs, activeFds, activeConnHandle)
+        wheel.track(poller, cfd, 1, nowMs)
         return 1
     }
     h2ReqBox[0] = 0
@@ -872,9 +261,170 @@ func admitWorkerClientFd(loopId: int, cfd: int, initMode: int, nowMs: int, fdMod
         if len(readBufs) > 0 && readBufs.has(cfd) { readBufs.delete(cfd) }
         if len(h2Sessions) > 0 && h2Sessions.has(cfd) { h2Sessions.delete(cfd) }
     } else {
-        registerWorkerClientFd(loopId, cfd, nextMode, nowMs, fdModes, fdActiveMs, activeFds, activeConnHandle)
+        wheel.track(poller, cfd, nextMode, nowMs)
+        if nextMode == 1 && len(readBufs) > 0 && readBufs.has(cfd) { wheel.markPartialRequest(cfd, nowMs) }
     }
     return doneReqs
+}
+
+## Processes buffered RFC 6455 WebSocket frames on echo socket `tagFd` (handles Close, Ping->Pong, Text/Binary echo, partial frames).
+## @param tagFd WebSocket client socket descriptor.
+## @param rawBuf Accumulated wire bytes.
+## @param readBufs Worker-local partial read buffer map.
+## @param wheel Active `ConnTimeoutWheel`.
+## @param countBox Single-element counter incremented per echoed frame.
+## @returns True if the connection should close.
+func processWsEchoBuffer(tagFd: int, rawBuf: str, readBufs: Map<int, str>, wheel: ConnTimeoutWheel, countBox: List<int>) -> bool {
+    cur = rawBuf
+    shouldClose = false
+    while len(cur) > 0 {
+        wf = wsDecodeFrame(cur)
+        if !wf.valid {
+            shouldClose = true
+            break
+        }
+        if !wf.complete { break }
+        if wf.consumedBytes >= len(cur) { cur = "" }
+        else { cur = cur.readN(wf.consumedBytes, len(cur) - wf.consumedBytes).toStr() }
+        if wf.opcode == 8 {
+            net.writeWsFrameFd(tagFd, 8, true, "")
+            shouldClose = true
+            break
+        }
+        if wf.opcode == 9 {
+            net.writeWsFrameFd(tagFd, 10, true, wf.payload)
+        } else if wf.opcode == 1 || wf.opcode == 2 {
+            if net.writeWsFrameFd(tagFd, wf.opcode, true, wf.payload) < 0 {
+                shouldClose = true
+                break
+            }
+            countBox[0] = countBox[0] + 1
+        }
+    }
+    if shouldClose || len(cur) == 0 {
+        if len(readBufs) > 0 && readBufs.has(tagFd) { readBufs.delete(tagFd) }
+        if !shouldClose { wheel.setMode(tagFd, 3) }
+    } else {
+        readBufs[tagFd] = cur
+        wheel.setMode(tagFd, 4)
+    }
+    return shouldClose
+}
+
+## Handles a single readable client descriptor event inside the worker reactor across TCP echo, WebSocket, HTTP/2, and HTTP/1.1 modes.
+## @param tagFd Ready client socket descriptor.
+## @param cMode Current connection protocol mode (`1`=HTTP, `2`=TCP, `3`=WS fast, `4`=WS buffered, `5`=HTTP/2).
+## @param isDraining True when graceful drain is active.
+## @param nowMs Current timestamp in milliseconds.
+## @param wheel Active `ConnTimeoutWheel`.
+## @param maxBodyBytes Maximum HTTP body size.
+## @param router Worker Router instance.
+## @param fileCache Worker StaticFileCache instance.
+## @param staticRoot Static file root directory.
+## @param cancelHandle Cancellation handle.
+## @param cancelCountHandle Cancelled-request atomic counter handle.
+## @param services Lazy WorkerServices container.
+## @param readBufs Worker partial-read buffer map.
+## @param h2Sessions Worker HTTP/2 session map.
+## @param h2ReqBox Single-element counter box incremented with handled requests.
+## @param sseScratch Reusable SSE scratch `StrBuf`.
+## @returns True if `tagFd` should be closed after this event.
+func handleWorkerReadableFd(tagFd: int, cMode: int, isDraining: bool, nowMs: int, wheel: ConnTimeoutWheel, maxBodyBytes: int, router: Router, fileCache: StaticFileCache, staticRoot: str, cancelHandle: int, cancelCountHandle: int, services: WorkerServices, readBufs: Map<int, str>, h2Sessions: Map<int, H2Session>, h2ReqBox: List<int>, sseScratch: StrBuf) -> bool {
+    h2ReqBox[0] = 0
+    if cMode == 2 {
+        eRc = net.echoOnceFd(tagFd, 16384)
+        if eRc > 0 { h2ReqBox[0] = 1; return false }
+        return eRc == 0 || eRc == -1
+    }
+    if cMode == 3 {
+        wRc = net.wsEchoFd(tagFd, 16384)
+        if wRc > 0 { h2ReqBox[0] = wRc; return false }
+        if wRc == 0 || wRc == -1 { return true }
+        if wRc == -3 {
+            chunkWs = net.lastReadBuf()
+            if len(chunkWs) > 0 { return processWsEchoBuffer(tagFd, chunkWs, readBufs, wheel, h2ReqBox) }
+        }
+        return false
+    }
+    chunk = net.readFd(tagFd, 16384)
+    rc = net.lastStatus()
+    if rc == 0 || rc == -1 { return true }
+    if rc <= 0 { return false }
+    if cMode == 5 {
+        prevH2 = ""
+        if len(readBufs) > 0 && readBufs.has(tagFd) { prevH2 = readBufs[tagFd] }
+        if !h2Sessions.has(tagFd) { h2Sessions[tagFd] = H2Session() }
+        remH2 = processH2ConnectionBufferImpl(tagFd, h2Sessions[tagFd], prevH2 + chunk, router, h2ReqBox)
+        if remH2 == "__CLOSE__" { return true }
+        if len(remH2) == 0 {
+            if len(readBufs) > 0 && readBufs.has(tagFd) { readBufs.delete(tagFd) }
+        } else {
+            readBufs[tagFd] = remH2
+        }
+        return false
+    }
+    if cMode == 4 {
+        prevWs = ""
+        if len(readBufs) > 0 && readBufs.has(tagFd) { prevWs = readBufs[tagFd] }
+        return processWsEchoBuffer(tagFd, prevWs + chunk, readBufs, wheel, h2ReqBox)
+    }
+    fastRc = 0
+    if len(readBufs) == 0 || !readBufs.has(tagFd) {
+        fastRc = tryFastHttpGetWithBufImpl(tagFd, chunk, fileCache, staticRoot, cancelHandle, sseScratch)
+    }
+    if fastRc > 0 {
+        h2ReqBox[0] = 1
+        wheel.clearPartialRequest(tagFd)
+        return fastRc == 2 || isDraining
+    }
+    nextMode = processHttpChunkFull(tagFd, chunk, maxBodyBytes, router, staticRoot, cancelHandle, cancelCountHandle, services, readBufs, h2Sessions, h2ReqBox)
+    if nextMode < 0 { return true }
+    wheel.setMode(tagFd, nextMode)
+    if nextMode == 1 && len(readBufs) > 0 && readBufs.has(tagFd) {
+        wheel.markPartialRequest(tagFd, nowMs)
+    } else {
+        wheel.clearPartialRequest(tagFd)
+        if isDraining && nextMode == 1 && h2ReqBox[0] > 0 { return true }
+    }
+    return false
+}
+
+## Purges per-fd buffers and HTTP/2 session state associated with a closed descriptor.
+## @param fd Closed socket descriptor.
+## @param readBufs Worker partial read buffer map.
+## @param h2Sessions Worker HTTP/2 session map.
+func cleanupClosedWorkerFd(fd: int, readBufs: Map<int, str>, h2Sessions: Map<int, H2Session>) -> nil {
+    if len(readBufs) > 0 && readBufs.has(fd) { readBufs.delete(fd) }
+    if len(h2Sessions) > 0 && h2Sessions.has(fd) { h2Sessions.delete(fd) }
+}
+
+## Drains all pending client descriptors from lock-free `fdqHandle` and admits each into `poller` and `wheel`.
+## @param fdqHandle Lock-free fd handoff queue handle.
+## @param poller Active `IoPoller`.
+## @param wheel Active `ConnTimeoutWheel`.
+## @param initConnMode Initial protocol mode (`1`=HTTP, `2`=TCP echo).
+## @param nowMs Current millisecond timestamp.
+## @param maxBodyBytes Maximum HTTP body size.
+## @param router Worker Router instance.
+## @param fileCache Worker StaticFileCache instance.
+## @param staticRoot Configured static file root directory.
+## @param cancelHandle Shared cancellation handle.
+## @param cancelCountHandle Shared atomic cancelled-request counter handle.
+## @param services Worker-local lazy services container.
+## @param readBufs Worker-local partial read buffer map.
+## @param h2Sessions Worker-local HTTP/2 session map.
+## @param h2ReqBox Single-element counter box.
+## @param sseScratch Reusable SSE scratch `StrBuf`.
+## @returns Total inline requests completed (`-1` if queue was empty).
+func drainFdqClients(fdqHandle: int, poller: IoPoller, wheel: ConnTimeoutWheel, initConnMode: int, nowMs: int, maxBodyBytes: int, router: Router, fileCache: StaticFileCache, staticRoot: str, cancelHandle: int, cancelCountHandle: int, services: WorkerServices, readBufs: Map<int, str>, h2Sessions: Map<int, H2Session>, h2ReqBox: List<int>, sseScratch: StrBuf) -> int {
+    qFd = asyncio.fdqPop(fdqHandle)
+    if qFd < 0 { return -1 }
+    done = 0
+    while qFd >= 0 {
+        done += admitWorkerClientFd(poller, wheel, qFd, initConnMode, nowMs, maxBodyBytes, router, fileCache, staticRoot, cancelHandle, cancelCountHandle, services, readBufs, h2Sessions, h2ReqBox, sseScratch)
+        qFd = asyncio.fdqPop(fdqHandle)
+    }
+    return done
 }
 
 ## Core single-threaded asyncio worker reactor supporting direct `listenFd`, lock-free `fdqHandle` handoff, Slowloris header/body timeout (`408`), payload limit (`413`), and graceful in-flight draining.
@@ -895,88 +445,41 @@ func admitWorkerClientFd(loopId: int, cfd: int, initMode: int, nowMs: int, fdMod
 ## @param drainingHandle Shared atomic draining flag (`1` stops accepting new sockets while draining in-flight requests), or `0`.
 ## @returns Total requests/messages processed by this worker.
 func runWorkerCoreFull(workerId: int, listenFd: int, fdqHandle: int, wakeFd: int, modeVal: int, maxBodyBytes: int, keepAliveMs: int, requestTimeoutMs: int, staticRoot: str, cancelHandle: int, reqCountHandle: int, activeConnHandle: int, cancelCountHandle: int, sleepAtomHandle: int, drainingHandle: int) -> int {
-    loopId = asyncio.loopNew(512)
-    if loopId == 0 { return 0 }
-    out {
-        asyncio.loopClose(loopId)
-    }
+    poller = IoPoller(512)
+    if !poller.isOpen() { return 0 }
+    out { poller.close() }
 
     listenRegistered = false
-    if listenFd >= 0 {
-        asyncio.loopAdd(loopId, listenFd, 1, listenFd)
-        listenRegistered = true
-    }
-    if wakeFd >= 0 {
-        asyncio.loopAdd(loopId, wakeFd, 1, wakeFd)
-    }
+    if listenFd >= 0 { poller.add(listenFd, 1); listenRegistered = true }
+    if wakeFd >= 0 { poller.add(wakeFd, 1) }
 
     router = Router()
-    if modeVal != 1 {
-        router = buildDefaultRouter(staticRoot != "")
-    }
+    if modeVal != 1 { router = buildDefaultRouterImpl(staticRoot != "") }
     services = WorkerServices()
     fileCache = StaticFileCache(staticRoot, 128)
-    out {
-        fileCache.closeAll()
-    }
+    out { fileCache.closeAll() }
     sseScratch = StrBuf()
     acceptedBatch = List<int>()
-    fdModes = List<int>()
-    fdActiveMs = List<int>()
-    activeFds = List<int>()
     readBufs = Map<int, str>()
-    reqStartMs = Map<int, int>()
     h2Sessions = Map<int, H2Session>()
-    h2ReqBox = List<int>()
-    h2ReqBox.push(0)
+    h2ReqBox = [0]
     initConnMode = 1
     if modeVal == 1 { initConnMode = 2 }
+    nowMs = time.nowMs()
+    wheel = ConnTimeoutWheel(keepAliveMs, requestTimeoutMs, nowMs, activeConnHandle)
     localReqs = 0
     pendingReqs = 0
     hotPolls = 0
-    lastSweepMs = time.nowMs()
-    nowMs = lastSweepMs
     loopTicks = 0
-    sweepIntervalMs = 1000
-    if requestTimeoutMs > 0 && requestTimeoutMs < 4000 {
-        sweepIntervalMs = requestTimeoutMs / 4
-        if sweepIntervalMs < 20 { sweepIntervalMs = 20 }
-    }
-    if keepAliveMs > 0 && keepAliveMs < 4000 {
-        candSw = keepAliveMs / 4
-        if candSw < 20 { candSw = 20 }
-        if candSw < sweepIntervalMs { sweepIntervalMs = candSw }
-    }
 
     while !cancel.isCancelled(cancelHandle) {
         isDraining = drainingHandle != 0 && atomic.load(drainingHandle) != 0
-        if isDraining && listenRegistered && listenFd >= 0 {
-            asyncio.loopDel(loopId, listenFd)
-            listenRegistered = false
-        }
-        if isDraining && (activeConnHandle == 0 || atomic.load(activeConnHandle) == 0) && len(readBufs) == 0 {
-            break
-        }
-        # Drain any pre-queued fds before entering epoll_wait
+        if isDraining && listenRegistered && listenFd >= 0 { poller.remove(listenFd); listenRegistered = false }
+        if isDraining && (activeConnHandle == 0 || atomic.load(activeConnHandle) == 0) && len(readBufs) == 0 { break }
+
         if fdqHandle != 0 {
-            qFd0 = asyncio.fdqPop(fdqHandle)
-            if qFd0 >= 0 {
-                while qFd0 >= 0 {
-                    inlineReqs = admitWorkerClientFd(loopId, qFd0, initConnMode, nowMs, fdModes, fdActiveMs, activeFds, activeConnHandle, maxBodyBytes, router, fileCache, staticRoot, cancelHandle, cancelCountHandle, services, readBufs, h2Sessions, h2ReqBox, sseScratch)
-                    if inlineReqs > 0 {
-                        localReqs += inlineReqs
-                        pendingReqs += inlineReqs
-                    } else if requestTimeoutMs > 0 && initConnMode == 1 && qFd0 >= 0 && qFd0 < len(fdModes) && fdModes[qFd0] == 1 {
-                        reqStartMs[qFd0] = nowMs
-                    }
-                    qFd0 = asyncio.fdqPop(fdqHandle)
-                }
-                hotPolls = 48
-                if pendingReqs >= 64 {
-                    if reqCountHandle != 0 { atomic.add(reqCountHandle, pendingReqs) }
-                    pendingReqs = 0
-                }
-            }
+            dr0 = drainFdqClients(fdqHandle, poller, wheel, initConnMode, nowMs, maxBodyBytes, router, fileCache, staticRoot, cancelHandle, cancelCountHandle, services, readBufs, h2Sessions, h2ReqBox, sseScratch)
+            if dr0 >= 0 { localReqs += dr0; pendingReqs += dr0; hotPolls = 48 }
         }
 
         waitTimeout = 25
@@ -985,74 +488,42 @@ func runWorkerCoreFull(workerId: int, listenFd: int, fdqHandle: int, wakeFd: int
         } else if sleepAtomHandle != 0 {
             atomic.store(sleepAtomHandle, 1)
             if fdqHandle != 0 {
-                qChk = asyncio.fdqPop(fdqHandle)
-                if qChk >= 0 {
+                dr1 = drainFdqClients(fdqHandle, poller, wheel, initConnMode, nowMs, maxBodyBytes, router, fileCache, staticRoot, cancelHandle, cancelCountHandle, services, readBufs, h2Sessions, h2ReqBox, sseScratch)
+                if dr1 >= 0 {
                     atomic.store(sleepAtomHandle, 0)
-                    while qChk >= 0 {
-                        inlineReqsC = admitWorkerClientFd(loopId, qChk, initConnMode, nowMs, fdModes, fdActiveMs, activeFds, activeConnHandle, maxBodyBytes, router, fileCache, staticRoot, cancelHandle, cancelCountHandle, services, readBufs, h2Sessions, h2ReqBox, sseScratch)
-                        if inlineReqsC > 0 {
-                            localReqs += inlineReqsC
-                            pendingReqs += inlineReqsC
-                        } else if requestTimeoutMs > 0 && initConnMode == 1 && qChk >= 0 && qChk < len(fdModes) && fdModes[qChk] == 1 {
-                            reqStartMs[qChk] = nowMs
-                        }
-                        qChk = asyncio.fdqPop(fdqHandle)
-                    }
-                    hotPolls = 48
+                    localReqs += dr1; pendingReqs += dr1; hotPolls = 48
                     continue
                 }
             }
         }
-        nEv = asyncio.loopWait(loopId, waitTimeout)
-        if sleepAtomHandle != 0 && waitTimeout > 0 {
-            atomic.store(sleepAtomHandle, 0)
-        }
+        nEv = poller.poll(waitTimeout)
+        if sleepAtomHandle != 0 && waitTimeout > 0 { atomic.store(sleepAtomHandle, 0) }
         if nEv > 0 {
             hotPolls = 48
         } else {
-            if hotPolls > 0 {
-                hotPolls -= 1
-                continue
-            }
+            if hotPolls > 0 { hotPolls -= 1; continue }
             if pendingReqs > 0 {
                 if reqCountHandle != 0 { atomic.add(reqCountHandle, pendingReqs) }
                 pendingReqs = 0
             }
-            if keepAliveMs > 0 || requestTimeoutMs > 0 {
-                nowMs = time.nowMs()
-            }
+            if keepAliveMs > 0 || requestTimeoutMs > 0 { nowMs = time.nowMs() }
         }
         loopTicks += 1
-        if (keepAliveMs > 0 || requestTimeoutMs > 0) && (loopTicks & 15) == 0 {
-            nowMs = time.nowMs()
-        }
+        if (keepAliveMs > 0 || requestTimeoutMs > 0) && (loopTicks & 15) == 0 { nowMs = time.nowMs() }
 
         for ei in range(nEv) {
-            tagFd = asyncio.loopEventTag(loopId, ei)
-            flags = asyncio.loopEventFlags(loopId, ei)
-
+            tagFd = poller.eventTag(ei)
+            flags = poller.eventFlags(ei)
             if wakeFd >= 0 && tagFd == wakeFd {
                 asyncio.wakeDrain(wakeFd)
                 if fdqHandle != 0 {
-                    while true {
-                        qFd = asyncio.fdqPop(fdqHandle)
-                        if qFd < 0 { break }
-                        inlineReqsW = admitWorkerClientFd(loopId, qFd, initConnMode, nowMs, fdModes, fdActiveMs, activeFds, activeConnHandle, maxBodyBytes, router, fileCache, staticRoot, cancelHandle, cancelCountHandle, services, readBufs, h2Sessions, h2ReqBox, sseScratch)
-                        if inlineReqsW > 0 {
-                            localReqs += inlineReqsW
-                            pendingReqs += inlineReqsW
-                        } else if requestTimeoutMs > 0 && initConnMode == 1 && qFd >= 0 && qFd < len(fdModes) && fdModes[qFd] == 1 {
-                            reqStartMs[qFd] = nowMs
-                        }
-                    }
+                    drW = drainFdqClients(fdqHandle, poller, wheel, initConnMode, nowMs, maxBodyBytes, router, fileCache, staticRoot, cancelHandle, cancelCountHandle, services, readBufs, h2Sessions, h2ReqBox, sseScratch)
+                    if drW > 0 { localReqs += drW; pendingReqs += drW }
                 }
                 continue
             }
-
             if listenFd >= 0 && tagFd == listenFd {
                 if isDraining { continue }
-                # Drain all pending incoming TCP connections in non-blocking accept batch first
-                # so peer HTTP request bytes settle in kernel buffers before opportunistic admission read
                 clear(acceptedBatch)
                 while true {
                     cfd = net.acceptNb(listenFd)
@@ -1060,250 +531,29 @@ func runWorkerCoreFull(workerId: int, listenFd: int, fdqHandle: int, wakeFd: int
                     acceptedBatch.push(cfd)
                 }
                 for ai in range(len(acceptedBatch)) {
-                    acfd = acceptedBatch[ai]
-                    inlineReqsA = admitWorkerClientFd(loopId, acfd, initConnMode, nowMs, fdModes, fdActiveMs, activeFds, activeConnHandle, maxBodyBytes, router, fileCache, staticRoot, cancelHandle, cancelCountHandle, services, readBufs, h2Sessions, h2ReqBox, sseScratch)
-                    if inlineReqsA > 0 {
-                        localReqs += inlineReqsA
-                        pendingReqs += inlineReqsA
-                    } else if requestTimeoutMs > 0 && initConnMode == 1 && acfd >= 0 && acfd < len(fdModes) && fdModes[acfd] == 1 {
-                        reqStartMs[acfd] = nowMs
-                    }
+                    irA = admitWorkerClientFd(poller, wheel, acceptedBatch[ai], initConnMode, nowMs, maxBodyBytes, router, fileCache, staticRoot, cancelHandle, cancelCountHandle, services, readBufs, h2Sessions, h2ReqBox, sseScratch)
+                    localReqs += irA; pendingReqs += irA
                 }
                 continue
             }
-
-            if tagFd < 0 || tagFd >= len(fdModes) || fdModes[tagFd] == 0 {
-                asyncio.loopDel(loopId, tagFd)
-                net.closeFd(tagFd)
-                continue
-            }
-
-            # Close immediately on peer error/hangup when not readable
-            if (flags & 4) != 0 && (flags & 1) == 0 {
-                asyncio.loopDel(loopId, tagFd)
-                net.closeFd(tagFd)
-                fdModes[tagFd] = 0
-                if len(readBufs) > 0 && readBufs.has(tagFd) { readBufs.delete(tagFd) }
-                if len(reqStartMs) > 0 && reqStartMs.has(tagFd) { reqStartMs.delete(tagFd) }
-                if len(h2Sessions) > 0 && h2Sessions.has(tagFd) { h2Sessions.delete(tagFd) }
-                if activeConnHandle != 0 { atomic.sub(activeConnHandle, 1) }
-                continue
-            }
-
-            cMode = fdModes[tagFd]
-            if keepAliveMs > 0 { fdActiveMs[tagFd] = nowMs }
-            shouldClose = false
-
-            if cMode == 2 {
-                # Zero-alloc raw TCP echo fast path (single TLS recv -> MSG_NOSIGNAL send, zero heap allocs)
-                eRc = net.echoOnceFd(tagFd, 16384)
-                if eRc > 0 {
-                    localReqs += 1
-                    pendingReqs += 1
-                } else if eRc == 0 || eRc == -1 {
-                    shouldClose = true
-                }
-            } else if cMode == 3 {
-                # Zero-alloc RFC 6455 WebSocket fast echo path (zero Map lookups, zero heap allocs)
-                wRc = net.wsEchoFd(tagFd, 16384)
-                if wRc > 0 {
-                    localReqs += wRc
-                    pendingReqs += wRc
-                } else if wRc == 0 || wRc == -1 {
-                    shouldClose = true
-                } else if wRc == -3 {
-                    # Lossless fallback for partial frames, Close (opcode 8), Ping (opcode 9), or unmasked frames
-                    {
-                        chunkWs = net.lastReadBuf()
-                        if len(chunkWs) > 0 {
-                            curBuf = chunkWs
-                            while len(curBuf) > 0 {
-                                wf = wsDecodeFrame(curBuf)
-                                if !wf.valid {
-                                    shouldClose = true
-                                    break
-                                }
-                                if !wf.complete {
-                                    readBufs[tagFd] = curBuf
-                                    fdModes[tagFd] = 4
-                                    break
-                                }
-                                if wf.consumedBytes >= len(curBuf) {
-                                    curBuf = ""
-                                } else {
-                                    curBuf = curBuf.readN(wf.consumedBytes, len(curBuf) - wf.consumedBytes).toStr()
-                                }
-                                if wf.opcode == 8 {
-                                    net.writeWsFrameFd(tagFd, 8, true, "")
-                                    shouldClose = true
-                                    break
-                                }
-                                if wf.opcode == 9 {
-                                    net.writeWsFrameFd(tagFd, 10, true, wf.payload)
-                                } else if wf.opcode == 1 || wf.opcode == 2 {
-                                    w2 = net.writeWsFrameFd(tagFd, wf.opcode, true, wf.payload)
-                                    if w2 < 0 {
-                                        shouldClose = true
-                                        break
-                                    }
-                                    localReqs += 1
-                                    pendingReqs += 1
-                                }
-                            }
-                        }
-                    }
-                }
-            } else {
-                # HTTP/1.1 Keep-Alive & WebSocket upgrade + buffered WebSocket partial-frame continuation (mode 4)
-                {
-                    chunk = net.readFd(tagFd, 16384)
-                    rc = net.lastStatus()
-
-                    if rc == 0 || rc == -1 {
-                        shouldClose = true
-                    } else if rc > 0 {
-                        if cMode == 5 {
-                            prevH2 = ""
-                            if len(readBufs) > 0 && readBufs.has(tagFd) { prevH2 = readBufs[tagFd] }
-                            curH2 = prevH2 + chunk
-                            if !h2Sessions.has(tagFd) { h2Sessions[tagFd] = H2Session() }
-                            h2ReqBox[0] = 0
-                            remH2 = processH2ConnectionBuffer(tagFd, h2Sessions[tagFd], curH2, router, h2ReqBox)
-                            localReqs += h2ReqBox[0]
-                            pendingReqs += h2ReqBox[0]
-                            if remH2 == "__CLOSE__" {
-                                shouldClose = true
-                            } else if len(remH2) == 0 {
-                                if len(readBufs) > 0 && readBufs.has(tagFd) { readBufs.delete(tagFd) }
-                            } else {
-                                readBufs[tagFd] = remH2
-                            }
-                        } else if cMode == 4 {
-                            prevWs = ""
-                            if len(readBufs) > 0 && readBufs.has(tagFd) { prevWs = readBufs[tagFd] }
-                            curWs = prevWs + chunk
-                            while len(curWs) > 0 {
-                                wf2 = wsDecodeFrame(curWs)
-                                if !wf2.valid {
-                                    shouldClose = true
-                                    break
-                                }
-                                if !wf2.complete { break }
-                                if wf2.consumedBytes >= len(curWs) {
-                                    curWs = ""
-                                } else {
-                                    curWs = curWs.readN(wf2.consumedBytes, len(curWs) - wf2.consumedBytes).toStr()
-                                }
-                                if wf2.opcode == 8 {
-                                    net.writeWsFrameFd(tagFd, 8, true, "")
-                                    shouldClose = true
-                                    break
-                                }
-                                if wf2.opcode == 9 {
-                                    net.writeWsFrameFd(tagFd, 10, true, wf2.payload)
-                                } else if wf2.opcode == 1 || wf2.opcode == 2 {
-                                    w3 = net.writeWsFrameFd(tagFd, wf2.opcode, true, wf2.payload)
-                                    if w3 < 0 {
-                                        shouldClose = true
-                                        break
-                                    }
-                                    localReqs += 1
-                                    pendingReqs += 1
-                                }
-                            }
-                            if shouldClose || len(curWs) == 0 {
-                                if len(readBufs) > 0 && readBufs.has(tagFd) { readBufs.delete(tagFd) }
-                                if !shouldClose { fdModes[tagFd] = 3 }
-                            } else {
-                                readBufs[tagFd] = curWs
-                            }
-                        } else {
-                            fastRc = 0
-                            if len(readBufs) == 0 || !readBufs.has(tagFd) {
-                                fastRc = tryFastHttpGetWithBuf(tagFd, chunk, fileCache, staticRoot, cancelHandle, sseScratch)
-                            }
-                            if fastRc > 0 {
-                                localReqs += 1
-                                pendingReqs += 1
-                                if len(reqStartMs) > 0 && reqStartMs.has(tagFd) { reqStartMs.delete(tagFd) }
-                                if fastRc == 2 || isDraining || (drainingHandle != 0 && atomic.load(drainingHandle) != 0) { shouldClose = true }
-                            } else {
-                                h2ReqBox[0] = 0
-                                nextMode = processHttpChunkFull(tagFd, chunk, maxBodyBytes, router, staticRoot, cancelHandle, cancelCountHandle, services, readBufs, h2Sessions, h2ReqBox)
-                                localReqs += h2ReqBox[0]
-                                pendingReqs += h2ReqBox[0]
-                                if nextMode < 0 {
-                                    shouldClose = true
-                                } else {
-                                    fdModes[tagFd] = nextMode
-                                    if nextMode == 1 && len(readBufs) > 0 && readBufs.has(tagFd) {
-                                        if requestTimeoutMs > 0 && !reqStartMs.has(tagFd) {
-                                            reqStartMs[tagFd] = nowMs
-                                        }
-                                    } else {
-                                        if len(reqStartMs) > 0 && reqStartMs.has(tagFd) { reqStartMs.delete(tagFd) }
-                                        if (isDraining || (drainingHandle != 0 && atomic.load(drainingHandle) != 0)) && nextMode == 1 && h2ReqBox[0] > 0 {
-                                            shouldClose = true
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-
+            cMode = wheel.modeOf(tagFd)
+            if cMode == 0 { poller.remove(tagFd); net.closeFd(tagFd); continue }
+            if (flags & 4) != 0 && (flags & 1) == 0 { wheel.closeFd(poller, tagFd); cleanupClosedWorkerFd(tagFd, readBufs, h2Sessions); continue }
+            wheel.touch(tagFd, nowMs)
+            drainNow = isDraining || (drainingHandle != 0 && atomic.load(drainingHandle) != 0)
+            shouldClose = handleWorkerReadableFd(tagFd, cMode, drainNow, nowMs, wheel, maxBodyBytes, router, fileCache, staticRoot, cancelHandle, cancelCountHandle, services, readBufs, h2Sessions, h2ReqBox, sseScratch)
+            localReqs += h2ReqBox[0]; pendingReqs += h2ReqBox[0]
             if pendingReqs >= 64 {
                 if reqCountHandle != 0 { atomic.add(reqCountHandle, pendingReqs) }
                 pendingReqs = 0
             }
-
-            if shouldClose {
-                asyncio.loopDel(loopId, tagFd)
-                net.closeFd(tagFd)
-                fdModes[tagFd] = 0
-                if len(readBufs) > 0 && readBufs.has(tagFd) { readBufs.delete(tagFd) }
-                if len(reqStartMs) > 0 && reqStartMs.has(tagFd) { reqStartMs.delete(tagFd) }
-                if len(h2Sessions) > 0 && h2Sessions.has(tagFd) { h2Sessions.delete(tagFd) }
-                if activeConnHandle != 0 { atomic.sub(activeConnHandle, 1) }
-            }
+            if shouldClose { wheel.closeFd(poller, tagFd); cleanupClosedWorkerFd(tagFd, readBufs, h2Sessions) }
         }
-
-        # Periodic Slowloris header/body timeout (408) and idle Keep-Alive connection timeout sweep
-        if (keepAliveMs > 0 || requestTimeoutMs > 0) && nowMs - lastSweepMs >= sweepIntervalMs {
-            lastSweepMs = nowMs
-            kept = List<int>()
-            for ki in range(len(activeFds)) {
-                kfd = activeFds[ki]
-                if kfd >= 0 && kfd < len(fdModes) && fdModes[kfd] != 0 {
-                    slowTimedOut = requestTimeoutMs > 0 && fdModes[kfd] == 1 && len(reqStartMs) > 0 && reqStartMs.has(kfd) && (nowMs - reqStartMs[kfd] >= requestTimeoutMs)
-                    idleTimedOut = keepAliveMs > 0 && (nowMs - fdActiveMs[kfd] >= keepAliveMs)
-                    if slowTimedOut || idleTimedOut {
-                        if slowTimedOut {
-                            res408 = HttpResponse().problem(408, "Request Timeout", "Client failed to complete HTTP request headers or body before timeout").setKeepAlive(false)
-                            res408.writeToFd(kfd)
-                            if cancelCountHandle != 0 { atomic.add(cancelCountHandle, 1) }
-                        }
-                        asyncio.loopDel(loopId, kfd)
-                        net.closeFd(kfd)
-                        fdModes[kfd] = 0
-                        if len(readBufs) > 0 && readBufs.has(kfd) { readBufs.delete(kfd) }
-                        if len(reqStartMs) > 0 && reqStartMs.has(kfd) { reqStartMs.delete(kfd) }
-                        if len(h2Sessions) > 0 && h2Sessions.has(kfd) { h2Sessions.delete(kfd) }
-                        if activeConnHandle != 0 { atomic.sub(activeConnHandle, 1) }
-                    } else {
-                        kept.push(kfd)
-                    }
-                }
-            }
-            activeFds = kept
-        }
+        expired = wheel.sweepExpired(poller, nowMs, cancelCountHandle)
+        for xi in range(len(expired)) { cleanupClosedWorkerFd(expired[xi], readBufs, h2Sessions) }
     }
 
-    # Graceful teardown of remaining worker sockets and queued fds (fileCache & loopId cleaned via out blocks)
-    if pendingReqs > 0 && reqCountHandle != 0 {
-        atomic.add(reqCountHandle, pendingReqs)
-    }
+    if pendingReqs > 0 && reqCountHandle != 0 { atomic.add(reqCountHandle, pendingReqs) }
     if fdqHandle != 0 {
         while true {
             remQ = asyncio.fdqPop(fdqHandle)
@@ -1311,23 +561,15 @@ func runWorkerCoreFull(workerId: int, listenFd: int, fdqHandle: int, wakeFd: int
             net.closeFd(remQ)
         }
     }
-    for ki in range(len(activeFds)) {
-        kfd = activeFds[ki]
-        if kfd >= 0 && kfd < len(fdModes) && fdModes[kfd] != 0 {
-            asyncio.loopDel(loopId, kfd)
-            net.closeFd(kfd)
-            fdModes[kfd] = 0
-            if activeConnHandle != 0 { atomic.sub(activeConnHandle, 1) }
-        }
-    }
+    wheel.closeAll(poller)
     return localReqs
 }
 
-## Core single-threaded asyncio worker reactor supporting direct `listenFd`, lock-free `fdqHandle` handoff, and optional `sleepAtomHandle` sleep-state signaling to elide redundant wakeup syscalls.
+## Core single-threaded asyncio worker reactor supporting direct `listenFd`, lock-free `fdqHandle` handoff, and optional `sleepAtomHandle` sleep-state signaling.
 ## @param workerId Zero-based worker index.
-## @param listenFd Non-blocking TCP listening socket descriptor, or `-1` when receiving fds from `fdqHandle`.
-## @param fdqHandle Lock-free fd handoff queue handle from `asyncio.fdqNew`, or `0` when accepting directly.
-## @param wakeFd Eventfd wakeup descriptor for instant connection handoff and shutdown notification, or `-1`.
+## @param listenFd Non-blocking TCP listening socket descriptor, or `-1`.
+## @param fdqHandle Lock-free fd handoff queue handle, or `0`.
+## @param wakeFd Eventfd wakeup descriptor, or `-1`.
 ## @param modeVal Numeric TransportMode (`0`=HTTP, `1`=TCP Echo, `2`=WebSocket).
 ## @param maxBodyBytes Maximum HTTP request payload size in bytes.
 ## @param keepAliveMs Idle keep-alive timeout in milliseconds.
@@ -1336,19 +578,17 @@ func runWorkerCoreFull(workerId: int, listenFd: int, fdqHandle: int, wakeFd: int
 ## @param reqCountHandle Shared Sendable atomic request counter handle.
 ## @param activeConnHandle Shared Sendable atomic active-connection gauge handle.
 ## @param cancelCountHandle Shared Sendable atomic cancelled-request counter handle.
-## @param sleepAtomHandle Optional Sendable atomic handle set to `1` while parked in `loopWait`, or `0`.
+## @param sleepAtomHandle Optional Sendable atomic handle set to `1` while parked, or `0`.
 ## @returns Total requests/messages processed by this worker.
 func runWorkerCoreEx(workerId: int, listenFd: int, fdqHandle: int, wakeFd: int, modeVal: int, maxBodyBytes: int, keepAliveMs: int, staticRoot: str, cancelHandle: int, reqCountHandle: int, activeConnHandle: int, cancelCountHandle: int, sleepAtomHandle: int) -> int {
-    reqTo = keepAliveMs
-    if reqTo > 15000 { reqTo = 15000 }
-    return runWorkerCoreFull(workerId, listenFd, fdqHandle, wakeFd, modeVal, maxBodyBytes, keepAliveMs, reqTo, staticRoot, cancelHandle, reqCountHandle, activeConnHandle, cancelCountHandle, sleepAtomHandle, 0)
+    return runWorkerCoreFull(workerId, listenFd, fdqHandle, wakeFd, modeVal, maxBodyBytes, keepAliveMs, 0, staticRoot, cancelHandle, reqCountHandle, activeConnHandle, cancelCountHandle, sleepAtomHandle, 0)
 }
 
-## Core single-threaded asyncio (epoll) event-loop worker supporting both direct-accept listeners (`listenFd >= 0`) and round-robin acceptor fd queues (`fdqHandle != 0`), with O(1) fd tables and zero-alloc TCP/WebSocket fast paths.
+## Core single-threaded asyncio worker reactor without sleep-state atomic optimization.
 ## @param workerId Zero-based worker index.
-## @param listenFd Non-blocking TCP listening socket descriptor, or `-1` when receiving fds from `fdqHandle`.
-## @param fdqHandle Lock-free fd handoff queue handle from `asyncio.fdqNew`, or `0` when accepting directly.
-## @param wakeFd Eventfd wakeup descriptor for instant connection handoff and shutdown notification, or `-1`.
+## @param listenFd Non-blocking TCP listening socket descriptor, or `-1`.
+## @param fdqHandle Lock-free fd handoff queue handle, or `0`.
+## @param wakeFd Eventfd wakeup descriptor, or `-1`.
 ## @param modeVal Numeric TransportMode (`0`=HTTP, `1`=TCP Echo, `2`=WebSocket).
 ## @param maxBodyBytes Maximum HTTP request payload size in bytes.
 ## @param keepAliveMs Idle keep-alive timeout in milliseconds.
@@ -1359,13 +599,13 @@ func runWorkerCoreEx(workerId: int, listenFd: int, fdqHandle: int, wakeFd: int, 
 ## @param cancelCountHandle Shared Sendable atomic cancelled-request counter handle.
 ## @returns Total requests/messages processed by this worker.
 func runWorkerCore(workerId: int, listenFd: int, fdqHandle: int, wakeFd: int, modeVal: int, maxBodyBytes: int, keepAliveMs: int, staticRoot: str, cancelHandle: int, reqCountHandle: int, activeConnHandle: int, cancelCountHandle: int) -> int {
-    return runWorkerCoreEx(workerId, listenFd, fdqHandle, wakeFd, modeVal, maxBodyBytes, keepAliveMs, staticRoot, cancelHandle, reqCountHandle, activeConnHandle, cancelCountHandle, 0)
+    return runWorkerCoreFull(workerId, listenFd, fdqHandle, wakeFd, modeVal, maxBodyBytes, keepAliveMs, 0, staticRoot, cancelHandle, reqCountHandle, activeConnHandle, cancelCountHandle, 0, 0)
 }
 
-## Runs a single-threaded non-blocking asyncio (epoll) event-loop worker bound directly to `listenFd` until cancelled.
+## Runs a single-threaded asyncio worker loop accepting directly from a non-blocking `listenFd`.
 ## @param workerId Zero-based worker index.
 ## @param listenFd Non-blocking TCP listening socket descriptor.
-## @param wakeFd Eventfd wakeup descriptor for instant shutdown notification, or `-1`.
+## @param wakeFd Eventfd wakeup descriptor, or `-1`.
 ## @param modeVal Numeric TransportMode (`0`=HTTP, `1`=TCP Echo, `2`=WebSocket).
 ## @param maxBodyBytes Maximum HTTP request payload size in bytes.
 ## @param keepAliveMs Idle keep-alive timeout in milliseconds.
@@ -1376,14 +616,14 @@ func runWorkerCore(workerId: int, listenFd: int, fdqHandle: int, wakeFd: int, mo
 ## @param cancelCountHandle Shared Sendable atomic cancelled-request counter handle.
 ## @returns Total requests/messages processed by this worker.
 func runAsyncWorkerLoop(workerId: int, listenFd: int, wakeFd: int, modeVal: int, maxBodyBytes: int, keepAliveMs: int, staticRoot: str, cancelHandle: int, reqCountHandle: int, activeConnHandle: int, cancelCountHandle: int) -> int {
-    return runWorkerCoreEx(workerId, listenFd, 0, wakeFd, modeVal, maxBodyBytes, keepAliveMs, staticRoot, cancelHandle, reqCountHandle, activeConnHandle, cancelCountHandle, 0)
+    return runWorkerCoreFull(workerId, listenFd, 0, wakeFd, modeVal, maxBodyBytes, keepAliveMs, 0, staticRoot, cancelHandle, reqCountHandle, activeConnHandle, cancelCountHandle, 0, 0)
 }
 
-## Runs a worker loop receiving round-robin accepted client descriptors from `fdqHandle` and waking via `wakeFd`.
+## Runs a single-threaded asyncio worker loop receiving accepted sockets from lock-free `fdqHandle`.
 ## @param workerId Zero-based worker index.
-## @param fdqHandle Lock-free fd handoff queue handle created by `asyncio.fdqNew`.
-## @param wakeFd Eventfd wakeup descriptor signalled when new fds arrive or on shutdown.
-## @param modeVal Numeric TransportMode (`0`=HTTP, `1`=TCP Echo, `2`=WebSocket).
+## @param fdqHandle Lock-free fd handoff queue handle.
+## @param wakeFd Eventfd wakeup descriptor.
+## @param modeVal Numeric TransportMode.
 ## @param maxBodyBytes Maximum HTTP request payload size in bytes.
 ## @param keepAliveMs Idle keep-alive timeout in milliseconds.
 ## @param staticRoot Static files directory path, or empty string.
@@ -1393,15 +633,15 @@ func runAsyncWorkerLoop(workerId: int, listenFd: int, wakeFd: int, modeVal: int,
 ## @param cancelCountHandle Shared Sendable atomic cancelled-request counter handle.
 ## @returns Total requests/messages processed by this worker.
 func runQueuedWorkerLoop(workerId: int, fdqHandle: int, wakeFd: int, modeVal: int, maxBodyBytes: int, keepAliveMs: int, staticRoot: str, cancelHandle: int, reqCountHandle: int, activeConnHandle: int, cancelCountHandle: int) -> int {
-    return runWorkerCoreEx(workerId, -1, fdqHandle, wakeFd, modeVal, maxBodyBytes, keepAliveMs, staticRoot, cancelHandle, reqCountHandle, activeConnHandle, cancelCountHandle, 0)
+    return runWorkerCoreFull(workerId, -1, fdqHandle, wakeFd, modeVal, maxBodyBytes, keepAliveMs, 0, staticRoot, cancelHandle, reqCountHandle, activeConnHandle, cancelCountHandle, 0, 0)
 }
 
-## Runs a queued worker loop with an atomic sleep-state indicator so the acceptor only signals `wakeFd` when parked.
+## Runs a queued worker loop with atomic sleep-state signaling so the acceptor skips `wakeSignal` when awake.
 ## @param workerId Zero-based worker index.
-## @param fdqHandle Lock-free fd handoff queue handle created by `asyncio.fdqNew`.
-## @param wakeFd Eventfd wakeup descriptor signalled when new fds arrive or on shutdown.
-## @param sleepAtomHandle Sendable atomic handle storing `1` when parked in `loopWait`, `0` when active.
-## @param modeVal Numeric TransportMode (`0`=HTTP, `1`=TCP Echo, `2`=WebSocket).
+## @param fdqHandle Lock-free fd handoff queue handle.
+## @param wakeFd Eventfd wakeup descriptor.
+## @param sleepAtomHandle Shared atomic handle tracking whether this worker is parked.
+## @param modeVal Numeric TransportMode.
 ## @param maxBodyBytes Maximum HTTP request payload size in bytes.
 ## @param keepAliveMs Idle keep-alive timeout in milliseconds.
 ## @param staticRoot Static files directory path, or empty string.
@@ -1411,55 +651,49 @@ func runQueuedWorkerLoop(workerId: int, fdqHandle: int, wakeFd: int, modeVal: in
 ## @param cancelCountHandle Shared Sendable atomic cancelled-request counter handle.
 ## @returns Total requests/messages processed by this worker.
 func runQueuedWorkerLoopEx(workerId: int, fdqHandle: int, wakeFd: int, sleepAtomHandle: int, modeVal: int, maxBodyBytes: int, keepAliveMs: int, staticRoot: str, cancelHandle: int, reqCountHandle: int, activeConnHandle: int, cancelCountHandle: int) -> int {
-    return runWorkerCoreEx(workerId, -1, fdqHandle, wakeFd, modeVal, maxBodyBytes, keepAliveMs, staticRoot, cancelHandle, reqCountHandle, activeConnHandle, cancelCountHandle, sleepAtomHandle)
+    return runWorkerCoreFull(workerId, -1, fdqHandle, wakeFd, modeVal, maxBodyBytes, keepAliveMs, 0, staticRoot, cancelHandle, reqCountHandle, activeConnHandle, cancelCountHandle, sleepAtomHandle, 0)
 }
 
-## Launches a dedicated SO_REUSEPORT listener on `host:port` inside an upflow worker thread and runs its asyncio loop.
+## Runs a multi-worker `SO_REUSEPORT` reactor binding its own kernel-load-balanced listening socket on `host:port`.
 ## @param workerId Zero-based worker index.
 ## @param host Bind IPv4 address.
-## @param port Bound TCP port number (must be > 0 when using SO_REUSEPORT).
-## @param backlog Socket listen backlog size.
-## @param modeVal TransportMode integer value.
-## @param maxBodyBytes Maximum permitted HTTP payload bytes.
+## @param port Shared bound TCP port number.
+## @param backlog Listen backlog size.
+## @param modeVal Numeric TransportMode.
+## @param maxBodyBytes Maximum HTTP request payload size in bytes.
 ## @param keepAliveMs Idle keep-alive timeout in milliseconds.
-## @param staticRoot Static file serving root directory.
-## @param cancelHandle Shared cancellation token handle.
-## @param reqCountHandle Shared atomic total-requests handle.
-## @param activeConnHandle Shared atomic active-connections handle.
-## @param cancelCountHandle Shared atomic cancelled-requests handle.
-## @param wakeFd Shared wakeup eventfd handle, or `-1`.
-## @returns Total requests processed by this worker thread.
+## @param staticRoot Static files directory path, or empty string.
+## @param cancelHandle Shared Sendable cancellation token handle.
+## @param reqCountHandle Shared Sendable atomic request counter handle.
+## @param activeConnHandle Shared Sendable atomic active-connection gauge handle.
+## @param cancelCountHandle Shared Sendable atomic cancelled-request counter handle.
+## @param wakeFd Eventfd wakeup descriptor, or `-1`.
+## @returns Total requests/messages processed by this worker.
 func runReusePortWorker(workerId: int, host: str, port: int, backlog: int, modeVal: int, maxBodyBytes: int, keepAliveMs: int, staticRoot: str, cancelHandle: int, reqCountHandle: int, activeConnHandle: int, cancelCountHandle: int, wakeFd: int) -> int {
-    lfd = net.listenReuse(host, port, backlog)
-    if lfd < 0 { return 0 }
-    out {
-        net.closeFd(lfd)
-    }
-    return runAsyncWorkerLoop(workerId, lfd, wakeFd, modeVal, maxBodyBytes, keepAliveMs, staticRoot, cancelHandle, reqCountHandle, activeConnHandle, cancelCountHandle)
+    return runReusePortWorkerFull(workerId, host, port, backlog, modeVal, maxBodyBytes, keepAliveMs, 0, staticRoot, cancelHandle, reqCountHandle, activeConnHandle, cancelCountHandle, wakeFd, 0)
 }
 
-## Launches a dedicated SO_REUSEPORT worker loop with explicit Slowloris request timeout and graceful draining handle.
+## Runs a multi-worker `SO_REUSEPORT` reactor with Slowloris request timeout (`408`) and graceful drain support.
 ## @param workerId Zero-based worker index.
 ## @param host Bind IPv4 address.
-## @param port Bound TCP port number.
-## @param backlog Socket listen backlog size.
-## @param modeVal TransportMode integer value.
-## @param maxBodyBytes Maximum permitted HTTP payload bytes.
+## @param port Shared bound TCP port number.
+## @param backlog Listen backlog size.
+## @param modeVal Numeric TransportMode.
+## @param maxBodyBytes Maximum HTTP request payload size in bytes.
 ## @param keepAliveMs Idle keep-alive timeout in milliseconds.
-## @param requestTimeoutMs Slowloris HTTP header/body completion timeout in milliseconds.
-## @param staticRoot Static file serving root directory.
-## @param cancelHandle Shared cancellation token handle.
-## @param reqCountHandle Shared atomic total-requests handle.
-## @param activeConnHandle Shared atomic active-connections handle.
-## @param cancelCountHandle Shared atomic cancelled-requests handle.
-## @param wakeFd Shared wakeup eventfd handle, or `-1`.
+## @param requestTimeoutMs Slowloris HTTP header/body completion timeout in milliseconds (`<= 0` disables).
+## @param staticRoot Static files directory path, or empty string.
+## @param cancelHandle Shared Sendable cancellation token handle.
+## @param reqCountHandle Shared Sendable atomic request counter handle.
+## @param activeConnHandle Shared Sendable atomic active-connection gauge handle.
+## @param cancelCountHandle Shared Sendable atomic cancelled-request counter handle.
+## @param wakeFd Eventfd wakeup descriptor, or `-1`.
 ## @param drainingHandle Shared atomic draining flag handle, or `0`.
-## @returns Total requests processed by this worker thread.
+## @returns Total requests/messages processed by this worker.
 func runReusePortWorkerFull(workerId: int, host: str, port: int, backlog: int, modeVal: int, maxBodyBytes: int, keepAliveMs: int, requestTimeoutMs: int, staticRoot: str, cancelHandle: int, reqCountHandle: int, activeConnHandle: int, cancelCountHandle: int, wakeFd: int, drainingHandle: int) -> int {
     lfd = net.listenReuse(host, port, backlog)
     if lfd < 0 { return 0 }
-    out {
-        net.closeFd(lfd)
-    }
+    net.setNonBlocking(lfd, true)
+    out { net.closeFd(lfd) }
     return runWorkerCoreFull(workerId, lfd, 0, wakeFd, modeVal, maxBodyBytes, keepAliveMs, requestTimeoutMs, staticRoot, cancelHandle, reqCountHandle, activeConnHandle, cancelCountHandle, 0, drainingHandle)
 }

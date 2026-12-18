@@ -5,7 +5,7 @@ import file
 import net
 import crypto
 import mimeTypeForPath from core.types
-import HttpRequest from protocol.http_parser
+import HttpRequest, urlDecode from protocol.http_parser
 import HttpResponse from protocol.http_codec
 
 ## Result of serving a static file request over a client socket.
@@ -233,7 +233,21 @@ class StaticFileCache {
     }
 }
 
-## Sanitizes an untrusted URL sub-path against `rootDir`, rejecting directory traversal (`..`, backslashes, or null bytes).
+## Checks whether a candidate path contains NUL bytes, control chars, backslashes, or `..` traversal segments.
+## @param p Candidate path string.
+## @returns True if unsafe traversal/control characters are present.
+func hasUnsafePathChars(p: str) -> bool {
+    n = len(p)
+    sp = p.readN(0, n)
+    for i in range(n) {
+        b = sp.byteAt(i) & 255
+        if b < 32 || b == 92 || b == 127 { return true }
+    }
+    if p.contains("..") { return true }
+    return false
+}
+
+## Sanitizes an untrusted URL sub-path against `rootDir`, rejecting raw, percent-encoded (`%2e%2e%2f`, `%5c`, `%00`), and double-encoded directory traversal.
 ## @param rootDir Canonical static root directory on disk.
 ## @param relPath Untrusted relative request path such as `/assets/app.js`.
 ## @returns Safe resolved filesystem path, or empty string when traversal is detected.
@@ -241,15 +255,14 @@ class StaticFileCache {
 ## safe = sanitizeStaticPath("/srv/www", "/index.html")
 func sanitizeStaticPath(rootDir: str, relPath: str) -> str {
     if rootDir == "" { return "" }
-    n = len(relPath)
-    sp = relPath.readN(0, n)
-    for i in range(n) {
-        b = sp.byteAt(i)
-        if b == 0 || b == 92 { return "" }
-    }
-    if relPath.contains("..") { return "" }
+    if hasUnsafePathChars(relPath) { return "" }
+    # Decode up to 2 passes to catch both %2e%2e%2f and double-encoded %252e%252e%252f / %00 / %5c
+    dec1 = urlDecode(relPath)
+    if hasUnsafePathChars(dec1) { return "" }
+    dec2 = urlDecode(dec1)
+    if hasUnsafePathChars(dec2) { return "" }
 
-    clean = relPath
+    clean = dec1
     if clean == "" || clean == "/" {
         clean = "/index.html"
     }

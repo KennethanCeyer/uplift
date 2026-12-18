@@ -1,0 +1,414 @@
+##! Adversarial security, validation, and rate-limiting test suite: HTTP Request Smuggling (CL+TE / duplicate CL / whitespace-before-colon), CRLF header injection, path traversal (%2e%2e%2f / double-encoded / backslash / NUL), Slowloris 408, compression bomb defense, CSRF forgery (double-submit + synchronizer), Token-Bucket & Sliding-Window rate limits (429 + Retry-After), declarative RequestSchema + RFC 7807 422 + OpenAPI 3.1 auto-export, and encrypted cookies.
+
+import net
+import time
+import file
+import os
+import json
+import HttpRequest, parseHttpRequest from protocol.http_parser
+import HttpResponse, sanitizeHttpHeaderName, sanitizeHttpHeaderValue from protocol.http_codec
+import httpGzipCompress, httpZlibCompress, httpGzipDecompressBounded, httpZlibDecompressBounded, httpDeflateDecompressBounded from protocol.compression
+import CookieOptions, encryptCookieValue, decryptCookieValue from protocol.form
+import generateCsrfToken, generateSynchronizerCsrfToken, verifySynchronizerCsrfToken, computeWeakEtag, computeStrongEtag, etagMatchesIfNoneMatch from middleware.web_security
+import RateLimiter, TokenBucketRateLimiter, SlidingWindowRateLimiter, MiddlewareContext, MiddlewarePipeline from middleware.middleware
+import sanitizeStaticPath from runtime.static_files
+import Context from app.context
+import FieldRule, RequestSchema, matchValidationPattern, isValidUuid, parseStrictSignedInt from app.validation
+import UpliftApp from app.app
+import runAppWorkerLoopEx from app.worker
+
+@post("/sec/users/:id")
+func secCreateUserHandler(c: Context) -> nil {
+    o = json.object()
+    o.setStr("id", c.param("id"))
+    o.setStr("sort", c.query("sort", "asc"))
+    o.setStr("email", c.jsonBody().get("email").asStr())
+    c.status(201).json(o.stringify())
+}
+
+@post("/sec/csrf-mutate")
+func secCsrfMutateHandler(c: Context) -> nil {
+    c.json("{\"mutated\":true}")
+}
+
+@get("/sec/rl-ping")
+func secRlPingHandler(c: Context) -> nil {
+    c.json("{\"pong\":true}")
+}
+
+@get("/sec/cookie-enc")
+func secCookieEncHandler(c: Context) -> nil {
+    c.setEncryptedCookie("sid", "user-secret-42", "super-secret-key", CookieOptions().withHttpOnly(true).withSameSite("Strict"))
+    dec = c.encryptedCookie("sid", "super-secret-key", "none")
+    c.json("{\"dec\":\"" + dec + "\"}")
+}
+
+func readRespAll(fd: int, maxMs: int) -> str {
+    net.setNonBlocking(fd, true)
+    deadline = time.nowMs() + maxMs
+    out = ""
+    while time.nowMs() < deadline {
+        ck = net.readFd(fd, 16384)
+        st = net.lastStatus()
+        if st > 0 { out = out + ck }
+        else if st == 0 || st == -1 { break }
+        else { time.sleepMs(5) }
+    }
+    return out
+}
+
+test "adversarial HTTP Request Smuggling (CL+TE, duplicate CL, invalid CL, obs-fold, whitespace before colon) and CRLF injection" {
+    # 1. CL + TE conflict MUST be rejected (RFC 9112 Section 6.3)
+    smugClTe = "POST /api HTTP/1.1\r\nHost: victim.local\r\nContent-Length: 5\r\nTransfer-Encoding: chunked\r\n\r\n0\r\n\r\n"
+    assert(!parseHttpRequest(smugClTe, 65536).valid)
+
+    # 2. TE + CL reverse order MUST be rejected
+    smugTeCl = "POST /api HTTP/1.1\r\nHost: victim.local\r\nTransfer-Encoding: chunked\r\nContent-Length: 5\r\n\r\n0\r\n\r\n"
+    assert(!parseHttpRequest(smugTeCl, 65536).valid)
+
+    # 3. Duplicate conflicting Content-Length headers MUST be rejected
+    dupCl = "POST /api HTTP/1.1\r\nHost: victim.local\r\nContent-Length: 5\r\nContent-Length: 10\r\n\r\nhello"
+    assert(!parseHttpRequest(dupCl, 65536).valid)
+
+    # 4. Signed / garbage Content-Length MUST be rejected
+    assert(!parseHttpRequest("POST /api HTTP/1.1\r\nHost: x\r\nContent-Length: +5\r\n\r\nhello", 65536).valid)
+    assert(!parseHttpRequest("POST /api HTTP/1.1\r\nHost: x\r\nContent-Length: 5abc\r\n\r\nhello", 65536).valid)
+
+    # 5. Whitespace before header colon and obs-fold MUST be rejected
+    assert(!parseHttpRequest("GET / HTTP/1.1\r\nHost : evil.local\r\n\r\n", 65536).valid)
+    assert(!parseHttpRequest("GET / HTTP/1.1\r\nHost: ok\r\n folded: value\r\n\r\n", 65536).valid)
+
+    # 6. CRLF Header Injection / HTTP Response Splitting neutralization
+    assert_eq(sanitizeHttpHeaderValue("ok\r\nSet-Cookie: evil=1"), "okSet-Cookie: evil=1")
+    assert_eq(sanitizeHttpHeaderName("X-Bad\r\nName:1"), "X-BadName1")
+    res = HttpResponse().status(302)
+        .redirect("/home\r\nSet-Cookie: hacked=1\r\nX-Evil: yes", 302)
+        .header("X-Custom", "good\r\nInjected: bad\nAlsoBad: 1")
+        .contentType("text/plain\r\nX-Ct-Inject: 1")
+    hdrBlock = res.formatHeaderBlock(0)
+    assert(!hdrBlock.contains("\r\nSet-Cookie: hacked=1"))
+    assert(!hdrBlock.contains("\r\nInjected: bad"))
+    assert(!hdrBlock.contains("\r\nX-Ct-Inject: 1"))
+
+    # 7. Live TCP server rejects smuggled CL+TE with 400 Bad Request
+    app = UpliftApp().workers(1).useProblemDetails()
+    port = app.bind("127.0.0.1", 0)
+    assert(port > 0)
+    srv = up runAppWorkerLoopEx(app.primaryListenFd, app.buildConfigJson(), app.cancelHandle, app.reqCountHandle, app.activeConnHandle, app.drainingHandle)
+    time.sleepMs(20)
+
+    fd = net.connectTimeout("127.0.0.1", port, 1500)
+    assert(fd >= 0)
+    net.writeAllFd(fd, smugClTe)
+    resp = readRespAll(fd, 400)
+    net.closeFd(fd)
+    assert(resp.contains("400 Bad Request"))
+
+    app.stop("smug_done")
+    _ = down srv
+    app.close()
+}
+
+test "adversarial Path Traversal (%2e%2e%2f, double-encoded, backslash, NUL), Slowloris 408, and Compression Bomb defense" {
+    # 1. Path traversal matrix against sanitizeStaticPath & live static server
+    tmpBase = file.tempDir().replace("\\", "/") + "/uplift_sec_adv_" + str(time.nowMs())
+    pubDir = tmpBase + "/public"
+    file.mkdir(tmpBase)
+    file.mkdir(pubDir)
+    file.writeAll(tmpBase + "/secret.txt", "TOP-SECRET-KEY")
+    file.writeAll(pubDir + "/ok.txt", "PUBLIC-OK")
+    out {
+        file.remove(tmpBase + "/secret.txt")
+        file.remove(pubDir + "/ok.txt")
+        file.remove(pubDir)
+        file.remove(tmpBase)
+    }
+
+    assert(sanitizeStaticPath(pubDir, "/ok.txt") != "")
+    for badPath in ["/../secret.txt", "/%2e%2e/secret.txt", "/%2e%2e%2fsecret.txt", "/..%2fsecret.txt", "/%2e%2e\\secret.txt", "/..\\secret.txt", "/ok.txt%00.png", "/sub/../../secret.txt"] {
+        assert_eq(sanitizeStaticPath(pubDir, badPath), "")
+    }
+
+    app = UpliftApp().workers(1).useStatic("/static", pubDir).useRequestTimeout(150).useKeepAliveTimeout(2000).useProblemDetails()
+    port = app.bind("127.0.0.1", 0)
+    assert(port > 0)
+    srv = up runAppWorkerLoopEx(app.primaryListenFd, app.buildConfigJson(), app.cancelHandle, app.reqCountHandle, app.activeConnHandle, app.drainingHandle)
+    time.sleepMs(20)
+
+    # Valid static asset succeeds
+    cOk = net.connectTimeout("127.0.0.1", port, 1500)
+    net.writeAllFd(cOk, "GET /static/ok.txt HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
+    rOk = readRespAll(cOk, 400)
+    net.closeFd(cOk)
+    assert(rOk.contains("200 OK") && rOk.contains("PUBLIC-OK"))
+
+    # Encoded traversal over live TCP NEVER leaks secret.txt
+    for attack in ["/static/%2e%2e%2fsecret.txt", "/static/..%2fsecret.txt", "/static/%252e%252e%252fsecret.txt", "/static/..%5csecret.txt"] {
+        cAtk = net.connectTimeout("127.0.0.1", port, 1500)
+        net.writeAllFd(cAtk, "GET " + attack + " HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
+        rAtk = readRespAll(cAtk, 400)
+        net.closeFd(cAtk)
+        assert(!rAtk.contains("TOP-SECRET-KEY"))
+        assert(rAtk.contains("403") || rAtk.contains("404") || rAtk.contains("400"))
+    }
+
+    # 2. Slowloris header trickle over live TCP -> 408 Request Timeout
+    cSlow = net.connectTimeout("127.0.0.1", port, 1500)
+    net.writeAllFd(cSlow, "GET /static/ok.txt HTTP/1.1\r\nHost: localhost\r\nX-Slow: 1")
+    rSlow = readRespAll(cSlow, 500)
+    net.closeFd(cSlow)
+    assert(rSlow.contains("408 Request Timeout"))
+
+    app.stop("adv_done")
+    _ = down srv
+    app.close()
+
+    # 3. Compression Bomb defense (valid gzip/zlib roundtrip passes; high-ratio bomb rejected with tooLarge == true)
+    normal = "Hello uplift bounded decompression test! " + "Hello uplift bounded decompression test! "
+    gzOk = httpGzipCompress(normal)
+    dGz = httpGzipDecompressBounded(gzOk, 65536, 50)
+    assert(dGz.ok && !dGz.tooLarge && dGz.data == normal)
+
+    zlOk = httpZlibCompress(normal)
+    dZl = httpZlibDecompressBounded(zlOk, 65536, 50)
+    assert(dZl.ok && !dZl.tooLarge && dZl.data == normal)
+
+    # Construct 32 KiB highly compressible payload (compresses to ~150 bytes -> >200x ratio bomb!)
+    bombSb = StrBuf()
+    for _ in range(1024) { bombSb.append("AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA") }
+    bombGz = httpGzipCompress(bombSb.str())
+    assert(len(bombGz) < 512)
+    # Tight ratio cap (20x) and byte cap (4096) reject gzip bomb cleanly without OOM
+    dBombGz = httpGzipDecompressBounded(bombGz, 4096, 20)
+    assert(!dBombGz.ok && dBombGz.tooLarge)
+
+    bombZl = httpZlibCompress(bombSb.str())
+    dBombZl = httpZlibDecompressBounded(bombZl, 4096, 20)
+    assert(!dBombZl.ok && dBombZl.tooLarge)
+
+    # Also test pure raw deflate bomb directly (bypasses gzip ISIZE shortcut and exercises LZ77 inflator bomb guard!)
+    dBombDef = httpDeflateDecompressBounded(bombZl, 2, 4096, 20)
+    assert(!dBombDef.ok && dBombDef.tooLarge)
+}
+
+test "CSRF forgery defense (Double-Submit & Synchronizer), Encrypted Cookies, ETag helpers, and Token-Bucket / Sliding-Window Rate Limiting (429 + Retry-After)" {
+    # 1. CSRF Synchronizer Token + Forgery checks
+    secret = "csrf-master-secret-2026"
+    syncTok = generateSynchronizerCsrfToken("sess-alice", secret)
+    assert(verifySynchronizerCsrfToken(syncTok, "sess-alice", secret))
+    assert(!verifySynchronizerCsrfToken(syncTok, "sess-bob", secret))
+    assert(!verifySynchronizerCsrfToken(syncTok, "sess-alice", "wrong-secret"))
+    assert(!verifySynchronizerCsrfToken(syncTok + "0", "sess-alice", secret))
+    assert(!verifySynchronizerCsrfToken("forged.token", "sess-alice", secret))
+
+    # 2. Double-Submit CSRF on UpliftApp
+    csrfApp = UpliftApp().useCsrf("csrf_tok", "x-csrf-token").useProblemDetails()
+    tok = generateCsrfToken()
+    rMissing = csrfApp.handle(parseHttpRequest("POST /sec/csrf-mutate HTTP/1.1\r\nHost: local\r\nContent-Length: 0\r\n\r\n", 1024))
+    assert_eq(rMissing.statusCode, 403)
+    rForged = csrfApp.handle(parseHttpRequest("POST /sec/csrf-mutate HTTP/1.1\r\nHost: local\r\nCookie: csrf_tok=" + tok + "\r\nX-CSRF-Token: forged-value\r\nContent-Length: 0\r\n\r\n", 1024))
+    assert_eq(rForged.statusCode, 403)
+    rValid = csrfApp.handle(parseHttpRequest("POST /sec/csrf-mutate HTTP/1.1\r\nHost: local\r\nCookie: csrf_tok=" + tok + "\r\nX-CSRF-Token: " + tok + "\r\nContent-Length: 0\r\n\r\n", 1024))
+    assert_eq(rValid.statusCode, 200)
+
+    # 3. Authenticated Encrypted Cookies + tamper rejection
+    plain = "role=admin&uid=777"
+    enc1 = encryptCookieValue(plain, "cookie-key-1")
+    enc2 = encryptCookieValue(plain, "cookie-key-1")
+    assert(enc1 != enc2)
+    assert(!enc1.contains("admin"))
+    assert_eq(decryptCookieValue(enc1, "cookie-key-1"), plain)
+    assert_eq(decryptCookieValue(enc2, "cookie-key-1"), plain)
+    assert_eq(decryptCookieValue(enc1, "wrong-key"), "")
+    assert_eq(decryptCookieValue(enc1 + "ff", "cookie-key-1"), "")
+
+    # Context.setEncryptedCookie & Context.encryptedCookie roundtrip
+    cApp = UpliftApp()
+    cRes1 = cApp.handle(parseHttpRequest("GET /sec/cookie-enc HTTP/1.1\r\nHost: local\r\n\r\n", 1024))
+    assert_eq(cRes1.statusCode, 200)
+    assert(cRes1.body.contains("\"dec\":\"none\""))
+    setCkVal = ""
+    for i in range(len(cRes1.headerKeys)) {
+        if cRes1.headerKeys[i] == "Set-Cookie" { setCkVal = cRes1.headerVals[i] }
+    }
+    assert(setCkVal.startsWith("sid=v1.") && setCkVal.contains("HttpOnly") && setCkVal.contains("SameSite=Strict"))
+    semi = setCkVal.indexOf(";")
+    cookiePair = setCkVal.readN(0, semi).toStr()
+    cRes2 = cApp.handle(parseHttpRequest("GET /sec/cookie-enc HTTP/1.1\r\nHost: local\r\nCookie: " + cookiePair + "\r\n\r\n", 1024))
+    assert(cRes2.body.contains("\"dec\":\"user-secret-42\""))
+
+    # 4. ETag weak/strong & If-None-Match matcher
+    wt = computeWeakEtag("hello")
+    st = computeStrongEtag("hello")
+    assert(wt.startsWith("W/\""))
+    assert(st.startsWith("\""))
+    assert(etagMatchesIfNoneMatch(wt, wt))
+    assert(etagMatchesIfNoneMatch("*", st))
+    assert(etagMatchesIfNoneMatch("\"other\", " + st, st))
+    assert(!etagMatchesIfNoneMatch("\"other\"", st))
+
+    # 5. TokenBucketRateLimiter & SlidingWindowRateLimiter + MiddlewarePipeline 429 + Retry-After
+    tb = TokenBucketRateLimiter(2, 10)
+    assert(tb.allow("ip-a"))
+    assert(tb.allow("ip-a"))
+    assert(!tb.allow("ip-a"))
+    assert_eq(tb.remaining("ip-a"), 0)
+    assert(tb.retryAfterSeconds("ip-a") >= 1)
+    assert(tb.allow("ip-b"))
+
+    sw = SlidingWindowRateLimiter(2, 500)
+    assert(sw.allow("k1"))
+    assert(sw.allow("k1"))
+    assert(!sw.allow("k1"))
+    assert(sw.retryAfterSeconds() >= 1)
+    assert(sw.allow("k2"))
+
+    mp = MiddlewarePipeline().withTokenBucketRateLimit(1, 1).withEtag(true)
+    reqA = parseHttpRequest("GET /sec/rl-ping HTTP/1.1\r\nHost: local\r\n\r\n", 1024)
+    ctx1 = MiddlewareContext(reqA, HttpResponse(), "1.2.3.4")
+    assert(mp.runBefore(ctx1))
+    ctx1.res.json("{\"ok\":1}")
+    _ = mp.runAfter(ctx1, len(ctx1.res.body))
+    assert(ctx1.res.hasHeader("ETag"))
+
+    ctx2 = MiddlewareContext(reqA, HttpResponse(), "1.2.3.4")
+    assert(!mp.runBefore(ctx2))
+    assert_eq(ctx2.res.statusCode, 429)
+    assert(ctx2.res.hasHeader("Retry-After"))
+    assert(ctx2.res.hasHeader("X-RateLimit-Limit"))
+
+    # 6. Live TCP UpliftApp per-IP SlidingWindow rate limit -> 429 + Retry-After
+    rlApp = UpliftApp().workers(1).useTrustProxy(true).useSlidingWindowRateLimit(2, 10000).useProblemDetails()
+    rp = rlApp.bind("127.0.0.1", 0)
+    assert(rp > 0)
+    rSrv = up runAppWorkerLoopEx(rlApp.primaryListenFd, rlApp.buildConfigJson(), rlApp.cancelHandle, rlApp.reqCountHandle, rlApp.activeConnHandle, rlApp.drainingHandle)
+    time.sleepMs(20)
+
+    for attempt in range(3) {
+        cfd = net.connectTimeout("127.0.0.1", rp, 1500)
+        net.writeAllFd(cfd, "GET /sec/rl-ping HTTP/1.1\r\nHost: local\r\nX-Forwarded-For: 203.0.113.9\r\nConnection: close\r\n\r\n")
+        resp = readRespAll(cfd, 400)
+        net.closeFd(cfd)
+        if attempt < 2 {
+            assert(resp.contains("200 OK"))
+        } else {
+            assert(resp.contains("429 Too Many Requests"))
+            assert(resp.contains("Retry-After:"))
+            assert(resp.contains("X-RateLimit-Remaining: 0"))
+        }
+    }
+    # Different IP is unaffected!
+    cfdOther = net.connectTimeout("127.0.0.1", rp, 1500)
+    net.writeAllFd(cfdOther, "GET /sec/rl-ping HTTP/1.1\r\nHost: local\r\nX-Forwarded-For: 198.51.100.7\r\nConnection: close\r\n\r\n")
+    respOther = readRespAll(cfdOther, 400)
+    net.closeFd(cfdOther)
+    assert(respOther.contains("200 OK"))
+
+    rlApp.stop("rl_done")
+    _ = down rSrv
+    rlApp.close()
+}
+
+test "declarative RequestSchema validation (Path/Query/Header/JSON Body) -> RFC 7807 422 + OpenAPI 3.1 auto-export" {
+    # Pattern matcher coverage
+    assert(matchValidationPattern("^[a-z0-9_-]+$", "user_42-ok"))
+    assert(!matchValidationPattern("^[a-z0-9_-]+$", "BAD USER!"))
+    assert(matchValidationPattern("^\\d+$", "12345"))
+    assert(!matchValidationPattern("^\\d+$", "12a45"))
+
+    schema = RequestSchema()
+        .pathInt("id", 1, 9999)
+        .queryEnum("sort", false, ["asc", "desc"])
+        .headerRequired("x-api-key", "^key-[a-z0-9]+$")
+        .bodyStr("username", true, 3, 20, "^[a-z0-9_]+$")
+        .bodyEmail("email", true)
+        .bodyInt("age", true, 18, 120)
+        .bodyBool("active", false)
+        .bodyEnum("role", false, ["user", "admin"])
+        .strictBody(true)
+
+    app = UpliftApp()
+        .useRequestId()
+        .useProblemDetails()
+        .useOpenApi("/openapi.json", "/docs")
+        .validateRoute("POST", "/sec/users/:id", schema)
+
+    # 1. Invalid request triggers RFC 7807 422 Unprocessable Entity with detailed field errors
+    badBody = "{\"username\":\"ab\",\"email\":\"not-an-email\",\"age\":12,\"role\":\"superuser\",\"hacker\":1}"
+    badReq = parseHttpRequest(
+        "POST /sec/users/0?sort=random HTTP/1.1\r\nHost: local\r\nX-Request-Id: req-val-1\r\nX-Api-Key: invalid!\r\nContent-Type: application/json\r\nContent-Length: " + str(len(badBody)) + "\r\n\r\n" + badBody,
+        65536
+    )
+    r422 = app.handle(badReq)
+    assert_eq(r422.statusCode, 422)
+    assert(r422.contentTypeVal.contains("application/problem+json"))
+    pj = json.parse(r422.body)
+    assert(pj.isValid())
+    assert_eq(pj.get("status").asInt(), 422)
+    assert_eq(pj.get("title").asStr(), "Validation Failed")
+    assert_eq(pj.get("requestId").asStr(), "req-val-1")
+    errs = pj.get("errors")
+    assert(errs.kind() == "array" && errs.len() >= 7)
+
+    # 2. Valid request passes schema validation and reaches handler (201 Created)
+    okBody = "{\"username\":\"alice_01\",\"email\":\"alice@example.com\",\"age\":29,\"active\":true,\"role\":\"admin\"}"
+    okReq = parseHttpRequest(
+        "POST /sec/users/42?sort=desc HTTP/1.1\r\nHost: local\r\nX-Api-Key: key-abc123\r\nContent-Type: application/json\r\nContent-Length: " + str(len(okBody)) + "\r\n\r\n" + okBody,
+        65536
+    )
+    r201 = app.handle(okReq)
+    assert_eq(r201.statusCode, 201)
+    assert(r201.body.contains("\"id\":\"42\"") && r201.body.contains("\"email\":\"alice@example.com\""))
+
+    # 3. OpenAPI 3.1 JSON automatically reflects RequestSchema constraints & 422 response
+    oaRes = app.handle(parseHttpRequest("GET /openapi.json HTTP/1.1\r\nHost: local\r\n\r\n", 4096))
+    assert_eq(oaRes.statusCode, 200)
+    assert(oaRes.body.contains("\"/sec/users/{id}\""))
+    assert(oaRes.body.contains("\"format\":\"email\""))
+    assert(oaRes.body.contains("\"minimum\":18"))
+    assert(oaRes.body.contains("\"additionalProperties\":false"))
+    assert(oaRes.body.contains("\"422\""))
+
+    # 4. Extended validation rules: UUID, float, array, signed int, queryInt, pathPattern, regex ?, *, [^...]
+    assert(isValidUuid("550e8400-e29b-41d4-a716-446655440000"))
+    assert(!isValidUuid("not-a-uuid"))
+    assert(!isValidUuid("550e8400x29b-41d4-a716-446655440000"))
+    okBox = [false]
+    assert_eq(parseStrictSignedInt("-42", okBox), -42)
+    assert(okBox[0])
+    _ = parseStrictSignedInt("-", okBox)
+    assert(!okBox[0])
+    assert(matchValidationPattern("^ab?c*[^0-9]+\\s*\\w+$", "acccxyz ok_1"))
+    assert(!matchValidationPattern("^ab?c*[^0-9]+$", "ab123"))
+
+    extSchema = RequestSchema()
+        .pathPattern("slug", "^[a-z-]+$")
+        .queryInt("limit", true, 1, 100)
+        .addRule(FieldRule("body", "traceId", "uuid", true))
+        .addRule(FieldRule("body", "score", "float", true))
+        .addRule(FieldRule("body", "tags", "array", true))
+    rFloat = extSchema.rules[3]
+    rFloat.description = "User score"
+    rTags = extSchema.rules[4]
+    rTags.hasMinLen = true; rTags.minLen = 1; rTags.hasMaxLen = true; rTags.maxLen = 3
+    extBadBody = "{\"traceId\":\"bad\",\"score\":\"nope\",\"tags\":[],\"active\":123}"
+    extReqBad = parseHttpRequest("POST /items/ok?limit=200 HTTP/1.1\r\nHost: local\r\nContent-Length: " + str(len(extBadBody)) + "\r\n\r\n" + extBadBody, 4096)
+    extReqBad.params["slug"] = "ok"
+    vrBad = extSchema.validate(extReqBad)
+    assert(!vrBad.ok && len(vrBad.errors) >= 4)
+
+    extReqJsonErr = parseHttpRequest("POST /items/ok?limit=10 HTTP/1.1\r\nHost: local\r\nContent-Length: 3\r\n\r\n{{{", 4096)
+    extReqJsonErr.params["slug"] = "ok"
+    assert(!extSchema.validate(extReqJsonErr).ok)
+
+    extOkBody = "{\"traceId\":\"550e8400-e29b-41d4-a716-446655440000\",\"score\":9.5,\"tags\":[\"up\"]}"
+    extReqOk = parseHttpRequest("POST /items/ok?limit=10 HTTP/1.1\r\nHost: local\r\nContent-Length: " + str(len(extOkBody)) + "\r\n\r\n" + extOkBody, 4096)
+    extReqOk.params["slug"] = "ok"
+    assert(extSchema.validate(extReqOk).ok)
+
+    # AppGroup.validate + useTokenBucketRateLimit + useJsonAccessLog + useGracefulShutdown
+    app2 = UpliftApp().useTokenBucketRateLimit(5, 5).useJsonAccessLog().useGracefulShutdown(2000)
+    app2.group("/v2").validate("GET", "/ping", RequestSchema().queryInt("n", false, 1, 10))
+    assert(app2.buildConfigJson().contains("__route_schemas"))
+    app2.close()
+}

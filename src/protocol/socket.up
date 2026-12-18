@@ -1,10 +1,9 @@
-##! RFC 6455 WebSocket handshake and frame codec plus ergonomic TCP and UDP socket wrappers.
+##! RFC 6455 WebSocket handshake, frame codec, fragmentation reassembly, presence hub, and ergonomic TCP/UDP socket wrappers.
 
-import crypto
 import net
 import json
 import time
-import jsonEscape from core.extensions
+import WsCloseInfo, wsComputeAcceptKeyImpl, wsHandshakeResponseImpl, wsEncodeFrameImpl, wsEncodeMaskedFrame, wsEncodeClosePayload, wsDecodeClosePayload, wsEncodeMapJsonImpl, wsEncodeListJsonImpl, wsEncodeEventJsonImpl, wsListContains, wsListWithout from protocol.ws_codec
 
 ## RFC 6455 WebSocket frame opcode values.
 enum WsOpcode {
@@ -16,11 +15,12 @@ enum WsOpcode {
     Pong = 10
 }
 
-## Decoded RFC 6455 WebSocket frame with completion status and unmasked payload.
+## Decoded RFC 6455 WebSocket frame with completion status, RSV bits, and unmasked payload.
 class WsFrame {
     valid: bool
     complete: bool
     fin: bool
+    rsv: int
     opcode: int
     masked: bool
     payload: str
@@ -31,6 +31,7 @@ class WsFrame {
         this.valid = false
         this.complete = false
         this.fin = true
+        this.rsv = 0
         this.opcode = 1
         this.masked = false
         this.payload = ""
@@ -41,52 +42,27 @@ class WsFrame {
 ## Computes the RFC 6455 `Sec-WebSocket-Accept` header value from a client `Sec-WebSocket-Key`.
 ## @param clientKey Base64 nonce supplied by the client handshake.
 ## @returns Base64-encoded SHA-1 digest of `clientKey + RFC 6455 GUID`.
-## @example
-## acc = wsComputeAcceptKey("dGhlIHNhbXBsZSBub25jZQ==")
-func wsComputeAcceptKey(clientKey: str) -> str {
-    guid = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
-    return crypto.sha1B64(clientKey.trim() + guid)
-}
+func wsComputeAcceptKey(clientKey: str) -> str { return wsComputeAcceptKeyImpl(clientKey) }
 
 ## Builds a complete RFC 6455 HTTP/1.1 `101 Switching Protocols` WebSocket handshake response.
 ## @param clientKey Client `Sec-WebSocket-Key` header value.
 ## @returns Wire-formatted HTTP 101 handshake response string.
-func wsHandshakeResponse(clientKey: str) -> str {
-    acceptKey = wsComputeAcceptKey(clientKey)
-    return "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: " + acceptKey + "\r\n\r\n"
-}
+func wsHandshakeResponse(clientKey: str) -> str { return wsHandshakeResponseImpl(clientKey) }
 
 ## Encodes a payload into an unmasked RFC 6455 server-to-client WebSocket frame.
-## @param opcode Numeric RFC 6455 opcode (1=Text, 2=Binary, 8=Close, 9=Ping, 10=Pong).
+## @param opcode Numeric RFC 6455 opcode (0=Continuation, 1=Text, 2=Binary, 8=Close, 9=Ping, 10=Pong).
 ## @param payload Payload bytes to frame.
 ## @param fin True if this is the final fragment of a message.
 ## @returns Wire-formatted WebSocket frame bytes.
-func wsEncodeFrame(opcode: int, payload: str, fin: bool) -> str {
-    sb = StrBuf()
-    b0 = opcode & 15
-    if fin { b0 = b0 | 128 }
-    sb.appendByte(byte(b0))
-    n = len(payload)
-    if n < 126 {
-        sb.appendByte(byte(n))
-    } else if n <= 65535 {
-        sb.appendByte(byte(126))
-        sb.appendByte(byte((n >> 8) & 255))
-        sb.appendByte(byte(n & 255))
-    } else {
-        sb.appendByte(byte(127))
-        sb.appendByte(byte(0))
-        sb.appendByte(byte(0))
-        sb.appendByte(byte(0))
-        sb.appendByte(byte(0))
-        sb.appendByte(byte((n >> 24) & 255))
-        sb.appendByte(byte((n >> 16) & 255))
-        sb.appendByte(byte((n >> 8) & 255))
-        sb.appendByte(byte(n & 255))
-    }
-    if n > 0 { sb.append(payload) }
-    return sb.str()
-}
+func wsEncodeFrame(opcode: int, payload: str, fin: bool) -> str { return wsEncodeFrameImpl(opcode, payload, fin) }
+
+## Encodes a client-to-server masked RFC 6455 WebSocket frame using a 4-byte XOR masking key.
+## @param opcode Numeric RFC 6455 opcode.
+## @param payload Unmasked payload bytes.
+## @param fin True if this is the final fragment of a message.
+## @param maskKey4 4-byte XOR masking key.
+## @returns Wire-formatted masked frame bytes.
+func wsEncodeClientFrame(opcode: int, payload: str, fin: bool, maskKey4: str) -> str { return wsEncodeMaskedFrame(opcode, payload, fin, maskKey4) }
 
 ## Decodes a single RFC 6455 WebSocket frame from a raw byte buffer, unmasking client payloads when masked.
 ## @param raw Accumulated wire bytes from a WebSocket TCP stream.
@@ -103,6 +79,7 @@ func wsDecodeFrame(raw: str) -> WsFrame {
     b0 = sp.byteAt(0)
     b1 = sp.byteAt(1)
     f.fin = (b0 & 128) != 0
+    f.rsv = (b0 >> 4) & 7
     f.opcode = b0 & 15
     f.masked = (b1 & 128) != 0
     payLen = b1 & 127
@@ -137,9 +114,7 @@ func wsDecodeFrame(raw: str) -> WsFrame {
 
     if f.masked {
         pStart = off + 4
-        if payLen > 0 {
-            f.payload = net.wsUnmask(raw, pStart, payLen, off)
-        }
+        if payLen > 0 { f.payload = net.wsUnmask(raw, pStart, payLen, off) }
     } else if payLen > 0 {
         f.payload = sp.readN(off, payLen).toStr()
     }
@@ -221,9 +196,7 @@ class TcpSocket {
     }
 
     ## Deterministic scope-exit destructor ensuring TCP descriptors are never leaked.
-    func deinit() {
-        this.close()
-    }
+    func deinit() { this.close() }
 }
 
 ## High-level UDP datagram socket wrapper for connectionless message transport.
@@ -275,48 +248,24 @@ class UdpSocket {
     }
 
     ## Deterministic scope-exit destructor ensuring UDP descriptors are never leaked.
-    func deinit() {
-        this.close()
-    }
+    func deinit() { this.close() }
 }
 
 ## Encodes a string key-value Map into a deterministic JSON object string for WebSocket payloads.
 ## @param fields Map of string keys to string values.
 ## @returns Compact JSON object string.
-func wsEncodeMapJson(fields: Map<str, str>) -> str {
-    obj = json.object()
-    ks = fields.keys()
-    ks.sort()
-    for i in range(len(ks)) {
-        k = ks[i]
-        obj.setStr(k, fields[k])
-    }
-    return obj.stringify()
-}
+func wsEncodeMapJson(fields: Map<str, str>) -> str { return wsEncodeMapJsonImpl(fields) }
 
 ## Encodes a list of strings into a JSON array string for WebSocket payloads.
 ## @param items List of string elements.
 ## @returns Compact JSON array string.
-func wsEncodeListJson(items: List<str>) -> str {
-    arr = json.array()
-    for i in range(len(items)) {
-        arr.pushStr(items[i])
-    }
-    return arr.stringify()
-}
+func wsEncodeListJson(items: List<str>) -> str { return wsEncodeListJsonImpl(items) }
 
-## Encodes a named real-time event envelope `{"event":"...","data":...}` where JSON objects/arrays embed directly and plain strings are JSON-escaped.
+## Encodes a named real-time event envelope `{"event":"...","data":...}`.
 ## @param eventName Logical event name such as `chat.message`, `presence.join`, or `cursor.move`.
 ## @param dataPayload Pre-encoded JSON object/array string or plain text payload.
 ## @returns Wire-ready JSON envelope string.
-func wsEncodeEventJson(eventName: str, dataPayload: str) -> str {
-    trimmed = dataPayload.trim()
-    isStructured = len(trimmed) >= 2 && ((trimmed.startsWith("{") && trimmed.endsWith("}")) || (trimmed.startsWith("[") && trimmed.endsWith("]")))
-    if isStructured {
-        return "{\"event\":\"" + eventName.jsonEscape() + "\",\"data\":" + trimmed + "}"
-    }
-    return "{\"event\":\"" + eventName.jsonEscape() + "\",\"data\":\"" + dataPayload.jsonEscape() + "\"}"
-}
+func wsEncodeEventJson(eventName: str, dataPayload: str) -> str { return wsEncodeEventJsonImpl(eventName, dataPayload) }
 
 ## High-level WebSocket message category returned by `WsConn.recv()` and `WsConn.pollMessages()`.
 enum WsMsgKind {
@@ -333,17 +282,15 @@ class WsMessage {
     opcode: int
     data: str
     senderId: str
-    room: str
 
     ## Initializes a decoded WebSocket message.
-    ## @param opcode Numeric RFC 6455 opcode (`1`=Text, `2`=Binary, `8`=Close, `9`=Ping, `10`=Pong).
-    ## @param data Unmasked message payload bytes or UTF-8 text.
-    ## @param senderId Logical sender connection ID.
+    ## @param opcode Raw RFC 6455 opcode.
+    ## @param data Unmasked payload bytes or text.
+    ## @param senderId Logical connection ID of the peer that sent this message.
     func init(opcode: int, data: str, senderId: str) {
         this.opcode = opcode
         this.data = data
         this.senderId = senderId
-        this.room = ""
         if opcode == 2 { this.kind = WsMsgKind.Binary }
         else if opcode == 8 { this.kind = WsMsgKind.Close }
         else if opcode == 9 { this.kind = WsMsgKind.Ping }
@@ -351,59 +298,51 @@ class WsMessage {
         else { this.kind = WsMsgKind.Text }
     }
 
-    ## Returns true if this message is a UTF-8 text message.
+    ## Returns true if this message is a UTF-8 text frame.
     ## @returns True for text frames.
-    func isText() -> bool {
-        return this.kind == WsMsgKind.Text
-    }
+    func isText() -> bool { return this.opcode == 1 }
 
-    ## Returns true if this message is a binary payload message.
+    ## Returns true if this message is a binary frame.
     ## @returns True for binary frames.
-    func isBinary() -> bool {
-        return this.kind == WsMsgKind.Binary
-    }
+    func isBinary() -> bool { return this.opcode == 2 }
 
-    ## Returns true if this message represents a Close control frame.
+    ## Returns true if this message is a Close control frame.
     ## @returns True for close frames.
-    func isClose() -> bool {
-        return this.kind == WsMsgKind.Close
-    }
+    func isClose() -> bool { return this.opcode == 8 }
 
-    ## Parses the text payload as a `Json` tree.
-    ## @returns Parsed `Json` value (inspect `.isValid()`).
-    func asJson() -> Json {
-        return json.parse(this.data)
-    }
+    ## Parses the message payload as structured JSON.
+    ## @returns Parsed `Json` value (`isValid() == false` if payload is not valid JSON).
+    func asJson() -> Json { return json.parse(this.data) }
 
-    ## Extracts a string field from a JSON object message payload, returning empty string when absent or invalid.
-    ## @param key Top-level JSON field name.
-    ## @returns String value or empty string.
+    ## Reads a top-level string field from a JSON message payload (empty string if missing or invalid JSON).
+    ## @param key Top-level JSON property name.
+    ## @returns Extracted string value or empty string.
     func jsonStr(key: str) -> str {
-        doc = json.parse(this.data)
-        if !doc.isValid() || !doc.has(key) { return "" }
-        return doc.get(key).asStr()
+        j = json.parse(this.data)
+        if !j.isValid() { return "" }
+        return j.get(key).asStr()
     }
 
-    ## Extracts an integer field from a JSON object message payload, returning `0` when absent or invalid.
-    ## @param key Top-level JSON field name.
-    ## @returns Integer value or `0`.
+    ## Reads a top-level integer field from a JSON message payload (`0` if missing or invalid JSON).
+    ## @param key Top-level JSON property name.
+    ## @returns Extracted integer value or `0`.
     func jsonInt(key: str) -> int {
-        doc = json.parse(this.data)
-        if !doc.isValid() || !doc.has(key) { return 0 }
-        return doc.get(key).asInt()
+        j = json.parse(this.data)
+        if !j.isValid() { return 0 }
+        return j.get(key).asInt()
     }
 
-    ## Extracts a boolean field from a JSON object message payload, returning `false` when absent or invalid.
-    ## @param key Top-level JSON field name.
-    ## @returns Boolean value or `false`.
+    ## Reads a top-level boolean field from a JSON message payload (`false` if missing or invalid JSON).
+    ## @param key Top-level JSON property name.
+    ## @returns Extracted boolean value or `false`.
     func jsonBool(key: str) -> bool {
-        doc = json.parse(this.data)
-        if !doc.isValid() || !doc.has(key) { return false }
-        return doc.get(key).asBool()
+        j = json.parse(this.data)
+        if !j.isValid() { return false }
+        return j.get(key).asBool()
     }
 }
 
-## High-level RFC 6455 WebSocket connection with buffered framing, structured payload senders, automatic Ping/Pong, and RAII `with` lifecycle support.
+## High-level RFC 6455 WebSocket connection with buffered framing, multi-frame fragmentation reassembly, automatic Ping/Pong, close code tracking, and RAII `with` lifecycle support.
 class WsConn {
     id: str
     fd: int
@@ -411,6 +350,12 @@ class WsConn {
     meta: Map<str, str>
     readBuf: str
     maxFrameBytes: int
+    maxMessageBytes: int
+    fragActive: bool
+    fragOpcode: int
+    fragBuf: str
+    lastCloseCode: int
+    lastCloseReason: str
 
     ## Wraps an upgraded WebSocket TCP file descriptor with a logical connection ID.
     ## @param id Unique connection identifier (e.g. user ID or socket ID).
@@ -422,9 +367,15 @@ class WsConn {
         this.meta = Map<str, str>()
         this.readBuf = ""
         this.maxFrameBytes = 1048576
+        this.maxMessageBytes = 4194304
+        this.fragActive = false
+        this.fragOpcode = 0
+        this.fragBuf = ""
+        this.lastCloseCode = 0
+        this.lastCloseReason = ""
     }
 
-    ## Configures the maximum permitted WebSocket frame payload/buffer size in bytes (`1009 Message Too Big` when exceeded).
+    ## Configures the maximum permitted single WebSocket frame payload/buffer size in bytes (`1009 Message Too Big` when exceeded).
     ## @param maxBytes Maximum frame size in bytes (`> 0`).
     ## @returns This `WsConn` for fluent chaining.
     func setMaxFrameBytes(maxBytes: int) -> WsConn {
@@ -432,18 +383,22 @@ class WsConn {
         return this
     }
 
+    ## Configures the maximum permitted total reassembled fragmented message size in bytes (`1009 Message Too Big` when exceeded).
+    ## @param maxBytes Maximum total message bytes (`> 0`).
+    ## @returns This `WsConn` for fluent chaining.
+    func setMaxMessageBytes(maxBytes: int) -> WsConn {
+        if maxBytes > 0 { this.maxMessageBytes = maxBytes }
+        return this
+    }
+
     ## Returns true while the connection descriptor is open and not marked closed.
     ## @returns True if open.
-    func isOpen() -> bool {
-        return !this.closed && this.fd >= 0
-    }
+    func isOpen() -> bool { return !this.closed && this.fd >= 0 }
 
     ## Stores per-connection metadata such as authenticated user name, role, or tenant ID.
     ## @param key Metadata attribute key.
     ## @param val Metadata attribute value.
-    func setMeta(key: str, val: str) -> nil {
-        this.meta[key] = val
-    }
+    func setMeta(key: str, val: str) -> nil { this.meta[key] = val }
 
     ## Reads a per-connection metadata value, or empty string when unset.
     ## @param key Metadata attribute key.
@@ -472,33 +427,25 @@ class WsConn {
     ## Serializes a `Json` value and sends it as a UTF-8 text WebSocket frame.
     ## @param val Structured `Json` object or array.
     ## @returns Bytes written, or `-1` on error.
-    func sendJson(val: Json) -> int {
-        return this.sendText(val.stringify())
-    }
+    func sendJson(val: Json) -> int { return this.sendText(val.stringify()) }
 
     ## Encodes a `Map<str, str>` as a JSON object and sends it over WebSocket.
     ## @param fields String key-value map payload.
     ## @returns Bytes written, or `-1` on error.
-    func sendMap(fields: Map<str, str>) -> int {
-        return this.sendText(wsEncodeMapJson(fields))
-    }
+    func sendMap(fields: Map<str, str>) -> int { return this.sendText(wsEncodeMapJson(fields)) }
 
     ## Encodes a `List<str>` as a JSON array and sends it over WebSocket.
     ## @param items List of strings to send.
     ## @returns Bytes written, or `-1` on error.
-    func sendList(items: List<str>) -> int {
-        return this.sendText(wsEncodeListJson(items))
-    }
+    func sendList(items: List<str>) -> int { return this.sendText(wsEncodeListJson(items)) }
 
     ## Sends a structured `{"event":...,"data":...}` JSON envelope frame.
     ## @param eventName Logical event identifier.
     ## @param dataPayload Pre-encoded JSON object/array or plain string payload.
     ## @returns Bytes written, or `-1` on error.
-    func sendEvent(eventName: str, dataPayload: str) -> int {
-        return this.sendText(wsEncodeEventJson(eventName, dataPayload))
-    }
+    func sendEvent(eventName: str, dataPayload: str) -> int { return this.sendText(wsEncodeEventJson(eventName, dataPayload)) }
 
-    ## Writes a pre-encoded RFC 6455 wire frame directly without re-framing (used by `WsHub` multi-recipient casts).
+    ## Writes a pre-encoded RFC 6455 wire frame directly without re-framing.
     ## @param preEncodedFrame Wire-formatted frame produced by `wsEncodeFrame`.
     ## @returns Bytes written, or `-1` on error.
     func sendRawFrame(preEncodedFrame: str) -> int {
@@ -528,13 +475,27 @@ class WsConn {
     ## @returns Bytes written, or `-1` on error.
     func sendClose(code: int, reason: str) -> int {
         if !this.isOpen() { return -1 }
-        sb = StrBuf()
-        if code > 0 {
-            sb.appendByte(byte((code >> 8) & 255))
-            sb.appendByte(byte(code & 255))
-            if len(reason) > 0 { sb.append(reason) }
+        return net.writeWsFrameFd(this.fd, 8, true, wsEncodeClosePayload(code, reason))
+    }
+
+    ## Pops a complete frame from `this.readBuf` if already buffered.
+    ## @returns Decoded `WsFrame` (`complete == false` when more bytes are needed).
+    func popBufferedFrame() -> WsFrame {
+        if len(this.readBuf) < 2 { return WsFrame() }
+        f = wsDecodeFrame(this.readBuf)
+        if !f.complete { return f }
+        if this.maxFrameBytes > 0 && len(f.payload) > this.maxFrameBytes {
+            this.readBuf = ""
+            this.sendClose(1009, "Message Too Big")
+            this.close()
+            return WsFrame()
         }
-        return net.writeWsFrameFd(this.fd, 8, true, sb.str())
+        if f.consumedBytes >= len(this.readBuf) {
+            this.readBuf = ""
+        } else {
+            this.readBuf = this.readBuf.readN(f.consumedBytes, len(this.readBuf) - f.consumedBytes).toStr()
+        }
+        return f
     }
 
     ## Decodes the next buffered RFC 6455 frame or reads up to 16 KiB from the socket into the internal coalescing buffer.
@@ -542,70 +503,105 @@ class WsConn {
     ## @returns Decoded `WsFrame`.
     func recvFrame() -> WsFrame {
         if !this.isOpen() { return WsFrame() }
-        if len(this.readBuf) >= 2 {
-            cached = wsDecodeFrame(this.readBuf)
-            if cached.complete {
-                if cached.consumedBytes >= len(this.readBuf) {
-                    this.readBuf = ""
-                } else {
-                    this.readBuf = this.readBuf.readN(cached.consumedBytes, len(this.readBuf) - cached.consumedBytes).toStr()
-                }
-                return cached
-            }
-        }
+        cached = this.popBufferedFrame()
+        if cached.complete || !this.isOpen() { return cached }
         chunk = net.readFd(this.fd, 16384)
         st = net.lastStatus()
         if len(chunk) == 0 {
-            if st != -2 {
-                this.closed = true
-            }
+            if st != -2 { this.closed = true }
             return WsFrame()
         }
-        if len(this.readBuf) == 0 {
-            this.readBuf = chunk
-        } else {
-            this.readBuf = this.readBuf + chunk
-        }
+        if len(this.readBuf) == 0 { this.readBuf = chunk }
+        else { this.readBuf = this.readBuf + chunk }
         if this.maxFrameBytes > 0 && len(this.readBuf) > (this.maxFrameBytes + 16) {
             this.readBuf = ""
             this.sendClose(1009, "Message Too Big")
             this.close()
             return WsFrame()
         }
-        f = wsDecodeFrame(this.readBuf)
-        if f.complete {
-            if this.maxFrameBytes > 0 && len(f.payload) > this.maxFrameBytes {
-                this.readBuf = ""
-                this.sendClose(1009, "Message Too Big")
-                this.close()
-                return WsFrame()
-            }
-            if f.consumedBytes >= len(this.readBuf) {
-                this.readBuf = ""
-            } else {
-                this.readBuf = this.readBuf.readN(f.consumedBytes, len(this.readBuf) - f.consumedBytes).toStr()
-            }
-        }
-        return f
+        return this.popBufferedFrame()
     }
 
-    ## Receives the next application `WsMessage` (`Text` or `Binary`), automatically answering `Ping` with `Pong` and closing cleanly on `Close` or EOF.
-    ## Returns `nil` when the peer closes cleanly or when a non-blocking socket currently has no complete frame (`isOpen()` distinguishes the two).
-    ## @returns Next `WsMessage`, or `nil` on close/EAGAIN.
+    ## Receives the next complete application `WsMessage` (`Text` or `Binary`), reassembling RFC 6455 fragmented sequences, auto-answering interleaved `Ping` frames with `Pong`, and validating close/protocol rules.
+    ## @returns Next complete `WsMessage`, or `nil` on close/EAGAIN.
     func recv() -> WsMessage? {
         while this.isOpen() {
             f = this.recvFrame()
             if !f.complete { return nil }
-            if f.opcode == 8 {
-                this.sendClose(1000, "")
+            if f.rsv != 0 {
+                this.sendClose(1002, "Protocol Error: non-zero RSV")
                 this.close()
                 return nil
             }
-            if f.opcode == 9 {
-                this.sendPong(f.payload)
+            if f.opcode >= 8 {
+                if !f.fin || len(f.payload) > 125 {
+                    this.sendClose(1002, "Protocol Error: invalid control frame")
+                    this.close()
+                    return nil
+                }
+                if f.opcode == 8 {
+                    ci = wsDecodeClosePayload(f.payload)
+                    this.lastCloseCode = ci.code
+                    this.lastCloseReason = ci.reason
+                    replyCode = 1000
+                    if !ci.valid { replyCode = 1002 }
+                    else if ci.code >= 1000 && ci.code != 1005 { replyCode = ci.code }
+                    this.sendClose(replyCode, "")
+                    this.close()
+                    return nil
+                }
+                if f.opcode == 9 {
+                    this.sendPong(f.payload)
+                    continue
+                }
+                if f.opcode == 10 { continue }
+                this.sendClose(1002, "Protocol Error: unknown control opcode")
+                this.close()
+                return nil
+            }
+            if f.opcode == 0 {
+                if !this.fragActive {
+                    this.sendClose(1002, "Protocol Error: unexpected continuation")
+                    this.close()
+                    return nil
+                }
+                if this.maxMessageBytes > 0 && (len(this.fragBuf) + len(f.payload)) > this.maxMessageBytes {
+                    this.fragActive = false
+                    this.fragBuf = ""
+                    this.sendClose(1009, "Message Too Big")
+                    this.close()
+                    return nil
+                }
+                this.fragBuf = this.fragBuf + f.payload
+                if f.fin {
+                    fullData = this.fragBuf
+                    op = this.fragOpcode
+                    this.fragActive = false
+                    this.fragOpcode = 0
+                    this.fragBuf = ""
+                    return WsMessage(op, fullData, this.id)
+                }
                 continue
             }
-            if f.opcode == 10 {
+            if f.opcode != 1 && f.opcode != 2 {
+                this.sendClose(1002, "Protocol Error: unsupported data opcode")
+                this.close()
+                return nil
+            }
+            if this.fragActive {
+                this.sendClose(1002, "Protocol Error: interleaved data frame")
+                this.close()
+                return nil
+            }
+            if !f.fin {
+                if this.maxMessageBytes > 0 && len(f.payload) > this.maxMessageBytes {
+                    this.sendClose(1009, "Message Too Big")
+                    this.close()
+                    return nil
+                }
+                this.fragActive = true
+                this.fragOpcode = f.opcode
+                this.fragBuf = f.payload
                 continue
             }
             return WsMessage(f.opcode, f.payload, this.id)
@@ -613,7 +609,7 @@ class WsConn {
         return nil
     }
 
-    ## Drains up to `maxBatch` coalesced WebSocket messages from the socket in a single non-blocking reactor turn, auto-handling Ping/Pong and Close frames.
+    ## Drains up to `maxBatch` coalesced WebSocket messages from the socket in a single non-blocking reactor turn, auto-handling Ping/Pong, fragmentation, and Close frames.
     ## @param maxBatch Maximum messages to return in one poll turn (`<= 0` defaults to `64`).
     ## @returns List of decoded `WsMessage` items ready for processing.
     func pollMessages(maxBatch: int) -> List<WsMessage> {
@@ -628,20 +624,20 @@ class WsConn {
         return outMsgs
     }
 
-    ## Sends a graceful Close frame when open and closes the underlying socket descriptor idempotently (enables `with WsConn(...) as ws { ... }`).
+    ## Closes the underlying socket descriptor idempotently (enables `with WsConn(...) as ws { ... }`).
     func close() -> nil {
         if !this.closed && this.fd >= 0 {
             net.closeFd(this.fd)
             this.closed = true
             this.fd = -1
             this.readBuf = ""
+            this.fragActive = false
+            this.fragBuf = ""
         }
     }
 
     ## Deterministic scope-exit destructor ensuring WebSocket descriptors are never leaked.
-    func deinit() {
-        this.close()
-    }
+    func deinit() { this.close() }
 }
 
 ## Performs the RFC 6455 HTTP 101 WebSocket handshake on `fd` and returns an open `WsConn` ready for `with` management.
@@ -656,7 +652,7 @@ func wsAccept(id: str, fd: int, clientKey: str) -> WsConn? {
     return WsConn(id, fd)
 }
 
-## Multi-room WebSocket presence and fan-out hub supporting join/leave lifecycle, unicast, broadcast, broadcast-except, roomcast, roomcast-except, and deduplicated multicast with single-encode wire framing and RAII `with` support.
+## Multi-room WebSocket presence and fan-out hub supporting join/leave lifecycle, unicast, broadcast, roomcast, multicast, and RAII `with` support.
 class WsHub {
     connFds: Map<str, int>
     rooms: Map<str, List<str>>
@@ -672,56 +668,41 @@ class WsHub {
     ## Registers a `WsConn` in the hub by its ID without transferring sole object ownership.
     ## @param conn Active `WsConn` handle.
     ## @returns Registered connection ID.
-    func connect(conn: WsConn) -> str {
-        return this.connectFd(conn.id, conn.fd)
-    }
+    func connect(conn: WsConn) -> str { return this.connectFd(conn.id, conn.fd) }
 
-    ## Registers a raw WebSocket file descriptor directly under `connId` (zero-object-allocation path for epoll reactors).
+    ## Registers a raw WebSocket file descriptor directly under `connId`.
     ## @param connId Unique connection identifier.
     ## @param fd Upgraded WebSocket socket descriptor.
     ## @returns Registered connection ID.
     func connectFd(connId: str, fd: int) -> str {
         if connId == "" || fd < 0 { return "" }
         this.connFds[connId] = fd
-        if !this.connRooms.has(connId) {
-            this.connRooms[connId] = List<str>()
-        }
+        if !this.connRooms.has(connId) { this.connRooms[connId] = List<str>() }
         return connId
     }
 
-    ## Removes `connId` from all joined rooms and unregisters it from the hub (safe inside `out { hub.disconnect(ws.id) }`).
+    ## Removes `connId` from all joined rooms and unregisters it from the hub.
     ## @param connId Connection identifier to remove.
     ## @returns List of room names the connection left.
     func disconnect(connId: str) -> List<str> {
         left = this.leaveAll(connId)
-        if this.connFds.has(connId) {
-            this.connFds.delete(connId)
-        }
-        if this.connRooms.has(connId) {
-            this.connRooms.delete(connId)
-        }
+        if this.connFds.has(connId) { this.connFds.delete(connId) }
+        if this.connRooms.has(connId) { this.connRooms.delete(connId) }
         return left
     }
 
     ## Adds a registered connection to `room` idempotently.
     ## @param connId Registered connection identifier.
-    ## @param room Logical room or channel name (e.g. `"room:general"`, `"doc:42"`).
+    ## @param room Logical room or channel name.
     ## @returns True if newly joined, false if not connected or already a member.
     func join(connId: str, room: str) -> bool {
         if room == "" || !this.connFds.has(connId) { return false }
-        if !this.rooms.has(room) {
-            this.rooms[room] = List<str>()
-        }
+        if !this.rooms.has(room) { this.rooms[room] = List<str>() }
         mem = this.rooms[room]
-        for i in range(len(mem)) {
-            if mem[i] == connId { return false }
-        }
+        if wsListContains(mem, connId) { return false }
         mem.push(connId)
         this.rooms[room] = mem
-
-        if !this.connRooms.has(connId) {
-            this.connRooms[connId] = List<str>()
-        }
+        if !this.connRooms.has(connId) { this.connRooms[connId] = List<str>() }
         cr = this.connRooms[connId]
         cr.push(room)
         this.connRooms[connId] = cr
@@ -735,28 +716,12 @@ class WsHub {
     func leave(connId: str, room: str) -> bool {
         if !this.rooms.has(room) { return false }
         mem = this.rooms[room]
-        kept = List<str>()
-        removed = false
-        for i in range(len(mem)) {
-            if mem[i] == connId {
-                removed = true
-            } else {
-                kept.push(mem[i])
-            }
-        }
-        if !removed { return false }
-        if len(kept) == 0 {
-            this.rooms.delete(room)
-        } else {
-            this.rooms[room] = kept
-        }
+        if !wsListContains(mem, connId) { return false }
+        kept = wsListWithout(mem, connId)
+        if len(kept) == 0 { this.rooms.delete(room) }
+        else { this.rooms[room] = kept }
         if this.connRooms.has(connId) {
-            cr = this.connRooms[connId]
-            keptRooms = List<str>()
-            for i in range(len(cr)) {
-                if cr[i] != room { keptRooms.push(cr[i]) }
-            }
-            this.connRooms[connId] = keptRooms
+            this.connRooms[connId] = wsListWithout(this.connRooms[connId], room)
         }
         return true
     }
@@ -768,21 +733,15 @@ class WsHub {
         left = List<str>()
         if !this.connRooms.has(connId) { return left }
         cr = this.connRooms[connId]
-        for i in range(len(cr)) {
-            left.push(cr[i])
-        }
-        for i in range(len(left)) {
-            this.leave(connId, left[i])
-        }
+        for i in range(len(cr)) { left.push(cr[i]) }
+        for i in range(len(left)) { this.leave(connId, left[i]) }
         return left
     }
 
     ## Returns true if `connId` is currently registered in this hub.
     ## @param connId Connection identifier.
     ## @returns True when connected.
-    func hasConn(connId: str) -> bool {
-        return this.connFds.has(connId)
-    }
+    func hasConn(connId: str) -> bool { return this.connFds.has(connId) }
 
     ## Returns true if `connId` is currently a member of `room`.
     ## @param room Room name.
@@ -790,11 +749,7 @@ class WsHub {
     ## @returns True if present in `room`.
     func hasMember(room: str, connId: str) -> bool {
         if !this.rooms.has(room) { return false }
-        mem = this.rooms[room]
-        for i in range(len(mem)) {
-            if mem[i] == connId { return true }
-        }
-        return false
+        return wsListContains(this.rooms[room], connId)
     }
 
     ## Returns a snapshot list of connection IDs currently joined to `room`.
@@ -821,15 +776,11 @@ class WsHub {
 
     ## Returns the total number of registered connections in this hub.
     ## @returns Active connection count.
-    func connectionCount() -> int {
-        return len(this.connFds.keys())
-    }
+    func connectionCount() -> int { return len(this.connFds.keys()) }
 
     ## Returns the total number of non-empty rooms in this hub.
     ## @returns Active room count.
-    func roomCount() -> int {
-        return len(this.rooms.keys())
-    }
+    func roomCount() -> int { return len(this.rooms.keys()) }
 
     ## Returns the number of members currently joined to `room`.
     ## @param room Room name.
@@ -839,7 +790,7 @@ class WsHub {
         return len(this.rooms[room])
     }
 
-    ## Internal helper transmitting a pre-encoded wire frame to `targetIds`, skipping `excludeId`, deduplicating recipients, and pruning dead peers.
+    ## Transmits a pre-encoded wire frame to `targetIds`, skipping `excludeId`, deduplicating recipients, and pruning dead peers.
     ## @param targetIds Candidate recipient connection IDs.
     ## @param excludeId Optional connection ID to skip (empty string for none).
     ## @param wireFrame Pre-encoded RFC 6455 wire frame bytes.
@@ -858,351 +809,133 @@ class WsHub {
                 dead.push(cid)
                 continue
             }
-            if net.writeAllFd(fd, wireFrame) >= 0 {
-                delivered += 1
-            } else {
-                dead.push(cid)
-            }
+            if net.writeAllFd(fd, wireFrame) >= 0 { delivered += 1 }
+            else { dead.push(cid) }
         }
-        for i in range(len(dead)) {
-            this.disconnect(dead[i])
-        }
+        for i in range(len(dead)) { this.disconnect(dead[i]) }
         return delivered
     }
 
-    ## Unicast: sends a UTF-8 text payload to one specific connection ID.
-    ## @param targetId Recipient connection ID.
-    ## @param payload UTF-8 text payload.
-    ## @returns True if delivered, false if unknown or peer disconnected.
+    ## Unicast text payload to one connection ID.
     func unicast(targetId: str, payload: str) -> bool {
         if !this.connFds.has(targetId) { return false }
-        ids = [targetId]
-        frame = wsEncodeFrame(1, payload, true)
-        return this.deliverWireFrame(ids, "", frame) == 1
+        return this.deliverWireFrame([targetId], "", wsEncodeFrame(1, payload, true)) == 1
     }
-
-    ## Unicast: sends a binary payload to one specific connection ID.
-    ## @param targetId Recipient connection ID.
-    ## @param payload Raw binary payload bytes.
-    ## @returns True if delivered.
+    ## Unicast binary payload to one connection ID.
     func unicastBinary(targetId: str, payload: str) -> bool {
         if !this.connFds.has(targetId) { return false }
-        ids = [targetId]
-        frame = wsEncodeFrame(2, payload, true)
-        return this.deliverWireFrame(ids, "", frame) == 1
+        return this.deliverWireFrame([targetId], "", wsEncodeFrame(2, payload, true)) == 1
     }
-
-    ## Unicast: serializes `val` as JSON and sends it to one connection ID.
-    ## @param targetId Recipient connection ID.
-    ## @param val Structured `Json` payload.
-    ## @returns True if delivered.
-    func unicastJson(targetId: str, val: Json) -> bool {
-        return this.unicast(targetId, val.stringify())
-    }
-
-    ## Unicast: sends a structured `{"event":...,"data":...}` envelope to one connection ID.
-    ## @param targetId Recipient connection ID.
-    ## @param eventName Event type name.
-    ## @param dataPayload Pre-encoded JSON or text data.
-    ## @returns True if delivered.
-    func unicastEvent(targetId: str, eventName: str, dataPayload: str) -> bool {
-        return this.unicast(targetId, wsEncodeEventJson(eventName, dataPayload))
-    }
-
-    ## Broadcast: sends a UTF-8 text payload to every connected client in the hub (single-encode fast path).
-    ## @param payload UTF-8 text payload.
-    ## @returns Number of recipients delivered.
-    func broadcast(payload: str) -> int {
-        frame = wsEncodeFrame(1, payload, true)
-        return this.deliverWireFrame(this.connFds.keys(), "", frame)
-    }
-
-    ## Broadcast: sends a binary payload to every connected client in the hub.
-    ## @param payload Raw binary payload bytes.
-    ## @returns Number of recipients delivered.
-    func broadcastBinary(payload: str) -> int {
-        frame = wsEncodeFrame(2, payload, true)
-        return this.deliverWireFrame(this.connFds.keys(), "", frame)
-    }
-
-    ## Broadcast: serializes `val` once and sends it to every connected client.
-    ## @param val Structured `Json` payload.
-    ## @returns Number of recipients delivered.
-    func broadcastJson(val: Json) -> int {
-        return this.broadcast(val.stringify())
-    }
-
-    ## Broadcast: sends a structured `{"event":...,"data":...}` envelope to every connected client.
-    ## @param eventName Event type name.
-    ## @param dataPayload Pre-encoded JSON or text data.
-    ## @returns Number of recipients delivered.
-    func broadcastEvent(eventName: str, dataPayload: str) -> int {
-        return this.broadcast(wsEncodeEventJson(eventName, dataPayload))
-    }
-
-    ## Broadcast-except: sends a UTF-8 text payload to every connected client except `excludeId`.
-    ## @param excludeId Sender connection ID to exclude.
-    ## @param payload UTF-8 text payload.
-    ## @returns Number of recipients delivered.
-    func broadcastExcept(excludeId: str, payload: str) -> int {
-        frame = wsEncodeFrame(1, payload, true)
-        return this.deliverWireFrame(this.connFds.keys(), excludeId, frame)
-    }
-
-    ## Broadcast-except: sends a structured event envelope to every connected client except `excludeId`.
-    ## @param excludeId Sender connection ID to exclude.
-    ## @param eventName Event type name.
-    ## @param dataPayload Pre-encoded JSON or text data.
-    ## @returns Number of recipients delivered.
-    func broadcastExceptEvent(excludeId: str, eventName: str, dataPayload: str) -> int {
-        return this.broadcastExcept(excludeId, wsEncodeEventJson(eventName, dataPayload))
-    }
-
-    ## Roomcast: sends a UTF-8 text payload to every member currently joined to `room` (single-encode fast path).
-    ## @param room Target room name.
-    ## @param payload UTF-8 text payload.
-    ## @returns Number of room members delivered.
+    ## Unicast JSON value to one connection ID.
+    func unicastJson(targetId: str, val: Json) -> bool { return this.unicast(targetId, val.stringify()) }
+    ## Unicast structured event envelope to one connection ID.
+    func unicastEvent(targetId: str, eventName: str, dataPayload: str) -> bool { return this.unicast(targetId, wsEncodeEventJson(eventName, dataPayload)) }
+    ## Broadcast text payload to all registered connections.
+    func broadcast(payload: str) -> int { return this.deliverWireFrame(this.connFds.keys(), "", wsEncodeFrame(1, payload, true)) }
+    ## Broadcast binary payload to all registered connections.
+    func broadcastBinary(payload: str) -> int { return this.deliverWireFrame(this.connFds.keys(), "", wsEncodeFrame(2, payload, true)) }
+    ## Broadcast JSON value to all registered connections.
+    func broadcastJson(val: Json) -> int { return this.broadcast(val.stringify()) }
+    ## Broadcast structured event envelope to all registered connections.
+    func broadcastEvent(eventName: str, dataPayload: str) -> int { return this.broadcast(wsEncodeEventJson(eventName, dataPayload)) }
+    ## Broadcast text payload excluding `excludeId`.
+    func broadcastExcept(excludeId: str, payload: str) -> int { return this.deliverWireFrame(this.connFds.keys(), excludeId, wsEncodeFrame(1, payload, true)) }
+    ## Broadcast event envelope excluding `excludeId`.
+    func broadcastExceptEvent(excludeId: str, eventName: str, dataPayload: str) -> int { return this.broadcastExcept(excludeId, wsEncodeEventJson(eventName, dataPayload)) }
+    ## Roomcast text payload to all members of `room`.
     func roomcast(room: str, payload: str) -> int {
         if !this.rooms.has(room) { return 0 }
-        frame = wsEncodeFrame(1, payload, true)
-        return this.deliverWireFrame(this.members(room), "", frame)
+        return this.deliverWireFrame(this.rooms[room], "", wsEncodeFrame(1, payload, true))
     }
-
-    ## Roomcast: sends a binary payload to every member currently joined to `room`.
-    ## @param room Target room name.
-    ## @param payload Raw binary payload bytes.
-    ## @returns Number of room members delivered.
+    ## Roomcast binary payload to all members of `room`.
     func roomcastBinary(room: str, payload: str) -> int {
         if !this.rooms.has(room) { return 0 }
-        frame = wsEncodeFrame(2, payload, true)
-        return this.deliverWireFrame(this.members(room), "", frame)
+        return this.deliverWireFrame(this.rooms[room], "", wsEncodeFrame(2, payload, true))
     }
-
-    ## Roomcast: serializes `val` once and sends it to every member of `room`.
-    ## @param room Target room name.
-    ## @param val Structured `Json` payload.
-    ## @returns Number of room members delivered.
-    func roomcastJson(room: str, val: Json) -> int {
-        return this.roomcast(room, val.stringify())
-    }
-
-    ## Roomcast: sends a structured event envelope to every member of `room`.
-    ## @param room Target room name.
-    ## @param eventName Event type name.
-    ## @param dataPayload Pre-encoded JSON or text data.
-    ## @returns Number of room members delivered.
-    func roomcastEvent(room: str, eventName: str, dataPayload: str) -> int {
-        return this.roomcast(room, wsEncodeEventJson(eventName, dataPayload))
-    }
-
-    ## Roomcast-except: sends a UTF-8 text payload to every member of `room` except `excludeId` (standard chat/presence echo-free fan-out).
-    ## @param room Target room name.
-    ## @param excludeId Sender connection ID to exclude.
-    ## @param payload UTF-8 text payload.
-    ## @returns Number of room members delivered.
+    ## Roomcast JSON value to all members of `room`.
+    func roomcastJson(room: str, val: Json) -> int { return this.roomcast(room, val.stringify()) }
+    ## Roomcast event envelope to all members of `room`.
+    func roomcastEvent(room: str, eventName: str, dataPayload: str) -> int { return this.roomcast(room, wsEncodeEventJson(eventName, dataPayload)) }
+    ## Roomcast text payload to `room` excluding `excludeId`.
     func roomcastExcept(room: str, excludeId: str, payload: str) -> int {
         if !this.rooms.has(room) { return 0 }
-        frame = wsEncodeFrame(1, payload, true)
-        return this.deliverWireFrame(this.members(room), excludeId, frame)
+        return this.deliverWireFrame(this.rooms[room], excludeId, wsEncodeFrame(1, payload, true))
     }
-
-    ## Roomcast-except: sends a structured event envelope to every member of `room` except `excludeId`.
-    ## @param room Target room name.
-    ## @param excludeId Sender connection ID to exclude.
-    ## @param eventName Event type name.
-    ## @param dataPayload Pre-encoded JSON or text data.
-    ## @returns Number of room members delivered.
-    func roomcastExceptEvent(room: str, excludeId: str, eventName: str, dataPayload: str) -> int {
-        return this.roomcastExcept(room, excludeId, wsEncodeEventJson(eventName, dataPayload))
-    }
-
-    ## Multicast: sends a UTF-8 text payload to an explicit list of connection IDs with automatic deduplication.
-    ## @param targetIds Recipient connection IDs.
-    ## @param payload UTF-8 text payload.
-    ## @returns Number of unique recipients delivered.
-    func multicast(targetIds: List<str>, payload: str) -> int {
-        frame = wsEncodeFrame(1, payload, true)
-        return this.deliverWireFrame(targetIds, "", frame)
-    }
-
-    ## Multicast: sends a structured event envelope to an explicit list of connection IDs with automatic deduplication.
-    ## @param targetIds Recipient connection IDs.
-    ## @param eventName Event type name.
-    ## @param dataPayload Pre-encoded JSON or text data.
-    ## @returns Number of unique recipients delivered.
-    func multicastEvent(targetIds: List<str>, eventName: str, dataPayload: str) -> int {
-        return this.multicast(targetIds, wsEncodeEventJson(eventName, dataPayload))
-    }
-
-    ## Multi-room multicast: delivers a payload once to every unique member across multiple `roomList` rooms, optionally skipping `excludeId`.
-    ## @param roomList Target room names.
-    ## @param excludeId Optional connection ID to skip (empty string for none).
-    ## @param payload UTF-8 text payload.
-    ## @returns Number of unique recipients delivered.
+    ## Roomcast event envelope to `room` excluding `excludeId`.
+    func roomcastExceptEvent(room: str, excludeId: str, eventName: str, dataPayload: str) -> int { return this.roomcastExcept(room, excludeId, wsEncodeEventJson(eventName, dataPayload)) }
+    ## Multicast text payload to deduplicated `targetIds`.
+    func multicast(targetIds: List<str>, payload: str) -> int { return this.deliverWireFrame(targetIds, "", wsEncodeFrame(1, payload, true)) }
+    ## Multicast event envelope to deduplicated `targetIds`.
+    func multicastEvent(targetIds: List<str>, eventName: str, dataPayload: str) -> int { return this.multicast(targetIds, wsEncodeEventJson(eventName, dataPayload)) }
+    ## Multicast text payload across multiple rooms with deduplication and optional `excludeId`.
     func multicastRooms(roomList: List<str>, excludeId: str, payload: str) -> int {
         combined = List<str>()
         for ri in range(len(roomList)) {
             r = roomList[ri]
             if this.rooms.has(r) {
                 mem = this.rooms[r]
-                for mi in range(len(mem)) {
-                    combined.push(mem[mi])
-                }
+                for mi in range(len(mem)) { combined.push(mem[mi]) }
             }
         }
-        frame = wsEncodeFrame(1, payload, true)
-        return this.deliverWireFrame(combined, excludeId, frame)
+        return this.deliverWireFrame(combined, excludeId, wsEncodeFrame(1, payload, true))
     }
-
-    ## Opens a RAII `WsSession` binding `conn` to this hub and optionally joining `initialRoom` (use with `with hub.openSession(ws, "lobby") as sess { ... }`).
-    ## @param conn Active `WsConn` handle.
-    ## @param initialRoom Optional room to join immediately, or empty string.
-    ## @returns Scoped `WsSession` guard.
-    func openSession(conn: WsConn, initialRoom: str) -> WsSession {
-        return WsSession(this, conn, initialRoom)
-    }
-
-    ## Clears all room memberships and connection registrations idempotently (enables `with WsHub() as hub { ... }`).
+    ## Opens a RAII `WsSession` binding `conn` to this hub and optionally joining `initialRoom`.
+    func openSession(conn: WsConn, initialRoom: str) -> WsSession { return WsSession(this, conn, initialRoom) }
+    ## Clears all room memberships and connection registrations idempotently.
     func close() -> nil {
         ks = this.connFds.keys()
-        for i in range(len(ks)) {
-            this.connFds.delete(ks[i])
-        }
+        for i in range(len(ks)) { this.connFds.delete(ks[i]) }
         rks = this.rooms.keys()
-        for i in range(len(rks)) {
-            this.rooms.delete(rks[i])
-        }
+        for i in range(len(rks)) { this.rooms.delete(rks[i]) }
         cks = this.connRooms.keys()
-        for i in range(len(cks)) {
-            this.connRooms.delete(cks[i])
-        }
+        for i in range(len(cks)) { this.connRooms.delete(cks[i]) }
     }
 }
 
-## RAII session guard connecting a `WsConn` to a `WsHub` and guaranteeing automatic `disconnect` + `close` on block exit, early return, or thrown error.
+## RAII session guard connecting a `WsConn` to a `WsHub` and guaranteeing automatic `disconnect` + `close` on exit.
 class WsSession {
     hub: WsHub
     conn: WsConn
     closed: bool
 
     ## Registers `conn` in `hub` and joins `initialRoom` when non-empty.
-    ## @param hub Owning `WsHub` instance.
-    ## @param conn Active `WsConn` instance.
-    ## @param initialRoom Optional initial room name, or empty string.
     func init(hub: WsHub, conn: WsConn, initialRoom: str) {
         this.hub = hub
         this.conn = conn
         this.closed = false
         hub.connect(conn)
-        if initialRoom != "" {
-            hub.join(conn.id, initialRoom)
-        }
+        if initialRoom != "" { hub.join(conn.id, initialRoom) }
     }
-
     ## Returns this session's logical connection identifier.
-    ## @returns Connection ID string.
-    func id() -> str {
-        return this.conn.id
-    }
-
+    func id() -> str { return this.conn.id }
     ## Returns true while the session and underlying connection remain open.
-    ## @returns True if open.
-    func isOpen() -> bool {
-        return !this.closed && this.conn.isOpen()
-    }
-
+    func isOpen() -> bool { return !this.closed && this.conn.isOpen() }
     ## Joins `room` in the hub for this session.
-    ## @param room Target room name.
-    ## @returns True if newly joined.
-    func join(room: str) -> bool {
-        return this.hub.join(this.conn.id, room)
-    }
-
+    func join(room: str) -> bool { return this.hub.join(this.conn.id, room) }
     ## Leaves `room` in the hub for this session.
-    ## @param room Target room name.
-    ## @returns True if removed.
-    func leave(room: str) -> bool {
-        return this.hub.leave(this.conn.id, room)
-    }
-
+    func leave(room: str) -> bool { return this.hub.leave(this.conn.id, room) }
     ## Returns the list of rooms this session currently belongs to.
-    ## @returns List of room names.
-    func rooms() -> List<str> {
-        return this.hub.roomsOf(this.conn.id)
-    }
-
+    func rooms() -> List<str> { return this.hub.roomsOf(this.conn.id) }
     ## Sends a direct text reply back to this session's client.
-    ## @param payload UTF-8 text payload.
-    ## @returns Bytes written, or `-1` on error.
-    func reply(payload: str) -> int {
-        return this.conn.sendText(payload)
-    }
-
+    func reply(payload: str) -> int { return this.conn.sendText(payload) }
     ## Sends a structured `Json` reply back to this session's client.
-    ## @param val Structured `Json` value.
-    ## @returns Bytes written, or `-1` on error.
-    func replyJson(val: Json) -> int {
-        return this.conn.sendJson(val)
-    }
-
+    func replyJson(val: Json) -> int { return this.conn.sendJson(val) }
     ## Sends a `Map<str, str>` encoded as JSON back to this session's client.
-    ## @param fields String key-value map.
-    ## @returns Bytes written, or `-1` on error.
-    func replyMap(fields: Map<str, str>) -> int {
-        return this.conn.sendMap(fields)
-    }
-
+    func replyMap(fields: Map<str, str>) -> int { return this.conn.sendMap(fields) }
     ## Sends a structured `{"event":...,"data":...}` reply back to this session's client.
-    ## @param eventName Event type name.
-    ## @param dataPayload Pre-encoded JSON or text payload.
-    ## @returns Bytes written, or `-1` on error.
-    func replyEvent(eventName: str, dataPayload: str) -> int {
-        return this.conn.sendEvent(eventName, dataPayload)
-    }
-
+    func replyEvent(eventName: str, dataPayload: str) -> int { return this.conn.sendEvent(eventName, dataPayload) }
     ## Roomcasts `payload` to every member in `room` including this session.
-    ## @param room Target room name.
-    ## @param payload UTF-8 text payload.
-    ## @returns Recipients delivered.
-    func roomcast(room: str, payload: str) -> int {
-        return this.hub.roomcast(room, payload)
-    }
-
+    func roomcast(room: str, payload: str) -> int { return this.hub.roomcast(room, payload) }
     ## Roomcasts `payload` to every member in `room` excluding this session.
-    ## @param room Target room name.
-    ## @param payload UTF-8 text payload.
-    ## @returns Recipients delivered.
-    func roomcastOthers(room: str, payload: str) -> int {
-        return this.hub.roomcastExcept(room, this.conn.id, payload)
-    }
-
+    func roomcastOthers(room: str, payload: str) -> int { return this.hub.roomcastExcept(room, this.conn.id, payload) }
     ## Broadcasts `payload` to every connection in the hub including this session.
-    ## @param payload UTF-8 text payload.
-    ## @returns Recipients delivered.
-    func broadcast(payload: str) -> int {
-        return this.hub.broadcast(payload)
-    }
-
+    func broadcast(payload: str) -> int { return this.hub.broadcast(payload) }
     ## Broadcasts `payload` to every connection in the hub excluding this session.
-    ## @param payload UTF-8 text payload.
-    ## @returns Recipients delivered.
-    func broadcastOthers(payload: str) -> int {
-        return this.hub.broadcastExcept(this.conn.id, payload)
-    }
-
+    func broadcastOthers(payload: str) -> int { return this.hub.broadcastExcept(this.conn.id, payload) }
     ## Receives the next application `WsMessage` from this session's connection.
-    ## @returns Next `WsMessage`, or `nil` on close/EAGAIN.
-    func recv() -> WsMessage? {
-        return this.conn.recv()
-    }
-
+    func recv() -> WsMessage? { return this.conn.recv() }
     ## Drains up to `maxBatch` coalesced WebSocket messages from this session in a single turn.
-    ## @param maxBatch Maximum messages to read in one batch.
-    ## @returns List of decoded `WsMessage` items.
-    func pollMessages(maxBatch: int) -> List<WsMessage> {
-        return this.conn.pollMessages(maxBatch)
-    }
-
+    func pollMessages(maxBatch: int) -> List<WsMessage> { return this.conn.pollMessages(maxBatch) }
     ## Disconnects this session from all hub rooms and closes the underlying connection idempotently.
     func close() -> nil {
         if !this.closed {

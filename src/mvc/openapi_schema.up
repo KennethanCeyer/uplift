@@ -1,0 +1,415 @@
+##! OpenAPI 3.1.0 schema, operation, parameter, response, and security-scheme JSON builders with declarative `RequestSchema` integration.
+
+import json
+import AnnotationRecord, MvcRouteSpec, toOpenApiPath from mvc.mvc
+import RequestSchema from app.validation
+
+## Maps an up type name (`str`, `int`, `float`, `bool`, `List<T>`) to its corresponding JSON Schema / OpenAPI 3.1 primitive type.
+## @param upType Declared up field type string.
+## @returns JSON Schema type name (`string`, `integer`, `number`, `boolean`, `array`, or `object`).
+func mapUpTypeToOpenApiType(upType: str) -> str {
+    clean = upType.trim()
+    if clean.endsWith("?") { clean = clean.readN(0, len(clean) - 1).toStr() }
+    if clean == "str" || clean == "StrSpan" { return "string" }
+    if clean == "int" || clean == "byte" { return "integer" }
+    if clean == "float" { return "number" }
+    if clean == "bool" { return "boolean" }
+    if clean.startsWith("List<") || clean.startsWith("Array[") || clean.startsWith("Array<") { return "array" }
+    return "object"
+}
+
+## Extracts path parameter names (for example `:id` or `*filepath`) from an uplift route path.
+## @param routePath Route pattern such as `/api/v1/users/:id`.
+## @returns List of parameter names in order of appearance.
+func extractRoutePathParamNames(routePath: str) -> List<str> {
+    out = List<str>()
+    segs = routePath.split("/")
+    for i in range(len(segs)) {
+        seg = segs[i]
+        if len(seg) > 1 && (seg.startsWith(":") || seg.startsWith("*")) {
+            out.push(seg.readN(1, len(seg) - 1).toStr())
+        }
+    }
+    return out
+}
+
+## Indexed OpenAPI metadata extracted from compile-time `@` annotations prior to path-item assembly.
+class OpenApiAnnotationIndex {
+    title: str
+    version: str
+    description: str
+    serverUrl: str
+    tagDescs: Map<str, str>
+    tagOrder: List<str>
+    paramsByMethod: Map<str, List<AnnotationRecord>>
+    reqBodyByMethod: Map<str, AnnotationRecord>
+    respsByMethod: Map<str, List<AnnotationRecord>>
+    secByMethod: Map<str, List<AnnotationRecord>>
+    secByClass: Map<str, List<AnnotationRecord>>
+
+    ## Initializes an empty annotation index seeded with fallback API info.
+    ## @param title Default API title.
+    ## @param version Default API version.
+    ## @param description Default API description.
+    ## @param serverUrl Default server URL.
+    func init(title: str, version: str, description: str, serverUrl: str) {
+        this.title = title
+        this.version = version
+        this.description = description
+        this.serverUrl = serverUrl
+        this.tagDescs = Map<str, str>()
+        this.tagOrder = List<str>()
+        this.paramsByMethod = Map<str, List<AnnotationRecord>>()
+        this.reqBodyByMethod = Map<str, AnnotationRecord>()
+        this.respsByMethod = Map<str, List<AnnotationRecord>>()
+        this.secByMethod = Map<str, List<AnnotationRecord>>()
+        this.secByClass = Map<str, List<AnnotationRecord>>()
+    }
+}
+
+## Indexes `@apiInfo`, `@apiTag`, `@apiParam`, `@apiRequestBody`, `@apiResponse`, and `@apiSecurity` records.
+## @param records Parsed `AnnotationRecord` list.
+## @param title Fallback API title.
+## @param version Fallback API version.
+## @param description Fallback API description.
+## @param serverUrl Fallback server URL.
+## @returns Populated `OpenApiAnnotationIndex`.
+func indexOpenApiAnnotations(records: List<AnnotationRecord>, title: str, version: str, description: str, serverUrl: str) -> OpenApiAnnotationIndex {
+    idx = OpenApiAnnotationIndex(title, version, description, serverUrl)
+    for i in range(len(records)) {
+        r = records[i]
+        if r.name == "apiInfo" {
+            t = r.namedStr("title", "")
+            if t != "" { idx.title = t }
+            v = r.namedStr("version", "")
+            if v != "" { idx.version = v }
+            d = r.namedStr("description", "")
+            if d != "" { idx.description = d }
+            s = r.namedStr("server", "")
+            if s != "" { idx.serverUrl = s }
+        } else if r.name == "apiTag" {
+            tName = r.argAt(0, r.namedStr("name", ""))
+            if tName != "" && !idx.tagDescs.has(tName) {
+                idx.tagDescs[tName] = r.namedStr("description", "")
+                idx.tagOrder.push(tName)
+            }
+        } else if r.kind == "class" && r.name == "apiSecurity" {
+            if !idx.secByClass.has(r.target) { idx.secByClass[r.target] = List<AnnotationRecord>() }
+            idx.secByClass[r.target].push(r)
+        } else if r.kind == "method" || r.kind == "func" {
+            mk = r.target
+            if r.kind == "method" { mk = r.owner + "." + r.target }
+            if r.name == "apiParam" {
+                if !idx.paramsByMethod.has(mk) { idx.paramsByMethod[mk] = List<AnnotationRecord>() }
+                idx.paramsByMethod[mk].push(r)
+            } else if r.name == "apiRequestBody" {
+                idx.reqBodyByMethod[mk] = r
+            } else if r.name == "apiResponse" {
+                if !idx.respsByMethod.has(mk) { idx.respsByMethod[mk] = List<AnnotationRecord>() }
+                idx.respsByMethod[mk].push(r)
+            } else if r.name == "apiSecurity" {
+                if !idx.secByMethod.has(mk) { idx.secByMethod[mk] = List<AnnotationRecord>() }
+                idx.secByMethod[mk].push(r)
+            }
+        }
+    }
+    return idx
+}
+
+## Builds the `components.schemas` JSON object from `@schemaField` and `@apiSchema` decorators.
+## @param records Parsed `AnnotationRecord` list.
+## @returns JSON object mapping schema names to JSON Schema 2020-12 definitions.
+func buildOpenApiSchemasFromRecords(records: List<AnnotationRecord>) -> Json {
+    schemas = json.object()
+    schemaDescs = Map<str, str>()
+    fieldRecsByCls = Map<str, List<AnnotationRecord>>()
+    clsOrder = List<str>()
+
+    for i in range(len(records)) {
+        r = records[i]
+        if r.kind == "class" && r.name == "apiSchema" {
+            d = r.namedStr("description", r.argAt(0, ""))
+            if d != "" { schemaDescs[r.target] = d }
+            if !fieldRecsByCls.has(r.target) {
+                fieldRecsByCls[r.target] = List<AnnotationRecord>()
+                clsOrder.push(r.target)
+            }
+        } else if r.kind == "field" && r.name == "schemaField" {
+            if !fieldRecsByCls.has(r.owner) {
+                fieldRecsByCls[r.owner] = List<AnnotationRecord>()
+                clsOrder.push(r.owner)
+            }
+            fieldRecsByCls[r.owner].push(r)
+        }
+    }
+
+    for ci in range(len(clsOrder)) {
+        clsName = clsOrder[ci]
+        fRecs = fieldRecsByCls[clsName]
+        sObj = json.object()
+        sObj.setStr("type", "object")
+        if schemaDescs.has(clsName) { sObj.setStr("description", schemaDescs[clsName]) }
+        props = json.object()
+        reqArr = json.array()
+        for fi in range(len(fRecs)) {
+            fr = fRecs[fi]
+            pObj = json.object()
+            pObj.setStr("type", fr.namedStr("type", mapUpTypeToOpenApiType(fr.meta)))
+            fmt = fr.namedStr("format", "")
+            if fmt != "" { pObj.setStr("format", fmt) }
+            fDesc = fr.namedStr("description", "")
+            if fDesc != "" { pObj.setStr("description", fDesc) }
+            if fr.named.has("example") {
+                exTy = fr.namedTypes["example"]
+                if exTy == "int" { pObj.setInt("example", fr.namedInt("example", 0)) }
+                else if exTy == "bool" { pObj.setBool("example", fr.namedBool("example", false)) }
+                else { pObj.setStr("example", fr.named["example"]) }
+            }
+            if fr.named.has("minimum") { pObj.setInt("minimum", fr.namedInt("minimum", 0)) }
+            if fr.named.has("maximum") { pObj.setInt("maximum", fr.namedInt("maximum", 0)) }
+            props.set(fr.target, pObj)
+            if fr.namedBool("required", false) { reqArr.pushStr(fr.target) }
+        }
+        sObj.set("properties", props)
+        if reqArr.len() > 0 { sObj.set("required", reqArr) }
+        schemas.set(clsName, sObj)
+    }
+    return schemas
+}
+
+## Builds the OpenAPI 3.1 `parameters` array for a single route from `@apiParam`, optional `RequestSchema`, and undeclared `:param` segments.
+## @param rt Matched `MvcRouteSpec`.
+## @param mk Annotation method key.
+## @param idx Indexed OpenAPI annotations.
+## @param routeSchema Optional declarative `RequestSchema` bound to this route.
+## @returns JSON array of parameter objects.
+func buildOpenApiOpParams(rt: MvcRouteSpec, mk: str, idx: OpenApiAnnotationIndex, routeSchema: RequestSchema?) -> Json {
+    paramsArr = json.array()
+    declared = Map<str, int>()
+    if idx.paramsByMethod.has(mk) {
+        pList = idx.paramsByMethod[mk]
+        for pi in range(len(pList)) {
+            pr = pList[pi]
+            pName = pr.namedStr("name", pr.argAt(0, ""))
+            if pName == "" { continue }
+            declared[pName] = 1
+            pIn = pr.namedStr("in", "query")
+            pObj = json.object()
+            pObj.setStr("name", pName)
+            pObj.setStr("in", pIn)
+            pObj.setBool("required", pr.namedBool("required", pIn == "path"))
+            pDesc = pr.namedStr("description", "")
+            if pDesc != "" { pObj.setStr("description", pDesc) }
+            pSch = json.object()
+            pSch.setStr("type", pr.namedStr("type", "string"))
+            if pr.named.has("example") { pSch.setStr("example", pr.named["example"]) }
+            pObj.set("schema", pSch)
+            paramsArr.push(pObj)
+        }
+    }
+    if routeSchema != nil {
+        sParams = routeSchema.toOpenApiParameters()
+        for si in range(sParams.len()) {
+            sp = sParams.at(si)
+            spName = sp.get("name").asStr()
+            if !declared.has(spName) {
+                declared[spName] = 1
+                paramsArr.push(sp)
+            }
+        }
+    }
+    autoParams = extractRoutePathParamNames(rt.path)
+    for ai in range(len(autoParams)) {
+        ap = autoParams[ai]
+        if declared.has(ap) { continue }
+        pObj = json.object()
+        pObj.setStr("name", ap)
+        pObj.setStr("in", "path")
+        pObj.setBool("required", true)
+        pSch = json.object()
+        pSch.setStr("type", "string")
+        pObj.set("schema", pSch)
+        paramsArr.push(pObj)
+    }
+    return paramsArr
+}
+
+## Builds the OpenAPI 3.1 `responses` object for a single route, appending an automatic RFC 7807 `422` response when a `RequestSchema` is attached.
+## @param mk Annotation method key.
+## @param idx Indexed OpenAPI annotations.
+## @param hasValidationSchema True when a declarative `RequestSchema` guards this route.
+## @returns OpenAPI 3.1 `responses` JSON object.
+func buildOpenApiOpResponses(mk: str, idx: OpenApiAnnotationIndex, hasValidationSchema: bool) -> Json {
+    respsObj = json.object()
+    if idx.respsByMethod.has(mk) {
+        rList = idx.respsByMethod[mk]
+        for rsi in range(len(rList)) {
+            rr = rList[rsi]
+            stCode = str(rr.namedInt("status", 200))
+            rObj = json.object()
+            rObj.setStr("description", rr.namedStr("description", "Response " + stCode))
+            rRef = rr.namedStr("schema", "")
+            if rRef != "" {
+                rContent = json.object()
+                rMedia = json.object()
+                rSchema = json.object()
+                if rRef.endsWith("[]") {
+                    itemRef = rRef.readN(0, len(rRef) - 2).toStr()
+                    rSchema.setStr("type", "array")
+                    itObj = json.object()
+                    itObj.setStr("$ref", "#/components/schemas/" + itemRef)
+                    rSchema.set("items", itObj)
+                } else {
+                    rSchema.setStr("$ref", "#/components/schemas/" + rRef)
+                }
+                rMedia.set("schema", rSchema)
+                rContent.set("application/json", rMedia)
+                rObj.set("content", rContent)
+            }
+            respsObj.set(stCode, rObj)
+        }
+    } else {
+        defResp = json.object()
+        defResp.setStr("description", "Successful response")
+        respsObj.set("200", defResp)
+    }
+    if hasValidationSchema && !respsObj.has("422") {
+        vResp = json.object()
+        vResp.setStr("description", "Validation Failed (RFC 7807 application/problem+json)")
+        vContent = json.object()
+        vMedia = json.object()
+        vSch = json.object()
+        vSch.setStr("type", "object")
+        vMedia.set("schema", vSch)
+        vContent.set("application/problem+json", vMedia)
+        vResp.set("content", vContent)
+        respsObj.set("422", vResp)
+    }
+    return respsObj
+}
+
+## Builds a complete OpenAPI 3.1 Operation object for a single `MvcRouteSpec`, merging decorator metadata and optional `RequestSchema`.
+## @param rt Route specification from `MvcRegistry`.
+## @param oaPath OpenAPI `{param}` path template.
+## @param idx Indexed OpenAPI annotations.
+## @param routeSchema Optional declarative `RequestSchema` attached to `METHOD PATH`.
+## @returns OpenAPI 3.1 Operation JSON object.
+func buildOpenApiOperation(rt: MvcRouteSpec, oaPath: str, idx: OpenApiAnnotationIndex, routeSchema: RequestSchema?) -> Json {
+    op = json.object()
+    opId = rt.action
+    if rt.controller != "" { opId = rt.controller + "_" + rt.action }
+    op.setStr("operationId", opId)
+    if rt.summary != "" { op.setStr("summary", rt.summary) }
+    else { op.setStr("summary", rt.method + " " + oaPath) }
+    if rt.description != "" { op.setStr("description", rt.description) }
+    if rt.tag != "" {
+        opTags = json.array()
+        opTags.pushStr(rt.tag)
+        op.set("tags", opTags)
+    }
+    if len(rt.middlewares) > 0 {
+        mwArr = json.array()
+        for mi in range(len(rt.middlewares)) { mwArr.pushStr(rt.middlewares[mi]) }
+        op.set("x-uplift-middlewares", mwArr)
+    }
+    if len(rt.interceptors) > 0 {
+        icArr = json.array()
+        for ii in range(len(rt.interceptors)) { icArr.pushStr(rt.interceptors[ii]) }
+        op.set("x-uplift-interceptors", icArr)
+    }
+    if rt.rateLimitRpm > 0 { op.setInt("x-uplift-rate-limit-rpm", rt.rateLimitRpm) }
+
+    mk = rt.action
+    if rt.controller != "" { mk = rt.controller + "." + rt.action }
+    paramsArr = buildOpenApiOpParams(rt, mk, idx, routeSchema)
+    if paramsArr.len() > 0 { op.set("parameters", paramsArr) }
+
+    if idx.reqBodyByMethod.has(mk) {
+        rb = idx.reqBodyByMethod[mk]
+        rbObj = json.object()
+        rbObj.setBool("required", rb.namedBool("required", true))
+        rbDesc = rb.namedStr("description", "")
+        if rbDesc != "" { rbObj.setStr("description", rbDesc) }
+        rbSchema = json.object()
+        rbRef = rb.namedStr("schema", rb.argAt(0, ""))
+        if rbRef != "" { rbSchema.setStr("$ref", "#/components/schemas/" + rbRef) }
+        else { rbSchema.setStr("type", "object") }
+        rbMedia = json.object()
+        rbMedia.set("schema", rbSchema)
+        rbContent = json.object()
+        rbContent.set("application/json", rbMedia)
+        rbObj.set("content", rbContent)
+        op.set("requestBody", rbObj)
+    } else if routeSchema != nil {
+        rbGen = routeSchema.toOpenApiRequestBody()
+        if rbGen.has("content") { op.set("requestBody", rbGen) }
+    }
+
+    op.set("responses", buildOpenApiOpResponses(mk, idx, routeSchema != nil))
+
+    secRecs = List<AnnotationRecord>()
+    if idx.secByMethod.has(mk) {
+        sList = idx.secByMethod[mk]
+        for si in range(len(sList)) { secRecs.push(sList[si]) }
+    } else if rt.controller != "" && idx.secByClass.has(rt.controller) {
+        cList = idx.secByClass[rt.controller]
+        for si in range(len(cList)) { secRecs.push(cList[si]) }
+    }
+    if len(secRecs) > 0 {
+        secArr = json.array()
+        for si in range(len(secRecs)) {
+            sr = secRecs[si]
+            schName = sr.namedStr("scheme", sr.argAt(0, "bearerAuth"))
+            scRaw = sr.namedStr("scopes", "").trim()
+            scArr = json.array()
+            if scRaw != "" {
+                sparts = scRaw.split(" ")
+                for spi in range(len(sparts)) {
+                    spItem = sparts[spi].trim()
+                    if spItem != "" { scArr.pushStr(spItem) }
+                }
+            }
+            secObj = json.object()
+            secObj.set(schName, scArr)
+            secArr.push(secObj)
+        }
+        op.set("security", secArr)
+    }
+    return op
+}
+
+## Builds the standard `components.securitySchemes` block (JWT Bearer + OAuth 2.0 Client Credentials / Auth Code + PKCE).
+## @returns OpenAPI 3.1 `securitySchemes` JSON object.
+func buildOpenApiSecuritySchemes() -> Json {
+    secSchemes = json.object()
+    bearer = json.object()
+    bearer.setStr("type", "http")
+    bearer.setStr("scheme", "bearer")
+    bearer.setStr("bearerFormat", "JWT")
+    bearer.setStr("description", "HS256 JWT access token issued by /oauth/token")
+    secSchemes.set("bearerAuth", bearer)
+
+    oauth = json.object()
+    oauth.setStr("type", "oauth2")
+    oauth.setStr("description", "OAuth 2.0 Client Credentials and Authorization Code + PKCE flows")
+    flows = json.object()
+    scopesObj = json.object()
+    scopesObj.setStr("read", "Read API resources")
+    scopesObj.setStr("write", "Modify API resources")
+    scopesObj.setStr("mcp", "Invoke MCP JSON-RPC endpoints")
+
+    ccFlow = json.object()
+    ccFlow.setStr("tokenUrl", "/oauth/token")
+    ccFlow.set("scopes", scopesObj)
+    flows.set("clientCredentials", ccFlow)
+
+    acFlow = json.object()
+    acFlow.setStr("authorizationUrl", "/oauth/authorize")
+    acFlow.setStr("tokenUrl", "/oauth/token")
+    acFlow.set("scopes", scopesObj)
+    flows.set("authorizationCode", acFlow)
+
+    oauth.set("flows", flows)
+    secSchemes.set("oauth2", oauth)
+    return secSchemes
+}

@@ -2,7 +2,7 @@
 
 Source: `src/mvc/openapi.up`
 
-OpenAPI 3.1.0 specification generator and interactive monochrome HTML documentation renderer driven by up `@` annotations.
+OpenAPI 3.1.0 specification generator and interactive monochrome HTML documentation renderer driven by up `@` annotations and declarative `RequestSchema` definitions.
 
 ## Classes
 
@@ -12,7 +12,7 @@ OpenAPI 3.1.0 specification generator and interactive monochrome HTML documentat
 class OpenApiGenerator
 ```
 
-Builds an OpenAPI 3.1.0 JSON document from compiled `@apiInfo`, `@route.group`, `@routeGroup`, `@controller`, `@apiTag`, `@apiParam`, `@apiRequestBody`, `@apiResponse`, and `@schemaField` decorators.
+Builds an OpenAPI 3.1.0 JSON document from compiled decorators and registered `RequestSchema` definitions.
 
 #### Fields
 
@@ -29,6 +29,7 @@ Builds an OpenAPI 3.1.0 JSON document from compiled `@apiInfo`, `@route.group`, 
 | `contactEmail` | `contactEmail: str` |
 | `licenseName` | `licenseName: str` |
 | `licenseIdentifier` | `licenseIdentifier: str` |
+| `routeSchemas` | `routeSchemas: Map<str,RequestSchema>` |
 
 #### `init`
 
@@ -45,6 +46,22 @@ Initializes an OpenAPI 3.1.0 generator with fallback metadata overridden by `@ap
 | `description` | High-level API description. |
 | `serverUrl` | Default base server URL (for example `http://127.0.0.1:8080`). |
 
+#### `registerRouteSchema`
+
+```up
+func registerRouteSchema(method: str, routePath: str, schema: RequestSchema) -> OpenApiGenerator
+```
+
+Attaches a declarative `RequestSchema` to `METHOD routePath` so its parameter, body, and `422` schemas auto-populate OpenAPI 3.1 output.
+
+| Parameter | Description |
+| --- | --- |
+| `method` | Uppercase HTTP method verb (e.g. `POST`). |
+| `routePath` | Uplift route path (e.g. `/api/users/:id`). |
+| `schema` | Declarative `RequestSchema`. |
+
+**Returns:** This `OpenApiGenerator` for fluent chaining.
+
 #### `addServer`
 
 ```up
@@ -58,7 +75,7 @@ Appends an additional server entry to the generated OpenAPI 3.1.0 `servers` arra
 | `url` | Server base URL (e.g. `https://api.example.com`). |
 | `description` | Optional environment description (e.g. `Production`). |
 
-**Returns:** This OpenApiGenerator for fluent chaining.
+**Returns:** This `OpenApiGenerator` for fluent chaining.
 
 #### `withContact`
 
@@ -74,7 +91,7 @@ Configures the OpenAPI 3.1.0 `info.contact` metadata object.
 | `url` | Contact URL, or empty to omit. |
 | `email` | Contact email address, or empty to omit. |
 
-**Returns:** This OpenApiGenerator for fluent chaining.
+**Returns:** This `OpenApiGenerator` for fluent chaining.
 
 #### `withLicense`
 
@@ -89,7 +106,7 @@ Configures the OpenAPI 3.1.0 `info.license` metadata object with optional SPDX `
 | `name` | Human-readable license name (e.g. `Apache 2.0`). |
 | `identifier` | Optional SPDX license identifier (e.g. `Apache-2.0`). |
 
-**Returns:** This OpenApiGenerator for fluent chaining.
+**Returns:** This `OpenApiGenerator` for fluent chaining.
 
 #### `buildSchemas`
 
@@ -111,7 +128,7 @@ Builds the `components.schemas` JSON object from `@schemaField` and `@apiSchema`
 func generateJson(records: List<AnnotationRecord>, registry: MvcRegistry) -> str
 ```
 
-Generates a complete OpenAPI 3.1.0 JSON string for all routes in `registry` and metadata in `records`.
+Generates a complete OpenAPI 3.1.0 JSON string for all routes in `registry`, metadata in `records`, and registered `RequestSchema` definitions.
 
 | Parameter | Description |
 | --- | --- |

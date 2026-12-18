@@ -260,6 +260,39 @@ Reads and verifies an HMAC-SHA256 signed incoming cookie, returning `fallback` w
 
 **Returns:** Verified plain cookie value or `fallback`.
 
+#### `setEncryptedCookie`
+
+```up
+func setEncryptedCookie(name: str, val: str, secret: str, opts: CookieOptions) -> Context
+```
+
+Encrypts and authenticates a cookie value (Encrypt-then-MAC) and appends the `Set-Cookie` header.
+
+| Parameter | Description |
+| --- | --- |
+| `name` | Cookie name. |
+| `val` | Sensitive plaintext cookie value. |
+| `secret` | Server encryption secret. |
+| `opts` | Cookie attribute options. |
+
+**Returns:** This `Context` for fluent chaining.
+
+#### `encryptedCookie`
+
+```up
+func encryptedCookie(name: str, secret: str, fallback: str) -> str
+```
+
+Authenticates and decrypts an incoming encrypted cookie, returning `fallback` when missing or tampered.
+
+| Parameter | Description |
+| --- | --- |
+| `name` | Cookie name. |
+| `secret` | Server encryption secret. |
+| `fallback` | Default value on missing or invalid cookie. |
+
+**Returns:** Decrypted plaintext value or `fallback`.
+
 #### `formValues`
 
 ```up
@@ -294,6 +327,35 @@ func multipart() -> MultipartForm
 Parses an RFC 7578 `multipart/form-data` request body into fields and uploaded files.
 
 **Returns:** Parsed `MultipartForm`.
+
+#### `multipartStrict`
+
+```up
+func multipartStrict(limits: MultipartLimits) -> MultipartStreamParser
+```
+
+Parses a `multipart/form-data` request body enforcing `limits` (size caps, file count, MIME allowlist, filename sanitization).
+Automatically populates an RFC 7807 `413`/`415`/`400` response and sets `aborted = true` on violation.
+
+| Parameter | Description |
+| --- | --- |
+| `limits` | Active `MultipartLimits` security configuration. |
+
+**Returns:** `MultipartStreamParser` containing parsed form or error details.
+
+#### `validate`
+
+```up
+func validate(schema: RequestSchema) -> ValidationResult
+```
+
+Validates this request against a declarative `RequestSchema`; on failure populates RFC 7807 `422 Unprocessable Entity` with field errors and aborts.
+
+| Parameter | Description |
+| --- | --- |
+| `schema` | Declarative `RequestSchema` for Path, Query, Header, and JSON Body. |
+
+**Returns:** `ValidationResult` (`ok == true` when all rules passed).
 
 #### `formFile`
 

@@ -2,123 +2,9 @@
 
 Source: `src/app/app.up`
 
-High-level ergonomic `UpliftApp` and fluent nested `AppGroup` powered by compile-time `@route.group`, `@controller`, `@get`..`@options`, `@middleware`, `@interceptor`, `@intercept`, native TLS 1.2/1.3 HTTPS, RFC-compliant CORS, gzip/deflate compression, CSRF protection, health checks, and `reflect.invokeId`.
+High-level `UpliftApp` and nestable `AppGroup` builder orchestrating `@route.group`, `@get`/`@post`, `@middleware`, `@intercept`, validation schemas, security middleware, Prometheus `/metrics`, OpenAPI 3.1, HTTP/2, HTTP/3, TLS, and graceful shutdown.
 
 ## Classes
-
-### `AppEngine`
-
-```up
-class AppEngine
-```
-
-Compiled worker-local runtime engine executing routes, middleware, CORS, security headers, CSRF, compression, health checks, OpenAPI, and static/SPA delivery.
-
-#### Fields
-
-| Field | Declaration |
-| --- | --- |
-| `registry` | `registry: MvcRegistry` |
-| `router` | `router: Router` |
-| `specByHandlerId` | `specByHandlerId: Map<int,MvcRouteSpec>` |
-| `routeLimiters` | `routeLimiters: Map<int,RateLimiter>` |
-| `globalLimiter` | `globalLimiter: RateLimiter` |
-| `hasGlobalLimit` | `hasGlobalLimit: bool` |
-| `corsOrigin` | `corsOrigin: str` |
-| `corsConfig` | `corsConfig: CorsConfig` |
-| `securityHeaders` | `securityHeaders: bool` |
-| `secConfig` | `secConfig: SecurityHeadersConfig` |
-| `tlsConfig` | `tlsConfig: TlsConfig` |
-| `compressMinBytes` | `compressMinBytes: int` |
-| `trustProxy` | `trustProxy: bool` |
-| `httpsRedirectPort` | `httpsRedirectPort: int` |
-| `enableCsrf` | `enableCsrf: bool` |
-| `csrfCookieName` | `csrfCookieName: str` |
-| `csrfHeaderName` | `csrfHeaderName: str` |
-| `enableRequestId` | `enableRequestId: bool` |
-| `enableAccessLog` | `enableAccessLog: bool` |
-| `devColorLog` | `devColorLog: bool` |
-| `useProblemJson` | `useProblemJson: bool` |
-| `requestTimeoutMs` | `requestTimeoutMs: int` |
-| `keepAliveTimeoutMs` | `keepAliveTimeoutMs: int` |
-| `healthLivePath` | `healthLivePath: str` |
-| `healthReadyPath` | `healthReadyPath: str` |
-| `reqSeq` | `reqSeq: int` |
-| `maxBodyBytes` | `maxBodyBytes: int` |
-| `openApiPath` | `openApiPath: str` |
-| `docsPath` | `docsPath: str` |
-| `openApiJson` | `openApiJson: str` |
-| `docsHtml` | `docsHtml: str` |
-| `staticPrefix` | `staticPrefix: str` |
-| `staticDir` | `staticDir: str` |
-| `spaDir` | `spaDir: str` |
-| `spaFallbackDir` | `spaFallbackDir: str` |
-| `appConfig` | `appConfig: Map<str,str>` |
-
-#### `init`
-
-```up
-func init(cfgJson: str)
-```
-
-Builds a worker-local `AppEngine` from serialized configuration JSON and compile-time `reflect` annotations.
-
-| Parameter | Description |
-| --- | --- |
-| `cfgJson` | Serialized configuration JSON produced by `encodeAppWorkerConfig`. |
-
-#### `applyBaseHeaders`
-
-```up
-func applyBaseHeaders(res: HttpResponse)
-```
-
-Applies configured security headers and `Alt-Svc` to `res`.
-
-| Parameter | Description |
-| --- | --- |
-| `res` | Target `HttpResponse`. |
-
-#### `finalizeContext`
-
-```up
-func finalizeContext(ctx: Context, startUs: int)
-```
-
-Finalizes a request by running global `@after` hooks, applying optional gzip/deflate compression, and emitting optional access logs.
-
-| Parameter | Description |
-| --- | --- |
-| `ctx` | Active request context. |
-| `startUs` | Monotonic microsecond start timestamp (0 when access log disabled). |
-
-#### `execute`
-
-```up
-func execute(clientFd: int, req: HttpRequest, cancelHandle: int) -> Context
-```
-
-Executes one HTTP request through Request-ID, HTTPS redirect, CORS, health checks, CSRF, global `@before` hooks, router matching, route `@middleware` stack, `@rateLimit`, route handler, compression, and `@after` hooks.
-
-| Parameter | Description |
-| --- | --- |
-| `clientFd` | Connected client socket fd, or `-1` for zero-socket / TLS execution. |
-| `req` | Parsed HTTP/1.1 request. |
-| `cancelHandle` | Cancellation token handle, or `0`. |
-
-**Returns:** Executed `Context` containing final `HttpResponse` and Keep-Alive decision.
-
-#### `runAfterHooks`
-
-```up
-func runAfterHooks(ctx: Context)
-```
-
-Runs all global `@after` lifecycle hooks on `ctx`.
-
-| Parameter | Description |
-| --- | --- |
-| `ctx` | Active request context. |
 
 ### `AppGroup`
 
@@ -145,13 +31,13 @@ Fluent, nestable route group for programmatic route registration on `UpliftApp` 
 func init(app: UpliftApp, prefix: str, groupTag: str)
 ```
 
-Initializes a scoped route group bound to `app`.
+Initializes a route group bound to `app` with base `prefix`.
 
 | Parameter | Description |
 | --- | --- |
 | `app` | Parent `UpliftApp` instance. |
-| `prefix` | Normalized path prefix such as `/api/v1`. |
-| `groupTag` | Logical tag for OpenAPI grouping. |
+| `prefix` | Normalized route path prefix. |
+| `groupTag` | OpenAPI tag assigned to routes in this group. |
 
 #### `tag`
 
@@ -159,7 +45,7 @@ Initializes a scoped route group bound to `app`.
 func tag(t: str) -> AppGroup
 ```
 
-Sets the OpenAPI / telemetry tag for routes registered on this group.
+Sets the OpenAPI tag for routes subsequently added to this group.
 
 | Parameter | Description |
 | --- | --- |
@@ -173,11 +59,11 @@ Sets the OpenAPI / telemetry tag for routes registered on this group.
 func useMiddleware(name: str) -> AppGroup
 ```
 
-Attaches a named `@middleware` middleware to every route in this group and its nested child groups.
+Attaches a named `@middleware` function to every route in this group and nested subgroups.
 
 | Parameter | Description |
 | --- | --- |
-| `name` | Middleware name declared with `@middleware("name")`. |
+| `name` | Registered `@middleware("name")` identifier. |
 
 **Returns:** This `AppGroup` for fluent chaining.
 
@@ -187,11 +73,11 @@ Attaches a named `@middleware` middleware to every route in this group and its n
 func use(name: str) -> AppGroup
 ```
 
-Concise alias for `useMiddleware(name)` attaching a named `@middleware` to every route in this group.
+Shorthand alias for `useMiddleware(name)`.
 
 | Parameter | Description |
 | --- | --- |
-| `name` | Middleware name declared with `@middleware("name")`. |
+| `name` | Registered `@middleware("name")` identifier. |
 
 **Returns:** This `AppGroup` for fluent chaining.
 
@@ -201,11 +87,11 @@ Concise alias for `useMiddleware(name)` attaching a named `@middleware` to every
 func intercept(name: str) -> AppGroup
 ```
 
-Attaches a named `@interceptor` / `@intercept.*` interceptor to every route in this group and its nested child groups.
+Attaches a named `@interceptor` lifecycle pair to every route in this group and nested subgroups.
 
 | Parameter | Description |
 | --- | --- |
-| `name` | Interceptor name declared with `@interceptor("name")` or `@intercept.before/after/error("name")`. |
+| `name` | Registered interceptor identifier. |
 
 **Returns:** This `AppGroup` for fluent chaining.
 
@@ -215,11 +101,11 @@ Attaches a named `@interceptor` / `@intercept.*` interceptor to every route in t
 func rateLimit(rpm: int) -> AppGroup
 ```
 
-Attaches a per-minute rate limit to every route in this group and its nested child groups.
+Sets a per-route requests-per-minute rate limit inherited by routes in this group.
 
 | Parameter | Description |
 | --- | --- |
-| `rpm` | Requests per minute. |
+| `rpm` | Requests per minute cap. |
 
 **Returns:** This `AppGroup` for fluent chaining.
 
@@ -229,13 +115,13 @@ Attaches a per-minute rate limit to every route in this group and its nested chi
 func group(subPrefix: str) -> AppGroup
 ```
 
-Creates a nested child `AppGroup` inheriting this group's prefix, tag, middlewares, interceptors, and rate limit.
+Creates a nested subgroup inheriting this group's prefix, tag, middlewares, interceptors, and rate limit.
 
 | Parameter | Description |
 | --- | --- |
-| `subPrefix` | Child path prefix such as `/users`. |
+| `subPrefix` | Additional path prefix segment(s). |
 
-**Returns:** New nested `AppGroup`.
+**Returns:** New child `AppGroup`.
 
 #### `route`
 
@@ -243,13 +129,29 @@ Creates a nested child `AppGroup` inheriting this group's prefix, tag, middlewar
 func route(method: str, subPath: str, handlerKey: str) -> AppGroup
 ```
 
-Registers a route bound to an annotated handler name (`"funcName"` or `"Controller.method"`).
+Registers a route in this group resolved to compile-time function name `handlerKey`.
+
+| Parameter | Description |
+| --- | --- |
+| `method` | Uppercase HTTP verb (`GET`, `POST`, `PUT`, `PATCH`, `DELETE`). |
+| `subPath` | Path relative to this group's prefix. |
+| `handlerKey` | Compile-time function name registered in `reflect`. |
+
+**Returns:** This `AppGroup` for fluent chaining.
+
+#### `validate`
+
+```up
+func validate(method: str, subPath: str, schema: RequestSchema) -> AppGroup
+```
+
+Attaches a declarative `RequestSchema` to `method subPath` inside this group.
 
 | Parameter | Description |
 | --- | --- |
 | `method` | HTTP verb. |
-| `subPath` | Sub-path appended to this group's prefix. |
-| `handlerKey` | Annotated callable key resolved via `reflect.callableId`. |
+| `subPath` | Route path relative to this group's prefix. |
+| `schema` | Declarative `RequestSchema`. |
 
 **Returns:** This `AppGroup` for fluent chaining.
 
@@ -259,14 +161,14 @@ Registers a route bound to an annotated handler name (`"funcName"` or `"Controll
 func get(subPath: str, handlerKey: str) -> AppGroup
 ```
 
-Registers a `GET` route on this group.
+Registers a `GET` route inside this group.
 
 | Parameter | Description |
 | --- | --- |
-| `subPath` | Sub-path pattern. |
-| `handlerKey` | Annotated handler key. |
+| `subPath` | Path relative to group prefix. |
+| `handlerKey` | Function name. |
 
-**Returns:** This `AppGroup`.
+**Returns:** This `AppGroup` for fluent chaining.
 
 #### `post`
 
@@ -274,14 +176,14 @@ Registers a `GET` route on this group.
 func post(subPath: str, handlerKey: str) -> AppGroup
 ```
 
-Registers a `POST` route on this group.
+Registers a `POST` route inside this group.
 
 | Parameter | Description |
 | --- | --- |
-| `subPath` | Sub-path pattern. |
-| `handlerKey` | Annotated handler key. |
+| `subPath` | Path relative to group prefix. |
+| `handlerKey` | Function name. |
 
-**Returns:** This `AppGroup`.
+**Returns:** This `AppGroup` for fluent chaining.
 
 #### `put`
 
@@ -289,14 +191,14 @@ Registers a `POST` route on this group.
 func put(subPath: str, handlerKey: str) -> AppGroup
 ```
 
-Registers a `PUT` route on this group.
+Registers a `PUT` route inside this group.
 
 | Parameter | Description |
 | --- | --- |
-| `subPath` | Sub-path pattern. |
-| `handlerKey` | Annotated handler key. |
+| `subPath` | Path relative to group prefix. |
+| `handlerKey` | Function name. |
 
-**Returns:** This `AppGroup`.
+**Returns:** This `AppGroup` for fluent chaining.
 
 #### `patch`
 
@@ -304,14 +206,14 @@ Registers a `PUT` route on this group.
 func patch(subPath: str, handlerKey: str) -> AppGroup
 ```
 
-Registers a `PATCH` route on this group.
+Registers a `PATCH` route inside this group.
 
 | Parameter | Description |
 | --- | --- |
-| `subPath` | Sub-path pattern. |
-| `handlerKey` | Annotated handler key. |
+| `subPath` | Path relative to group prefix. |
+| `handlerKey` | Function name. |
 
-**Returns:** This `AppGroup`.
+**Returns:** This `AppGroup` for fluent chaining.
 
 #### `delete`
 
@@ -319,14 +221,14 @@ Registers a `PATCH` route on this group.
 func delete(subPath: str, handlerKey: str) -> AppGroup
 ```
 
-Registers a `DELETE` route on this group.
+Registers a `DELETE` route inside this group.
 
 | Parameter | Description |
 | --- | --- |
-| `subPath` | Sub-path pattern. |
-| `handlerKey` | Annotated handler key. |
+| `subPath` | Path relative to group prefix. |
+| `handlerKey` | Function name. |
 
-**Returns:** This `AppGroup`.
+**Returns:** This `AppGroup` for fluent chaining.
 
 ### `UpliftApp`
 
@@ -334,7 +236,7 @@ Registers a `DELETE` route on this group.
 class UpliftApp
 ```
 
-High-level uplift web application combining `@route.group` / `@get` decorators, fluent `AppGroup`, native TLS 1.2/1.3 HTTPS, full CORS, gzip/deflate compression, CSRF protection, health checks, OpenAPI 3.1.0, SPA static serving, and multi-worker `SO_REUSEPORT` `asyncio`.
+High-level ergonomic uplift web application orchestrating routes, validation, security middleware, observability, OpenAPI, TLS, HTTP/2, HTTP/3, and graceful shutdown.
 
 #### Fields
 
@@ -346,6 +248,7 @@ High-level uplift web application combining `@route.group` / `@get` decorators, 
 | `rateLimitMax` | `rateLimitMax: int` |
 | `rateLimitWindowMs` | `rateLimitWindowMs: int` |
 | `maxBodyBytes` | `maxBodyBytes: int` |
+| `gracefulShutdownMs` | `gracefulShutdownMs: int` |
 | `openApiPath` | `openApiPath: str` |
 | `docsPath` | `docsPath: str` |
 | `apiTitle` | `apiTitle: str` |
@@ -357,6 +260,7 @@ High-level uplift web application combining `@route.group` / `@get` decorators, 
 | `spaDir` | `spaDir: str` |
 | `spaFallbackDir` | `spaFallbackDir: str` |
 | `appConfig` | `appConfig: Map<str,str>` |
+| `routeSchemasMap` | `routeSchemasMap: Map<str,str>` |
 | `extraRoutes` | `extraRoutes: List<MvcRouteSpec>` |
 | `boundHost` | `boundHost: str` |
 | `boundPort` | `boundPort: int` |
@@ -372,7 +276,7 @@ High-level uplift web application combining `@route.group` / `@get` decorators, 
 func init()
 ```
 
-Creates a new `UpliftApp` with sensible defaults (1 worker, 1 MiB body limit).
+Creates a new `UpliftApp` with sensible production defaults (CPU-scaled workers, 1 MiB max body, 5s graceful drain).
 
 #### `workers`
 
@@ -380,11 +284,11 @@ Creates a new `UpliftApp` with sensible defaults (1 worker, 1 MiB body limit).
 func workers(count: int) -> UpliftApp
 ```
 
-Sets the number of parallel `SO_REUSEPORT` `upflow` worker loops.
+Sets the number of parallel worker threads (`SO_REUSEPORT` on Linux/macOS, single reactor on Windows).
 
 | Parameter | Description |
 | --- | --- |
-| `count` | Worker count (`>= 1`). |
+| `count` | Positive worker thread count. |
 
 **Returns:** This `UpliftApp` for fluent chaining.
 
@@ -394,12 +298,12 @@ Sets the number of parallel `SO_REUSEPORT` `upflow` worker loops.
 func set(key: str, val: str) -> UpliftApp
 ```
 
-Stores an application-level key-value setting accessible from handlers via `c.config(key, fallback)`.
+Stores an arbitrary key-value setting accessible inside handlers via `ctx.config(key, fallback)`.
 
 | Parameter | Description |
 | --- | --- |
-| `key` | Configuration key. |
-| `val` | Configuration value. |
+| `key` | Setting name. |
+| `val` | Setting value. |
 
 **Returns:** This `UpliftApp` for fluent chaining.
 
@@ -409,11 +313,11 @@ Stores an application-level key-value setting accessible from handlers via `c.co
 func maxBody(bytes: int) -> UpliftApp
 ```
 
-Sets the maximum request body size in bytes.
+Sets the maximum accepted HTTP request payload size in bytes (`413 Payload Too Large` when exceeded).
 
 | Parameter | Description |
 | --- | --- |
-| `bytes` | Maximum accepted payload size. |
+| `bytes` | Payload cap in bytes. |
 
 **Returns:** This `UpliftApp` for fluent chaining.
 
@@ -423,12 +327,12 @@ Sets the maximum request body size in bytes.
 func useTls(certFile: str, keyFile: str) -> UpliftApp
 ```
 
-Enables native TLS 1.2/1.3 HTTPS termination with PEM certificate chain and private key files (with ALPN `h2` and `http/1.1`).
+Configures native TLS 1.2/1.3 HTTPS termination with `certFile` and `keyFile`.
 
 | Parameter | Description |
 | --- | --- |
-| `certFile` | Path to PEM certificate chain file. |
-| `keyFile` | Path to PEM private key file. |
+| `certFile` | Path to PEM certificate chain. |
+| `keyFile` | Path to PEM private key. |
 
 **Returns:** This `UpliftApp` for fluent chaining.
 
@@ -438,11 +342,11 @@ Enables native TLS 1.2/1.3 HTTPS termination with PEM certificate chain and priv
 func useTlsConfig(cfg: TlsConfig) -> UpliftApp
 ```
 
-Enables native TLS 1.2/1.3 HTTPS termination using a full `TlsConfig` (custom min version, ALPN list, or mTLS CA).
+Configures native TLS with full `TlsConfig` (mTLS CA, min version, ALPN).
 
 | Parameter | Description |
 | --- | --- |
-| `cfg` | Configured `TlsConfig` instance. |
+| `cfg` | Configured `TlsConfig`. |
 
 **Returns:** This `UpliftApp` for fluent chaining.
 
@@ -452,11 +356,11 @@ Enables native TLS 1.2/1.3 HTTPS termination using a full `TlsConfig` (custom mi
 func useCors(origin: str) -> UpliftApp
 ```
 
-Enables CORS headers and automatic `OPTIONS` preflight responses for `origin`.
+Enables single-origin CORS headers and automatic `OPTIONS` preflight handling.
 
 | Parameter | Description |
 | --- | --- |
-| `origin` | Allowed origin such as `*` or `https://app.example.com`. |
+| `origin` | Allowed origin string (e.g. `*` or `https://app.example.com`). |
 
 **Returns:** This `UpliftApp` for fluent chaining.
 
@@ -466,11 +370,11 @@ Enables CORS headers and automatic `OPTIONS` preflight responses for `origin`.
 func useCorsConfig(cfg: CorsConfig) -> UpliftApp
 ```
 
-Enables full RFC-compliant CORS using a `CorsConfig` (multi-origin allowlist, wildcard subdomains, credentials, exposed headers, max-age).
+Enables full RFC-compliant CORS using an explicit `CorsConfig`.
 
 | Parameter | Description |
 | --- | --- |
-| `cfg` | Configured `CorsConfig` instance. |
+| `cfg` | Configured `CorsConfig`. |
 
 **Returns:** This `UpliftApp` for fluent chaining.
 
@@ -480,7 +384,7 @@ Enables full RFC-compliant CORS using a `CorsConfig` (multi-origin allowlist, wi
 func useSecurityHeaders() -> UpliftApp
 ```
 
-Enables hardened security response headers (`HSTS`, `nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy`, `Permissions-Policy`).
+Enables hardened default security headers (HSTS, nosniff, X-Frame-Options, Referrer-Policy, Permissions-Policy).
 
 **Returns:** This `UpliftApp` for fluent chaining.
 
@@ -490,11 +394,11 @@ Enables hardened security response headers (`HSTS`, `nosniff`, `X-Frame-Options:
 func useSecurityHeadersConfig(cfg: SecurityHeadersConfig) -> UpliftApp
 ```
 
-Enables customized security response headers (CSP, HSTS preload, X-Frame-Options, COOP/CORP, Referrer-Policy).
+Enables customized security headers via `SecurityHeadersConfig` (including CSP and COOP/CORP).
 
 | Parameter | Description |
 | --- | --- |
-| `cfg` | Configured `SecurityHeadersConfig` instance. |
+| `cfg` | Configured `SecurityHeadersConfig`. |
 
 **Returns:** This `UpliftApp` for fluent chaining.
 
@@ -504,11 +408,25 @@ Enables customized security response headers (CSP, HSTS preload, X-Frame-Options
 func useCompression(minBytes: int) -> UpliftApp
 ```
 
-Enables automatic `gzip` / `deflate` HTTP response compression for compressible responses >= `minBytes`.
+Enables automatic `gzip`/`deflate` response compression for compressible responses >= `minBytes`.
 
 | Parameter | Description |
 | --- | --- |
-| `minBytes` | Minimum payload size threshold in bytes (defaults to `256` when `<= 0`). |
+| `minBytes` | Minimum payload threshold in bytes (`<= 0` defaults to `256`). |
+
+**Returns:** This `UpliftApp` for fluent chaining.
+
+#### `useEtagCache`
+
+```up
+func useEtagCache(weak: bool) -> UpliftApp
+```
+
+Enables automatic `ETag` generation and `If-None-Match` -> `304 Not Modified` conditional caching on `GET`/`HEAD` routes.
+
+| Parameter | Description |
+| --- | --- |
+| `weak` | True to generate weak `W/"..."` ETags, false for strong `"..."` ETags. |
 
 **Returns:** This `UpliftApp` for fluent chaining.
 
@@ -518,11 +436,11 @@ Enables automatic `gzip` / `deflate` HTTP response compression for compressible 
 func useTrustProxy(enabled: bool) -> UpliftApp
 ```
 
-Configures whether reverse-proxy forwarding headers (`X-Forwarded-For`, `X-Forwarded-Proto`, `X-Forwarded-Host`) are trusted.
+Enables trusting reverse-proxy forwarding headers (`X-Forwarded-For`, `X-Forwarded-Proto`, `X-Forwarded-Host`).
 
 | Parameter | Description |
 | --- | --- |
-| `enabled` | True when deployed behind a trusted reverse proxy such as nginx, Caddy, Envoy, or Cloudflare. |
+| `enabled` | True when deployed behind a trusted proxy. |
 
 **Returns:** This `UpliftApp` for fluent chaining.
 
@@ -532,11 +450,11 @@ Configures whether reverse-proxy forwarding headers (`X-Forwarded-For`, `X-Forwa
 func useHttpsRedirect(httpsPort: int) -> UpliftApp
 ```
 
-Enables automatic `308 Permanent Redirect` from insecure HTTP requests to `https://<host>:<httpsPort><path>`.
+Enables automatic `308 Permanent Redirect` from plaintext HTTP to HTTPS on `httpsPort`.
 
 | Parameter | Description |
 | --- | --- |
-| `httpsPort` | Target HTTPS port (`443` omits explicit port in Location URL). |
+| `httpsPort` | Target HTTPS port (`443` omits explicit port suffix). |
 
 **Returns:** This `UpliftApp` for fluent chaining.
 
@@ -546,12 +464,12 @@ Enables automatic `308 Permanent Redirect` from insecure HTTP requests to `https
 func useCsrf(cookieName: str, headerName: str) -> UpliftApp
 ```
 
-Enables double-submit cookie CSRF protection for state-changing requests (`POST`, `PUT`, `PATCH`, `DELETE`).
+Enables double-submit cookie CSRF protection on state-changing HTTP methods (`POST`, `PUT`, `PATCH`, `DELETE`).
 
 | Parameter | Description |
 | --- | --- |
-| `cookieName` | CSRF cookie name (defaults to `uplift_csrf` when empty). |
-| `headerName` | CSRF request header name (defaults to `x-csrf-token` when empty). |
+| `cookieName` | CSRF cookie name (defaults to `uplift_csrf`). |
+| `headerName` | CSRF request header name (defaults to `x-csrf-token`). |
 
 **Returns:** This `UpliftApp` for fluent chaining.
 
@@ -561,7 +479,7 @@ Enables double-submit cookie CSRF protection for state-changing requests (`POST`
 func useRequestId() -> UpliftApp
 ```
 
-Enables automatic `X-Request-Id` generation and correlation header propagation on every response.
+Enables automatic `X-Request-Id` generation and propagation on every request/response.
 
 **Returns:** This `UpliftApp` for fluent chaining.
 
@@ -571,7 +489,17 @@ Enables automatic `X-Request-Id` generation and correlation header propagation o
 func useAccessLog() -> UpliftApp
 ```
 
-Enables structured request access logging (`[uplift] METHOD PATH STATUS LATENCYms ip=... rid=...`).
+Enables plain single-line HTTP access logging to stdout.
+
+**Returns:** This `UpliftApp` for fluent chaining.
+
+#### `useJsonAccessLog`
+
+```up
+func useJsonAccessLog() -> UpliftApp
+```
+
+Enables structured JSON access logging (compatible with Datadog, Loki, and Cloud Logging).
 
 **Returns:** This `UpliftApp` for fluent chaining.
 
@@ -581,11 +509,11 @@ Enables structured request access logging (`[uplift] METHOD PATH STATUS LATENCYm
 func useDevLogger(color: bool) -> UpliftApp
 ```
 
-Enables structured development request logging with millisecond latency, `X-Request-Id` correlation, and optional ANSI terminal colors.
+Enables developer access logging with optional ANSI colors and automatic `X-Request-Id`.
 
 | Parameter | Description |
 | --- | --- |
-| `color` | True to emit ANSI color codes for HTTP methods and status codes. |
+| `color` | True for ANSI colored terminal output. |
 
 **Returns:** This `UpliftApp` for fluent chaining.
 
@@ -595,7 +523,7 @@ Enables structured development request logging with millisecond latency, `X-Requ
 func useProblemDetails() -> UpliftApp
 ```
 
-Enables RFC 7807 `application/problem+json` error formatting for framework-generated errors (`400`, `403`, `404`, `405`, `429`, `500`).
+Enables RFC 7807 `application/problem+json` error responses for framework-generated 4xx/5xx responses.
 
 **Returns:** This `UpliftApp` for fluent chaining.
 
@@ -605,7 +533,7 @@ Enables RFC 7807 `application/problem+json` error formatting for framework-gener
 func useDevMode() -> UpliftApp
 ```
 
-Enables local developer mode: colored structured access logs, automatic `X-Request-Id`, and RFC 7807 `application/problem+json` errors.
+Enables developer mode (colored access logs + `X-Request-Id` + RFC 7807 `application/problem+json` errors).
 
 **Returns:** This `UpliftApp` for fluent chaining.
 
@@ -615,11 +543,11 @@ Enables local developer mode: colored structured access logs, automatic `X-Reque
 func useRequestTimeout(timeoutMs: int) -> UpliftApp
 ```
 
-Configures the Slowloris HTTP header/body read timeout in milliseconds (`408 Request Timeout` when exceeded).
+Configures the Slowloris HTTP header/body completion timeout (`408 Request Timeout`).
 
 | Parameter | Description |
 | --- | --- |
-| `timeoutMs` | Request completion timeout in milliseconds (`> 0`). |
+| `timeoutMs` | Maximum duration in milliseconds to finish sending headers/body. |
 
 **Returns:** This `UpliftApp` for fluent chaining.
 
@@ -629,11 +557,25 @@ Configures the Slowloris HTTP header/body read timeout in milliseconds (`408 Req
 func useKeepAliveTimeout(timeoutMs: int) -> UpliftApp
 ```
 
-Configures the idle HTTP/1.1 Keep-Alive connection timeout in milliseconds.
+Configures the idle HTTP/1.1 Keep-Alive connection timeout.
 
 | Parameter | Description |
 | --- | --- |
-| `timeoutMs` | Idle keep-alive timeout in milliseconds (`> 0`). |
+| `timeoutMs` | Maximum idle duration in milliseconds before closing the socket. |
+
+**Returns:** This `UpliftApp` for fluent chaining.
+
+#### `useGracefulShutdown`
+
+```up
+func useGracefulShutdown(graceMs: int) -> UpliftApp
+```
+
+Configures the graceful drain deadline in milliseconds used when `SIGTERM`/`SIGINT` arrives.
+
+| Parameter | Description |
+| --- | --- |
+| `graceMs` | Maximum drain wait time in milliseconds. |
 
 **Returns:** This `UpliftApp` for fluent chaining.
 
@@ -643,12 +585,26 @@ Configures the idle HTTP/1.1 Keep-Alive connection timeout in milliseconds.
 func useHealthChecks(livePath: str, readyPath: str) -> UpliftApp
 ```
 
-Mounts built-in Kubernetes-style liveness and readiness JSON endpoints (for example `/healthz` and `/readyz`).
+Mounts Kubernetes-style liveness and readiness probe endpoints.
 
 | Parameter | Description |
 | --- | --- |
-| `livePath` | Liveness probe path (or empty string to omit). |
-| `readyPath` | Readiness probe path (or empty string to omit). |
+| `livePath` | Liveness endpoint path (e.g. `/healthz`). |
+| `readyPath` | Readiness endpoint path (e.g. `/readyz`). |
+
+**Returns:** This `UpliftApp` for fluent chaining.
+
+#### `useMetrics`
+
+```up
+func useMetrics(path: str) -> UpliftApp
+```
+
+Mounts a Prometheus text-format metrics endpoint (defaults to `/metrics` when empty).
+
+| Parameter | Description |
+| --- | --- |
+| `path` | Scrape endpoint path (e.g. `/metrics`). |
 
 **Returns:** This `UpliftApp` for fluent chaining.
 
@@ -658,12 +614,12 @@ Mounts built-in Kubernetes-style liveness and readiness JSON endpoints (for exam
 func useHttp3AltSvc(port: int, maxAgeSec: int) -> UpliftApp
 ```
 
-Advertises RFC 7838 HTTP/3 (`h3`) endpoint availability via the `Alt-Svc` header on all HTTP/1.1 and HTTP/2 responses.
+Advertises RFC 7838 `Alt-Svc` for HTTP/3 (`h3`) on UDP `port`.
 
 | Parameter | Description |
 | --- | --- |
-| `port` | UDP port serving HTTP/3 / QUIC v1 (e.g. `443`). |
-| `maxAgeSec` | Cache duration in seconds (default `86400` when `<= 0`). |
+| `port` | UDP port serving HTTP/3. |
+| `maxAgeSec` | Cache duration in seconds. |
 
 **Returns:** This `UpliftApp` for fluent chaining.
 
@@ -673,12 +629,58 @@ Advertises RFC 7838 HTTP/3 (`h3`) endpoint availability via the `Alt-Svc` header
 func useRateLimit(maxReqs: int, windowMs: int) -> UpliftApp
 ```
 
-Enables a global fixed-window rate limiter across clients.
+Enables global fixed-window rate limiting (`429 Too Many Requests` + `Retry-After`).
 
 | Parameter | Description |
 | --- | --- |
-| `maxReqs` | Maximum requests allowed per window. |
+| `maxReqs` | Maximum requests per window. |
 | `windowMs` | Window duration in milliseconds. |
+
+**Returns:** This `UpliftApp` for fluent chaining.
+
+#### `useTokenBucketRateLimit`
+
+```up
+func useTokenBucketRateLimit(capacity: int, refillPerSec: int) -> UpliftApp
+```
+
+Enables global token-bucket rate limiting with smooth burst absorption and `Retry-After` headers.
+
+| Parameter | Description |
+| --- | --- |
+| `capacity` | Maximum burst capacity in tokens. |
+| `refillPerSec` | Sustained refill rate per second. |
+
+**Returns:** This `UpliftApp` for fluent chaining.
+
+#### `useSlidingWindowRateLimit`
+
+```up
+func useSlidingWindowRateLimit(maxReqs: int, windowMs: int) -> UpliftApp
+```
+
+Enables global sliding-window counter rate limiting with `Retry-After` headers.
+
+| Parameter | Description |
+| --- | --- |
+| `maxReqs` | Maximum weighted requests per window. |
+| `windowMs` | Window duration in milliseconds. |
+
+**Returns:** This `UpliftApp` for fluent chaining.
+
+#### `validateRoute`
+
+```up
+func validateRoute(method: str, routePath: str, schema: RequestSchema) -> UpliftApp
+```
+
+Attaches a declarative `RequestSchema` to `method routePath` for automatic RFC 7807 `422` validation and OpenAPI 3.1 schema export.
+
+| Parameter | Description |
+| --- | --- |
+| `method` | Uppercase HTTP verb (`GET`, `POST`, etc.). |
+| `routePath` | Route pattern (e.g. `/api/users/:id`). |
+| `schema` | Configured `RequestSchema`. |
 
 **Returns:** This `UpliftApp` for fluent chaining.
 
@@ -688,12 +690,12 @@ Enables a global fixed-window rate limiter across clients.
 func useOpenApi(specPath: str, docsPath: str) -> UpliftApp
 ```
 
-Mounts live OpenAPI 3.1.0 JSON at `specPath` and an interactive monochrome HTML viewer at `docsPath`.
+Enables built-in OpenAPI 3.1.0 specification and interactive docs HTML endpoints.
 
 | Parameter | Description |
 | --- | --- |
-| `specPath` | Path for OpenAPI JSON (for example `/openapi.json`). |
-| `docsPath` | Path for HTML docs viewer (for example `/docs`), or empty string to omit. |
+| `specPath` | URL path serving the JSON spec (e.g. `/openapi.json`). |
+| `docsPath` | URL path serving the interactive docs HTML (e.g. `/docs`). |
 
 **Returns:** This `UpliftApp` for fluent chaining.
 
@@ -703,14 +705,14 @@ Mounts live OpenAPI 3.1.0 JSON at `specPath` and an interactive monochrome HTML 
 func openApiInfo(title: str, version: str, description: str, serverUrl: str) -> UpliftApp
 ```
 
-Sets fallback OpenAPI info metadata (overridden by `@apiInfo` when declared).
+Sets fallback OpenAPI 3.1.0 info metadata.
 
 | Parameter | Description |
 | --- | --- |
 | `title` | API title. |
-| `version` | Semantic version. |
-| `description` | High-level summary. |
-| `serverUrl` | Server base URL. |
+| `version` | Semantic version string. |
+| `description` | API description. |
+| `serverUrl` | Base server URL. |
 
 **Returns:** This `UpliftApp` for fluent chaining.
 
@@ -720,12 +722,12 @@ Sets fallback OpenAPI info metadata (overridden by `@apiInfo` when declared).
 func useStatic(prefix: str, dir: str) -> UpliftApp
 ```
 
-Mounts zero-copy `sendfile(2)` static file serving under URL `prefix` from filesystem directory `dir`.
+Mounts a static directory on URL `prefix` with Range (`206`/`416`), ETag (`304`), and `sendfile(2)` support.
 
 | Parameter | Description |
 | --- | --- |
-| `prefix` | URL prefix such as `/static`. |
-| `dir` | Root directory on disk. |
+| `prefix` | URL mount prefix (e.g. `/static`). |
+| `dir` | Local filesystem directory path. |
 
 **Returns:** This `UpliftApp` for fluent chaining.
 
@@ -735,12 +737,12 @@ Mounts zero-copy `sendfile(2)` static file serving under URL `prefix` from files
 func useStaticSpa(primaryDir: str, fallbackDir: str) -> UpliftApp
 ```
 
-Mounts zero-copy SPA static bundle serving with automatic primary-to-fallback failover and ETag `304`.
+Mounts a Single-Page Application directory with optional self-healing fallback directory.
 
 | Parameter | Description |
 | --- | --- |
-| `primaryDir` | Primary SPA bundle directory. |
-| `fallbackDir` | Optional read-only fallback bundle directory. |
+| `primaryDir` | Primary SPA build directory. |
+| `fallbackDir` | Fallback SPA directory, or empty string. |
 
 **Returns:** This `UpliftApp` for fluent chaining.
 
@@ -764,7 +766,7 @@ Creates a fluent `AppGroup` rooted at `prefix` for programmatic route registrati
 func buildConfigJson() -> str
 ```
 
-Builds the serialized worker configuration JSON string.
+Builds the serialized worker configuration JSON string including any registered route validation schemas.
 
 **Returns:** Serialized config JSON string.
 
@@ -788,7 +790,7 @@ Executes a single `HttpRequest` in-process without opening any TCP socket (ideal
 func handleHttp3Stream(streamBytes: str) -> str
 ```
 
-Decodes an RFC 9114 HTTP/3 request stream (`HEADERS` + `DATA`), runs it through the full `UpliftApp` middleware/router pipeline, and encodes an HTTP/3 response stream.
+Decodes an RFC 9114 HTTP/3 request stream (`HEADERS` + `DATA`), runs it through the full `UpliftApp` pipeline, and encodes an HTTP/3 response stream.
 
 | Parameter | Description |
 | --- | --- |
@@ -817,11 +819,11 @@ Binds the TCP listen socket on `host:port` (pass `0` for an OS-assigned ephemera
 func serveBlocking(watchSignals: bool) -> int
 ```
 
-Runs the multi-worker `SO_REUSEPORT` `asyncio` server until cancelled or terminated by SIGINT/SIGTERM.
+Runs the multi-worker `SO_REUSEPORT` `asyncio` server until cancelled or gracefully drained on SIGINT/SIGTERM.
 
 | Parameter | Description |
 | --- | --- |
-| `watchSignals` | True to install OS signal watchers. |
+| `watchSignals` | True to install OS signal watchers triggering graceful in-flight draining. |
 
 **Returns:** Cumulative requests handled across all workers.
 
@@ -893,7 +895,7 @@ Returns the number of currently open client connections across all workers.
 func close()
 ```
 
-Closes native listen socket, cancellation token, and atomic counter resources idempotently (enables `with App() as app { ... }`).
+Closes native listen socket, cancellation token, and atomic counter resources idempotently.
 
 #### `deinit`
 
@@ -912,14 +914,6 @@ func release()
 Alias for `close()` kept for backward compatibility.
 
 ## Functions
-
-### `encodeAppWorkerConfig`
-
-```up
-func encodeAppWorkerConfig(corsOrigin: str, securityHeaders: bool, rateLimitMax: int, rateLimitWindowMs: int, maxBodyBytes: int, openApiPath: str, docsPath: str, apiTitle: str, apiVersion: str, apiDesc: str, apiServer: str, staticPrefix: str, staticDir: str, spaDir: str, spaFallbackDir: str, appConfig: Map<str,str>, extraRoutes: List<MvcRouteSpec>) -> str
-```
-
-Serialized runtime configuration passed across `upflow` worker threads (100% Sendable `str`).
 
 ### `formatLatencyMs`
 
@@ -942,7 +936,6 @@ func formatAccessLogLine(method: str, path: str, statusCode: int, latencyUs: int
 ```
 
 Formats a structured HTTP request log line with method, path, status, millisecond latency, client IP, and `X-Request-Id`.
-When `colorize` is true, applies ANSI colors suited for local development terminals.
 
 | Parameter | Description |
 | --- | --- |
@@ -955,92 +948,6 @@ When `colorize` is true, applies ANSI colors suited for local development termin
 | `colorize` | True to emit ANSI color escapes for development mode. |
 
 **Returns:** Formatted single-line access log entry.
-
-### `appStaticMime`
-
-```up
-func appStaticMime(fullPath: str) -> str
-```
-
-Resolves MIME types including web manifest, web fonts, and audio/video streaming formats for SPA and static delivery.
-
-| Parameter | Description |
-| --- | --- |
-| `fullPath` | Resolved file path on disk. |
-
-**Returns:** MIME media type string.
-
-### `appPopulateStaticResponse`
-
-```up
-func appPopulateStaticResponse(req: HttpRequest, target: str, cc: str, securityHeaders: bool, res: HttpResponse, isTls: bool) -> bool
-```
-
-Populates an `HttpResponse` for a static or SPA file with full RFC 9110 `Accept-Ranges`, `Range` (`206 Partial Content`), `416 Range Not Satisfiable`, `ETag`/`304`, and `HEAD` support (used by TLS and zero-socket `TestApp` execution).
-
-| Parameter | Description |
-| --- | --- |
-| `req` | Parsed HTTP request. |
-| `target` | Safe resolved file path on disk. |
-| `cc` | Optional `Cache-Control` header directive (empty to omit). |
-| `securityHeaders` | True to attach hardened security headers. |
-| `res` | Target `HttpResponse` to populate. |
-| `isTls` | True when executing over TLS (`fileRange` streaming); false slices into `res.body` for in-memory inspection. |
-
-**Returns:** True if populated successfully, false if the file could not be opened.
-
-### `appTryServeSpaFromRoot`
-
-```up
-func appTryServeSpaFromRoot(clientFd: int, req: HttpRequest, rootDir: str, securityHeaders: bool) -> bool
-```
-
-Attempts to serve an SPA file or `index.html` fallback from `rootDir` with ETag `304`, `Accept-Ranges: bytes`, HTTP `Range` (`206 Partial Content` / `416 Range Not Satisfiable`), and `sendfile(2)`.
-
-| Parameter | Description |
-| --- | --- |
-| `clientFd` | Connected client socket descriptor. |
-| `req` | Parsed HTTP request. |
-| `rootDir` | Candidate SPA directory. |
-| `securityHeaders` | True to attach hardened security headers. |
-
-**Returns:** True if served (`200`, `206`, `304`, or `416`), false if `rootDir` lacks both target and `index.html`.
-
-### `appWriteWire`
-
-```up
-func appWriteWire(fd: int, tlsConns: Map<int,TlsConn>, data: str) -> int
-```
-
-Writes raw bytes either over an active `TlsConn` or directly to a plaintext socket descriptor.
-
-| Parameter | Description |
-| --- | --- |
-| `fd` | Plaintext socket descriptor. |
-| `tlsConns` | Active per-fd TLS connection map. |
-| `data` | Raw bytes to write. |
-
-**Returns:** Bytes written, or negative on error.
-
-### `processAppH2BufferTransport`
-
-```up
-func processAppH2BufferTransport(tagFd: int, sess: H2Session, rawBuf: str, engine: AppEngine, cancelHandle: int, reqCounter: List<int>, tlsConns: Map<int,TlsConn>) -> str
-```
-
-Processes buffered RFC 9113 HTTP/2 frames on `tagFd` (plaintext `h2c` or TLS `h2`) through `AppEngine`, replying to SETTINGS/PING/WINDOW_UPDATE and dispatching completed streams.
-
-| Parameter | Description |
-| --- | --- |
-| `tagFd` | Connected HTTP/2 client socket descriptor. |
-| `sess` | Per-connection H2Session state. |
-| `rawBuf` | Buffered raw bytes to parse. |
-| `engine` | Worker-local AppEngine instance. |
-| `cancelHandle` | Server cooperative cancellation handle. |
-| `reqCounter` | Single-element counter box incremented per completed HTTP/2 stream. |
-| `tlsConns` | Active TLS connection map (empty for plaintext `h2c`). |
-
-**Returns:** Remaining unconsumed bytes (or `"__CLOSE__"` to terminate the connection).
 
 ### `processAppH2Buffer`
 
@@ -1061,32 +968,13 @@ Processes buffered RFC 9113 HTTP/2 frames on plaintext `tagFd` through `AppEngin
 
 **Returns:** Remaining unconsumed bytes (or `"__CLOSE__"` to terminate the connection).
 
-### `runAppWorkerLoopEx`
-
-```up
-func runAppWorkerLoopEx(listenFd: int, cfgJson: str, cancelHandle: int, reqCountHandle: int, activeConnHandle: int, drainingHandle: int) -> int
-```
-
-Worker event loop executing an `AppEngine` on a non-blocking `asyncio` (`epoll`) reactor with HTTP/1.1 Keep-Alive, RFC 9113 HTTP/2 (`h2c` and `h2` over TLS), Slowloris header/body timeout (`408`), payload limit enforcement (`413`), and graceful in-flight draining.
-
-| Parameter | Description |
-| --- | --- |
-| `listenFd` | Listening TCP socket descriptor. |
-| `cfgJson` | Serialized `UpliftApp` configuration JSON. |
-| `cancelHandle` | Shared server cancellation token handle. |
-| `reqCountHandle` | Shared atomic handled-request counter handle. |
-| `activeConnHandle` | Shared atomic active-connection counter handle, or `0`. |
-| `drainingHandle` | Shared atomic draining flag handle (`1` stops accepting new sockets while draining active requests), or `0`. |
-
-**Returns:** Total requests handled by this worker.
-
 ### `runAppWorkerLoop`
 
 ```up
 func runAppWorkerLoop(listenFd: int, cfgJson: str, cancelHandle: int, reqCountHandle: int) -> int
 ```
 
-Worker event loop executing an `AppEngine` on a non-blocking `asyncio` (`epoll`) reactor with HTTP/1.1 Keep-Alive, RFC 9113 HTTP/2 (`h2c` and `h2` over TLS), and native TLS 1.2/1.3 HTTPS.
+Worker event loop executing an `AppEngine` on a non-blocking `IoPoller` reactor.
 
 | Parameter | Description |
 | --- | --- |
@@ -1096,42 +984,4 @@ Worker event loop executing an `AppEngine` on a non-blocking `asyncio` (`epoll`)
 | `reqCountHandle` | Shared atomic handled-request counter handle. |
 
 **Returns:** Total requests handled by this worker.
-
-### `runAppReusePortWorkerEx`
-
-```up
-func runAppReusePortWorkerEx(host: str, port: int, cfgJson: str, cancelHandle: int, reqCountHandle: int, activeConnHandle: int, drainingHandle: int) -> int
-```
-
-Worker wrapper opening its own `SO_REUSEPORT` listener for multi-core scaling with active connection and graceful drain tracking.
-
-| Parameter | Description |
-| --- | --- |
-| `host` | Bind address. |
-| `port` | Bound port. |
-| `cfgJson` | Serialized `UpliftApp` configuration JSON. |
-| `cancelHandle` | Shared cancellation handle. |
-| `reqCountHandle` | Shared atomic request counter. |
-| `activeConnHandle` | Shared atomic active-connection counter handle. |
-| `drainingHandle` | Shared atomic draining flag handle. |
-
-**Returns:** Requests handled by this worker.
-
-### `runAppReusePortWorker`
-
-```up
-func runAppReusePortWorker(host: str, port: int, cfgJson: str, cancelHandle: int, reqCountHandle: int) -> int
-```
-
-Worker wrapper opening its own `SO_REUSEPORT` listener for multi-core scaling.
-
-| Parameter | Description |
-| --- | --- |
-| `host` | Bind address. |
-| `port` | Bound port. |
-| `cfgJson` | Serialized `UpliftApp` configuration JSON. |
-| `cancelHandle` | Shared cancellation handle. |
-| `reqCountHandle` | Shared atomic request counter. |
-
-**Returns:** Requests handled by this worker.
 

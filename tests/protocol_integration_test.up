@@ -1,0 +1,520 @@
+##! Real TCP loopback integration tests for WebSocket RFC 6455 (fragmentation, masking, Ping/Pong, Close, WsHub), HTTP/2 (16-stream multiplexing, WINDOW_UPDATE flow control, HPACK dynamic table eviction, CONTINUATION, RST_STREAM, GOAWAY), SSE Last-Event-ID reconnection, streaming Multipart limits, Graceful Shutdown drain, ETag 304, and Prometheus /metrics.
+
+import net
+import time
+import file
+import os
+import cancel
+import atomic
+import asyncio
+import json
+import HttpRequest, parseHttpRequest from protocol.http_parser
+import HttpResponse from protocol.http_codec
+import wsComputeAcceptKey, wsHandshakeResponse, wsEncodeFrame, wsEncodeClientFrame, wsDecodeFrame, WsConn, WsHub, wsAccept from protocol.socket
+import wsDecodeClosePayload, wsEncodeClosePayload from protocol.ws_codec
+import H2Session, h2ClientPreface, h2EncodeFrame, h2DecodeFrame, h2EncodeSettings, h2EncodeWindowUpdate, h2EncodeGoaway, h2EncodeRstStream, hpackEncodeRequestHeaders, hpackDecodeBlockWithLimit, hpackPutInt, hpackPutStr from protocol.http2
+import hpackEncodeTableSizeUpdate, hpackDynamicByteSize from protocol.hpack
+import MultipartLimits, MultipartStreamParser, sanitizeFilename from protocol.form
+import runAsyncWorkerLoop from runtime.event_loop
+import Context from app.context
+import UpliftApp from app.app
+import runAppWorkerLoopEx from app.worker
+import formatJsonAccessLogLine, PrometheusMetrics from app.observability
+
+@get("/proto/big-h2")
+func protoBigH2Handler(c: Context) -> nil {
+    sb = StrBuf()
+    for i in range(64) { sb.append("0123456789ABCDEF") }
+    c.text(sb.str())
+}
+
+@get("/proto/etag-item")
+func protoEtagHandler(c: Context) -> nil {
+    c.json("{\"item\":\"widget-99\",\"version\":1}")
+}
+
+@post("/proto/upload-strict")
+func protoUploadStrictHandler(c: Context) -> nil {
+    lim = MultipartLimits().withMaxTotalBytes(512).withMaxFileBytes(256).withMaxFiles(2).withAllowedContentTypes(["text/plain", "image/*"])
+    mp = c.multipartStrict(lim)
+    if mp.failed { return }
+    f0 = mp.form.file("doc")
+    fname = ""
+    fsize = 0
+    if f0 != nil {
+        fname = f0.filename
+        fsize = f0.size()
+    }
+    o = json.object()
+    o.setStr("filename", fname)
+    o.setInt("size", fsize)
+    o.setStr("note", mp.form.field("note", ""))
+    c.json(o.stringify())
+}
+
+@get("/proto/slow-drain")
+func protoSlowDrainHandler(c: Context) -> nil {
+    time.sleepMs(60)
+    c.json("{\"drained\":true}")
+}
+
+func readAllWithTimeout(fd: int, maxMs: int) -> str {
+    net.setNonBlocking(fd, true)
+    deadline = time.nowMs() + maxMs
+    out = ""
+    while time.nowMs() < deadline {
+        chunk = net.readFd(fd, 65536)
+        st = net.lastStatus()
+        if st > 0 { out = out + chunk }
+        else if st == 0 || st == -1 { break }
+        else { time.sleepMs(5) }
+    }
+    return out
+}
+
+func readUntilContains(fd: int, needle: str, maxMs: int) -> str {
+    net.setNonBlocking(fd, true)
+    deadline = time.nowMs() + maxMs
+    out = ""
+    while time.nowMs() < deadline {
+        chunk = net.readFd(fd, 65536)
+        st = net.lastStatus()
+        if st > 0 {
+            out = out + chunk
+            if out.contains(needle) { break }
+        } else if st == 0 || st == -1 {
+            break
+        } else {
+            time.sleepMs(4)
+        }
+    }
+    return out
+}
+
+test "websocket rfc6455 loopback fragmentation reassembly, interleaved ping/pong, binary nul-safe, close codes, and wshub broadcast" {
+    # RFC 6455 known test vector for Sec-WebSocket-Accept
+    assert_eq(wsComputeAcceptKey("dGhlIHNhbXBsZSBub25jZQ=="), "s3pPLMBiTxaQ9kYGzzhZRbK+xOo=")
+    hs = wsHandshakeResponse("dGhlIHNhbXBsZSBub25jZQ==")
+    assert(hs.contains("101 Switching Protocols") && hs.contains("Sec-WebSocket-Accept: s3pPLMBiTxaQ9kYGzzhZRbK+xOo="))
+
+    # Close payload encode/decode validation
+    ci = wsDecodeClosePayload(wsEncodeClosePayload(1001, "going away"))
+    assert(ci.valid && ci.code == 1001 && ci.reason == "going away")
+    assert(!wsDecodeClosePayload("x").valid)
+    assert(wsDecodeClosePayload("").code == 1005)
+
+    # Loopback TCP server accepting a WebSocket connection for fragmentation + interleaved Ping + binary + Close
+    lfd = net.listenReuse("127.0.0.1", 0, 16)
+    assert(lfd >= 0)
+    port = net.port(lfd)
+    cfd = net.connectTimeout("127.0.0.1", port, 1500)
+    assert(cfd >= 0)
+    sfd = net.accept(lfd)
+    assert(sfd >= 0)
+
+    wsOpt = wsAccept("ws-frag", sfd, "dGhlIHNhbXBsZSBub25jZQ==")
+    assert(wsOpt != nil)
+    ws = wsOpt.expect("ws accepted")
+    hsRx = readUntilContains(cfd, "\r\n\r\n", 1000)
+    assert(hsRx.contains("Sec-WebSocket-Accept: s3pPLMBiTxaQ9kYGzzhZRbK+xOo="))
+
+    # Client sends 3-part fragmented Text message WITH an interleaved Ping frame in the middle!
+    fragWire = wsEncodeClientFrame(1, "Hello ", false, "A1B2")
+        + wsEncodeClientFrame(9, "heartbeat", true, "C3D4")
+        + wsEncodeClientFrame(0, "Fragmented ", false, "E5F6")
+        + wsEncodeClientFrame(0, "World!", true, "G7H8")
+    assert_eq(net.writeAllFd(cfd, fragWire), len(fragWire))
+
+    # Server recv() must auto-reply Pong to the interleaved Ping and return the full reassembled Text message
+    net.setNonBlocking(ws.fd, true)
+    msg1Opt = ws.recv()
+    for _ in range(40) {
+        if msg1Opt != nil { break }
+        time.sleepMs(5)
+        msg1Opt = ws.recv()
+    }
+    assert(msg1Opt != nil)
+    msg1 = msg1Opt.expect("reassembled text")
+    assert(msg1.isText())
+    assert_eq(msg1.data, "Hello Fragmented World!")
+
+    # Client must have received the automatic Pong frame with payload "heartbeat"
+    pongRaw = readAllWithTimeout(cfd, 80)
+    pongFr = wsDecodeFrame(pongRaw)
+    assert(pongFr.valid && pongFr.complete && pongFr.opcode == 10 && pongFr.payload == "heartbeat")
+
+    # Large fragmented Binary payload (> 18 KiB with embedded NUL bytes)
+    partA = ""
+    sbA = StrBuf()
+    for i in range(600) { sbA.append("0123456789") }
+    partA = sbA.str()
+    partMid = "MID\0NUL\0BYTE"
+    binWire = wsEncodeClientFrame(2, partA, false, "1111")
+        + wsEncodeClientFrame(0, partMid, false, "2222")
+        + wsEncodeClientFrame(0, partA, true, "3333")
+    assert_eq(net.writeAllFd(cfd, binWire), len(binWire))
+
+    msg2Opt = ws.recv()
+    for _ in range(60) {
+        if msg2Opt != nil { break }
+        time.sleepMs(5)
+        msg2Opt = ws.recv()
+    }
+    assert(msg2Opt != nil)
+    msg2 = msg2Opt.expect("reassembled binary")
+    assert(msg2.isBinary())
+    assert_eq(len(msg2.data), len(partA) * 2 + len(partMid))
+    assert(msg2.data.contains("MID\0NUL\0BYTE"))
+
+    # Peer sends Close(1001, "bye") -> server records close code/reason and echoes Close(1001)
+    closeWire = wsEncodeClientFrame(8, wsEncodeClosePayload(1001, "bye"), true, "9999")
+    assert_eq(net.writeAllFd(cfd, closeWire), len(closeWire))
+    for _ in range(30) {
+        if !ws.isOpen() { break }
+        _ = ws.recv()
+        time.sleepMs(5)
+    }
+    assert(!ws.isOpen())
+    assert_eq(ws.lastCloseCode, 1001)
+    assert_eq(ws.lastCloseReason, "bye")
+    echoClose = wsDecodeFrame(readAllWithTimeout(cfd, 100))
+    assert(echoClose.complete && echoClose.opcode == 8)
+    assert_eq(wsDecodeClosePayload(echoClose.payload).code, 1001)
+    net.closeFd(cfd)
+
+    # Protocol error: unexpected continuation frame closes with 1002
+    c2 = net.connectTimeout("127.0.0.1", port, 1500)
+    s2 = net.accept(lfd)
+    ws2 = WsConn("ws-err", s2)
+    net.setNonBlocking(ws2.fd, true)
+    badCont = wsEncodeClientFrame(0, "orphan", true, "ABCD")
+    net.writeAllFd(c2, badCont)
+    for _ in range(30) {
+        if !ws2.isOpen() { break }
+        _ = ws2.recv()
+        time.sleepMs(5)
+    }
+    assert(!ws2.isOpen())
+    errClose = wsDecodeFrame(readAllWithTimeout(c2, 100))
+    assert(errClose.complete && errClose.opcode == 8 && wsDecodeClosePayload(errClose.payload).code == 1002)
+    net.closeFd(c2)
+
+    # Multi-client WsHub room broadcast over 3 concurrent loopback TCP sockets
+    hub = WsHub()
+    cA = net.connectTimeout("127.0.0.1", port, 1500); sA = net.accept(lfd)
+    cB = net.connectTimeout("127.0.0.1", port, 1500); sB = net.accept(lfd)
+    cC = net.connectTimeout("127.0.0.1", port, 1500); sC = net.accept(lfd)
+    hub.connectFd("alice", sA); hub.join("alice", "chat")
+    hub.connectFd("bob", sB); hub.join("bob", "chat")
+    hub.connectFd("carol", sC); hub.join("carol", "other")
+    assert_eq(hub.roomcastExcept("chat", "alice", "hello-room"), 1)
+    assert_eq(hub.broadcast("global-ping"), 3)
+    bobFr = wsDecodeFrame(readAllWithTimeout(cB, 80))
+    assert(bobFr.complete && bobFr.payload == "hello-room")
+    carolFr = wsDecodeFrame(readAllWithTimeout(cC, 80))
+    assert(carolFr.complete && carolFr.payload == "global-ping")
+    hub.close()
+    for fd in [cA, sA, cB, sB, cC, sC, lfd] { net.closeFd(fd) }
+}
+
+test "http2 loopback 16-stream multiplexing, WINDOW_UPDATE flow control, HPACK dynamic table eviction, CONTINUATION, RST_STREAM, and GOAWAY" {
+    # Unit verification of RFC 7541 dynamic table byte sizing & eviction
+    dynN = List<str>()
+    dynV = List<str>()
+    maxBox = [120]
+    blk = StrBuf()
+    # Insert 3 headers (~46 bytes each) into 120-byte budget -> only newest 2 survive!
+    for idx in range(3) {
+        blk.appendByte(byte(64))
+        hpackPutStr(blk, "x-hdr-" + str(idx))
+        hpackPutStr(blk, "val-" + str(idx))
+    }
+    fs = hpackDecodeBlockWithLimit(blk.str(), dynN, dynV, maxBox)
+    assert_eq(len(fs), 3)
+    assert_eq(len(dynN), 2)
+    assert_eq(dynN[0], "x-hdr-2")
+    assert_eq(dynN[1], "x-hdr-1")
+    assert(hpackDynamicByteSize(dynN, dynV) <= 120)
+
+    # Dynamic table size update shrinking table to 50 bytes evicts down to 1 entry
+    shrinkBlk = hpackEncodeTableSizeUpdate(50)
+    _ = hpackDecodeBlockWithLimit(shrinkBlk, dynN, dynV, maxBox)
+    assert_eq(maxBox[0], 50)
+    assert_eq(len(dynN), 1)
+    assert_eq(dynN[0], "x-hdr-2")
+
+    # Live TCP HTTP/2 server: 16 concurrent multiplexed streams + RST_STREAM + CONTINUATION + GOAWAY
+    lfd = net.listenReuse("127.0.0.1", 0, 64)
+    assert(lfd >= 0)
+    port = net.port(lfd)
+    wfd = asyncio.wakeNew()
+    ch = cancel.new()
+    rcH = atomic.new(0)
+    acH = atomic.new(0)
+    ccH = atomic.new(0)
+    worker = up runAsyncWorkerLoop(0, lfd, wfd, 0, 1048576, 5000, "", ch, rcH, acH, ccH)
+    time.sleepMs(25)
+
+    fd = net.connectTimeout("127.0.0.1", port, 1500)
+    assert(fd >= 0)
+    net.setNonBlocking(fd, true)
+
+    # Interleave HEADERS for 16 concurrent POST /api/echo streams (1,3,...,31), reset stream 33, then interleave DATA frames!
+    wire = h2ClientPreface() + h2EncodeSettings(128, 65535, 16384)
+    for i in range(16) {
+        sid = 1 + i * 2
+        hb = hpackEncodeRequestHeaders("POST", "/api/echo", "127.0.0.1:" + str(port), "http", List<str>(), List<str>())
+        if i == 0 {
+            # Split stream 1 header block across HEADERS (without END_HEADERS) + CONTINUATION (with END_HEADERS)
+            half = len(hb) / 2
+            wire = wire + h2EncodeFrame(1, 0, sid, hb.readN(0, half).toStr())
+            wire = wire + h2EncodeFrame(9, 4, sid, hb.readN(half, len(hb) - half).toStr())
+        } else {
+            wire = wire + h2EncodeFrame(1, 4, sid, hb)
+        }
+    }
+    # Open stream 33 and immediately cancel via RST_STREAM(CANCEL=8)
+    hb33 = hpackEncodeRequestHeaders("POST", "/api/echo", "127.0.0.1:" + str(port), "http", List<str>(), List<str>())
+    wire = wire + h2EncodeFrame(1, 4, 33, hb33) + h2EncodeRstStream(33, 8)
+    # Send DATA frames in reverse order to verify true concurrent stream interleaving
+    ri = 15
+    while ri >= 0 {
+        sid = 1 + ri * 2
+        wire = wire + h2EncodeFrame(0, 1, sid, "stream-payload-" + str(sid))
+        ri -= 1
+    }
+    assert_eq(net.writeAllFd(fd, wire), len(wire))
+
+    rx = ""
+    gotStreams = Map<int, str>()
+    gotWu = 0
+    deadline = time.nowMs() + 2000
+    while len(gotStreams.keys()) < 16 && time.nowMs() < deadline {
+        chunk = net.readFd(fd, 65536)
+        if net.lastStatus() > 0 { rx = rx + chunk }
+        while len(rx) >= 9 {
+            fr = h2DecodeFrame(rx, 16384)
+            if !fr.complete { break }
+            if fr.consumedBytes >= len(rx) { rx = "" }
+            else { rx = rx.readN(fr.consumedBytes, len(rx) - fr.consumedBytes).toStr() }
+            if fr.frameType == 8 { gotWu += 1 }
+            if fr.frameType == 0 && fr.streamId > 0 {
+                prev = ""
+                if gotStreams.has(fr.streamId) { prev = gotStreams[fr.streamId] }
+                gotStreams[fr.streamId] = prev + fr.payload
+            }
+        }
+        if len(gotStreams.keys()) < 16 { time.sleepMs(5) }
+    }
+    assert_eq(len(gotStreams.keys()), 16)
+    assert(gotWu >= 16)
+    for i in range(16) {
+        sid = 1 + i * 2
+        assert(gotStreams.has(sid))
+        assert(gotStreams[sid].contains("stream-payload-" + str(sid)))
+    }
+    assert(!gotStreams.has(33))
+    # Send GOAWAY -> server closes connection cleanly
+    net.writeAllFd(fd, h2EncodeGoaway(31, 0))
+    time.sleepMs(20)
+    net.closeFd(fd)
+    cancel.triggerReason(ch, "h2_done")
+    asyncio.wakeSignal(wfd)
+    _ = down worker
+    net.closeFd(lfd); net.closeFd(wfd); cancel.free(ch); atomic.free(rcH); atomic.free(acH); atomic.free(ccH)
+
+    # Live TCP UpliftApp HTTP/2 WINDOW_UPDATE backpressure + resume verification
+    app = UpliftApp().workers(1)
+    p2 = app.bind("127.0.0.1", 0)
+    assert(p2 > 0)
+    srv = up runAppWorkerLoopEx(app.primaryListenFd, app.buildConfigJson(), app.cancelHandle, app.reqCountHandle, app.activeConnHandle, app.drainingHandle)
+    time.sleepMs(25)
+
+    c2 = net.connectTimeout("127.0.0.1", p2, 1500)
+    assert(c2 >= 0)
+    net.setNonBlocking(c2, true)
+    # Advertise tiny initial per-stream window = 64 bytes -> request /proto/big-h2 (1024 bytes)
+    hbBig = hpackEncodeRequestHeaders("GET", "/proto/big-h2", "127.0.0.1:" + str(p2), "http", List<str>(), List<str>())
+    pkt1 = h2ClientPreface() + h2EncodeSettings(100, 64, 16384) + h2EncodeFrame(1, 5, 1, hbBig)
+    assert_eq(net.writeAllFd(c2, pkt1), len(pkt1))
+
+    rx2 = ""
+    gotBody = ""
+    gotEnd = false
+    dl1 = time.nowMs() + 500
+    while len(gotBody) < 64 && time.nowMs() < dl1 {
+        ck = net.readFd(c2, 16384)
+        if net.lastStatus() > 0 { rx2 = rx2 + ck }
+        while len(rx2) >= 9 {
+            fr = h2DecodeFrame(rx2, 16384)
+            if !fr.complete { break }
+            if fr.consumedBytes >= len(rx2) { rx2 = "" }
+            else { rx2 = rx2.readN(fr.consumedBytes, len(rx2) - fr.consumedBytes).toStr() }
+            if fr.frameType == 0 && fr.streamId == 1 {
+                gotBody = gotBody + fr.payload
+                if (fr.flags & 1) != 0 { gotEnd = true }
+            }
+        }
+        time.sleepMs(5)
+    }
+    # Server MUST pause at 64 bytes with END_STREAM == false until WINDOW_UPDATE arrives!
+    assert_eq(len(gotBody), 64)
+    assert(!gotEnd)
+
+    # Grant 2048 bytes of window credit -> server immediately flushes the remaining 960 bytes with END_STREAM!
+    wuPkt = h2EncodeWindowUpdate(0, 2048) + h2EncodeWindowUpdate(1, 2048)
+    assert_eq(net.writeAllFd(c2, wuPkt), len(wuPkt))
+    dl2 = time.nowMs() + 1000
+    while !gotEnd && time.nowMs() < dl2 {
+        ck = net.readFd(c2, 16384)
+        if net.lastStatus() > 0 { rx2 = rx2 + ck }
+        while len(rx2) >= 9 {
+            fr = h2DecodeFrame(rx2, 16384)
+            if !fr.complete { break }
+            if fr.consumedBytes >= len(rx2) { rx2 = "" }
+            else { rx2 = rx2.readN(fr.consumedBytes, len(rx2) - fr.consumedBytes).toStr() }
+            if fr.frameType == 0 && fr.streamId == 1 {
+                gotBody = gotBody + fr.payload
+                if (fr.flags & 1) != 0 { gotEnd = true }
+            }
+        }
+        if !gotEnd { time.sleepMs(5) }
+    }
+    assert(gotEnd)
+    assert_eq(len(gotBody), 1024)
+    assert(gotBody.startsWith("0123456789ABCDEF"))
+
+    net.closeFd(c2)
+    app.stop("h2_fc_done")
+    _ = down srv
+    app.close()
+}
+
+test "live tcp SSE Last-Event-ID reconnect, streaming Multipart 413/415/sanitization, ETag 304, Prometheus /metrics, and Graceful Shutdown drain" {
+    # 1. SSE Last-Event-ID reconnection over real loopback TCP
+    lfd = net.listenReuse("127.0.0.1", 0, 32)
+    port = net.port(lfd)
+    wfd = asyncio.wakeNew()
+    ch = cancel.new()
+    rcH = atomic.new(0); acH = atomic.new(0); ccH = atomic.new(0)
+    worker = up runAsyncWorkerLoop(0, lfd, wfd, 0, 1048576, 5000, "", ch, rcH, acH, ccH)
+    time.sleepMs(20)
+
+    sfd = net.connectTimeout("127.0.0.1", port, 1500)
+    sseReq = "GET /events?count=4 HTTP/1.1\r\nHost: localhost\r\nLast-Event-ID: 100\r\nConnection: close\r\n\r\n"
+    net.writeAllFd(sfd, sseReq)
+    sseRaw = readAllWithTimeout(sfd, 500)
+    net.closeFd(sfd)
+    assert(sseRaw.contains("text/event-stream"))
+    assert(sseRaw.contains("id: 101\n"))
+    assert(sseRaw.contains("id: 104\n"))
+    assert(!sseRaw.contains("id: 100\n"))
+
+    cancel.triggerReason(ch, "sse_done")
+    asyncio.wakeSignal(wfd)
+    _ = down worker
+    net.closeFd(lfd); net.closeFd(wfd); cancel.free(ch); atomic.free(rcH); atomic.free(acH); atomic.free(ccH)
+
+    # 2. Streaming Multipart parser unit checks (chunk-by-chunk feed + filename sanitization + 413 + 415)
+    assert_eq(sanitizeFilename("../../etc/passwd"), "passwd")
+    assert_eq(sanitizeFilename("C:\\Users\\evil\\..\\secret.txt"), "secret.txt")
+    assert_eq(sanitizeFilename("...hidden"), "hidden")
+    lim = MultipartLimits().withMaxTotalBytes(400).withMaxFileBytes(100).withMaxFiles(1).withAllowedContentTypes(["text/plain"])
+    mpBody = "--B1\r\nContent-Disposition: form-data; name=\"note\"\r\n\r\nhello\r\n--B1\r\nContent-Disposition: form-data; name=\"doc\"; filename=\"../../evil.txt\"\r\nContent-Type: text/plain\r\n\r\nOK-DATA\r\n--B1--\r\n"
+    sp = MultipartStreamParser("multipart/form-data; boundary=B1", lim)
+    # Feed 17 bytes at a time to verify true incremental streaming reassembly
+    pos = 0
+    while pos < len(mpBody) {
+        take = 17
+        if pos + take > len(mpBody) { take = len(mpBody) - pos }
+        assert(sp.feed(mpBody.readN(pos, take).toStr()))
+        pos += take
+    }
+    fm = sp.finish()
+    assert(fm.valid)
+    assert_eq(fm.field("note", ""), "hello")
+    assert_eq(fm.file("doc").expect("file").filename, "evil.txt")
+    assert_eq(fm.file("doc").expect("file").data, "OK-DATA")
+
+    # Exceeding maxFileBytes -> 413
+    bigFileBody = "--B1\r\nContent-Disposition: form-data; name=\"doc\"; filename=\"big.txt\"\r\nContent-Type: text/plain\r\n\r\n" + "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA\r\n--B1--\r\n"
+    spBig = MultipartStreamParser("multipart/form-data; boundary=B1", lim)
+    assert(!spBig.feed(bigFileBody))
+    assert_eq(spBig.statusCode, 413)
+
+    # Disallowed Content-Type -> 415
+    badCtBody = "--B1\r\nContent-Disposition: form-data; name=\"doc\"; filename=\"x.exe\"\r\nContent-Type: application/x-msdownload\r\n\r\nMZ\r\n--B1--\r\n"
+    spCt = MultipartStreamParser("multipart/form-data; boundary=B1", lim)
+    assert(!spCt.feed(badCtBody))
+    assert_eq(spCt.statusCode, 415)
+
+    # 3. Live UpliftApp with ETag 304, Prometheus /metrics, Multipart 413, JSON access log format, and Graceful Shutdown in-flight drain
+    jsonLog = formatJsonAccessLogLine("POST", "/api/orders", 201, 2450, "10.0.0.5", "rid-99", 128)
+    lj = json.parse(jsonLog)
+    assert(lj.isValid() && lj.get("method").asStr() == "POST" && lj.get("status").asInt() == 201 && lj.get("request_id").asStr() == "rid-99")
+
+    app = UpliftApp().workers(1).useEtagCache(true).useMetrics("/metrics").useRequestId().useProblemDetails().maxBody(4096)
+    ap = app.bind("127.0.0.1", 0)
+    assert(ap > 0)
+    srv = up runAppWorkerLoopEx(app.primaryListenFd, app.buildConfigJson(), app.cancelHandle, app.reqCountHandle, app.activeConnHandle, app.drainingHandle)
+    time.sleepMs(25)
+
+    # Live upload valid + filename sanitized
+    cUp = net.connectTimeout("127.0.0.1", ap, 1500)
+    upReq = "POST /proto/upload-strict HTTP/1.1\r\nHost: localhost\r\nContent-Type: multipart/form-data; boundary=B1\r\nContent-Length: " + str(len(mpBody)) + "\r\nConnection: close\r\n\r\n" + mpBody
+    net.writeAllFd(cUp, upReq)
+    upResp = readAllWithTimeout(cUp, 400)
+    net.closeFd(cUp)
+    assert(upResp.contains("200 OK") && upResp.contains("\"filename\":\"evil.txt\"") && upResp.contains("\"note\":\"hello\""))
+
+    # Live upload exceeding MultipartLimits -> 413 Problem Details
+    bigRaw = "--B1\r\nContent-Disposition: form-data; name=\"doc\"; filename=\"huge.txt\"\r\nContent-Type: text/plain\r\n\r\n"
+    for _ in range(40) { bigRaw = bigRaw + "0123456789ABCDEF" }
+    bigRaw = bigRaw + "\r\n--B1--\r\n"
+    cBig = net.connectTimeout("127.0.0.1", ap, 1500)
+    bigReq = "POST /proto/upload-strict HTTP/1.1\r\nHost: localhost\r\nContent-Type: multipart/form-data; boundary=B1\r\nContent-Length: " + str(len(bigRaw)) + "\r\nConnection: close\r\n\r\n" + bigRaw
+    net.writeAllFd(cBig, bigReq)
+    bigResp = readAllWithTimeout(cBig, 400)
+    net.closeFd(cBig)
+    assert(bigResp.contains("413 Payload Too Large") && bigResp.contains("application/problem+json"))
+
+    # Live ETag 200 -> If-None-Match -> 304 Not Modified
+    cEt1 = net.connectTimeout("127.0.0.1", ap, 1500)
+    net.writeAllFd(cEt1, "GET /proto/etag-item HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
+    etResp1 = readAllWithTimeout(cEt1, 400)
+    net.closeFd(cEt1)
+    assert(etResp1.contains("200 OK") && etResp1.contains("ETag: W/\""))
+    etIdx = etResp1.indexOf("ETag: ")
+    etRest = etResp1.readN(etIdx + 6, len(etResp1) - (etIdx + 6)).toStr()
+    etEnd = etRest.indexOf("\r\n")
+    etagVal = etRest.readN(0, etEnd).toStr()
+
+    cEt2 = net.connectTimeout("127.0.0.1", ap, 1500)
+    net.writeAllFd(cEt2, "GET /proto/etag-item HTTP/1.1\r\nHost: localhost\r\nIf-None-Match: " + etagVal + "\r\nConnection: close\r\n\r\n")
+    etResp2 = readAllWithTimeout(cEt2, 400)
+    net.closeFd(cEt2)
+    assert(etResp2.contains("304 Not Modified"))
+
+    # Live Prometheus /metrics scrape
+    cMet = net.connectTimeout("127.0.0.1", ap, 1500)
+    net.writeAllFd(cMet, "GET /metrics HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
+    metResp = readAllWithTimeout(cMet, 400)
+    net.closeFd(cMet)
+    assert(metResp.contains("200 OK") && metResp.contains("text/plain; version=0.0.4"))
+    assert(metResp.contains("uplift_http_requests_total "))
+    assert(metResp.contains("uplift_http_request_duration_seconds_bucket{le=\"+Inf\"}"))
+    assert(metResp.contains("uplift_active_connections "))
+    assert(metResp.contains("uplift_process_resident_memory_bytes "))
+
+    # Graceful shutdown in-flight drain: send slow request, call stopGraceful immediately while in-flight
+    cSlow = net.connectTimeout("127.0.0.1", ap, 1500)
+    net.writeAllFd(cSlow, "GET /proto/slow-drain HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
+    time.sleepMs(15)
+    drained = app.stopGraceful(1500, "sigterm_test")
+    slowResp = readAllWithTimeout(cSlow, 500)
+    net.closeFd(cSlow)
+    assert(drained)
+    assert(slowResp.contains("200 OK") && slowResp.contains("\"drained\":true"))
+    _ = down srv
+    app.close()
+}

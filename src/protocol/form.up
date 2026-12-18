@@ -146,6 +146,384 @@ func verifySignedCookieValue(signedVal: str, secret: str) -> str {
     return val
 }
 
+## Converts a 2-char lowercase/uppercase hex byte pair in `hexStr` at `offset` into a byte value 0..255.
+## @param hexStr Hexadecimal string.
+## @param offset Starting index of the 2-char hex pair.
+## @returns Byte integer 0..255.
+func cookieHexByte(hexStr: str, offset: int) -> int {
+    hi = cookieHexNib(hexStr.byteAt(offset) & 255)
+    lo = cookieHexNib(hexStr.byteAt(offset + 1) & 255)
+    return (hi << 4) | lo
+}
+
+## Converts an ASCII hex digit byte into 0..15.
+## @param b ASCII byte code.
+## @returns Nibble 0..15.
+func cookieHexNib(b: int) -> int {
+    if b >= 48 && b <= 57 { return b - 48 }
+    if b >= 65 && b <= 70 { return b - 55 }
+    if b >= 97 && b <= 102 { return b - 87 }
+    return 0
+}
+
+## Applies a keyed SHA-256 CTR stream cipher XOR over `data` using `(secret, nonceHex)`.
+## @param data Input plaintext or ciphertext bytes.
+## @param secret Encryption secret key.
+## @param nonceHex Random per-cookie hex nonce.
+## @returns Transformed output bytes of identical length.
+func cookieXorKeystream(data: str, secret: str, nonceHex: str) -> str {
+    n = len(data)
+    if n == 0 { return "" }
+    sb = StrBuf()
+    blockIdx = 0
+    pos = 0
+    while pos < n {
+        blkHex = crypto.hmacSha256(secret, "enc:" + nonceHex + ":" + str(blockIdx))
+        take = n - pos
+        if take > 32 { take = 32 }
+        for i in range(take) {
+            kb = cookieHexByte(blkHex, i * 2)
+            db = data.byteAt(pos + i) & 255
+            sb.appendByte(byte(db ^ kb))
+        }
+        pos += take
+        blockIdx += 1
+    }
+    return sb.str()
+}
+
+## Encodes raw bytes as lowercase hexadecimal (binary-safe, immune to embedded NUL bytes).
+## @param raw Raw byte string.
+## @returns Lowercase hexadecimal string of length `2 * len(raw)`.
+func cookieBytesToHex(raw: str) -> str {
+    hex = "0123456789abcdef"
+    sb = StrBuf()
+    for i in range(len(raw)) {
+        b = raw.byteAt(i) & 255
+        sb.appendByte(byte(hex.byteAt((b >> 4) & 15)))
+        sb.appendByte(byte(hex.byteAt(b & 15)))
+    }
+    return sb.str()
+}
+
+## Decodes a lowercase/uppercase hexadecimal string into raw bytes (binary-safe).
+## @param hexStr Even-length hexadecimal string.
+## @returns Decoded raw byte string.
+func cookieHexToBytes(hexStr: str) -> str {
+    n = len(hexStr)
+    if (n % 2) != 0 { return "" }
+    sb = StrBuf()
+    pos = 0
+    while pos + 1 < n {
+        sb.appendByte(byte(cookieHexByte(hexStr, pos)))
+        pos += 2
+    }
+    return sb.str()
+}
+
+## Encrypts and authenticates a cookie value (Encrypt-then-MAC: random nonce + HMAC-SHA256 CTR keystream + HMAC-SHA256 tag).
+## @param val Plaintext cookie payload.
+## @param secret Server encryption secret key.
+## @returns Authenticated opaque cookie token `v1.<nonce_hex>.<cipher_hex>.<mac_hex>`.
+func encryptCookieValue(val: str, secret: str) -> str {
+    nonceHex = crypto.randomHex(16)
+    cipher = cookieXorKeystream(val, secret, nonceHex)
+    cHex = cookieBytesToHex(cipher)
+    mac = crypto.hmacSha256(secret, "mac:v1." + nonceHex + "." + cHex)
+    return "v1." + nonceHex + "." + cHex + "." + mac
+}
+
+## Authenticates and decrypts a cookie produced by `encryptCookieValue` using constant-time MAC verification.
+## @param token Encrypted cookie string (`v1.<nonce>.<cipher>.<mac>`).
+## @param secret Server encryption secret key.
+## @returns Decrypted plaintext cookie value, or `""` if missing, malformed, or tampered.
+func decryptCookieValue(token: str, secret: str) -> str {
+    parts = token.split(".")
+    if len(parts) != 4 || parts[0] != "v1" { return "" }
+    nonceHex = parts[1]
+    cHex = parts[2]
+    mac = parts[3]
+    if len(nonceHex) < 16 || mac == "" || (len(cHex) % 2) != 0 { return "" }
+    expected = crypto.hmacSha256(secret, "mac:v1." + nonceHex + "." + cHex)
+    if !crypto.constEq(mac, expected) { return "" }
+    cipher = cookieHexToBytes(cHex)
+    return cookieXorKeystream(cipher, secret, nonceHex)
+}
+
+## Sanitizes an untrusted uploaded filename against path traversal (`..`, `/`, `\`), NUL/control bytes, leading dots, and excessive length.
+## @param raw Untrusted `filename` parameter from `Content-Disposition`.
+## @returns Safe basename string (`"upload.bin"` when empty or entirely unsafe).
+func sanitizeFilename(raw: str) -> str {
+    if raw == "" { return "" }
+    # Extract basename after last '/' or '\'
+    start = 0
+    for i in range(len(raw)) {
+        b = raw.byteAt(i) & 255
+        if b == 47 || b == 92 { start = i + 1 }
+    }
+    base = raw.readN(start, len(raw) - start).toStr()
+    sb = StrBuf()
+    for i in range(len(base)) {
+        b = base.byteAt(i) & 255
+        # Allow safe ASCII printable chars excluding path separators, control chars, quotes, and shell metachars
+        if b >= 32 && b <= 126 && b != 47 && b != 92 && b != 58 && b != 42 && b != 63 && b != 34 && b != 60 && b != 62 && b != 124 {
+            sb.appendByte(byte(b))
+        }
+        if sb.len() >= 200 { break }
+    }
+    cleaned = sb.str().trim()
+    while cleaned.startsWith(".") {
+        cleaned = cleaned.readN(1, len(cleaned) - 1).toStr()
+    }
+    while cleaned.contains("..") {
+        cleaned = cleaned.replace("..", "_")
+    }
+    if cleaned == "" { return "upload.bin" }
+    return cleaned
+}
+
+## Security and memory bounds configuration for streaming RFC 7578 `multipart/form-data` uploads.
+class MultipartLimits {
+    maxTotalBytes: int
+    maxFileBytes: int
+    maxFiles: int
+    maxFields: int
+    allowedContentTypes: List<str>
+    sanitizeFilenames: bool
+
+    ## Initializes safe production multipart limits (10 MiB total, 5 MiB/file, 16 files, 64 fields, filename sanitization enabled).
+    func init() {
+        this.maxTotalBytes = 10485760
+        this.maxFileBytes = 5242880
+        this.maxFiles = 16
+        this.maxFields = 64
+        this.allowedContentTypes = List<str>()
+        this.sanitizeFilenames = true
+    }
+
+    ## Sets the maximum total raw multipart payload size in bytes.
+    ## @param n Maximum total bytes.
+    ## @returns This `MultipartLimits` for fluent chaining.
+    func withMaxTotalBytes(n: int) -> MultipartLimits {
+        if n > 0 { this.maxTotalBytes = n }
+        return this
+    }
+
+    ## Sets the maximum byte length per uploaded file part.
+    ## @param n Maximum bytes per file.
+    ## @returns This `MultipartLimits` for fluent chaining.
+    func withMaxFileBytes(n: int) -> MultipartLimits {
+        if n > 0 { this.maxFileBytes = n }
+        return this
+    }
+
+    ## Sets the maximum permitted number of uploaded file parts.
+    ## @param n Maximum file count.
+    ## @returns This `MultipartLimits` for fluent chaining.
+    func withMaxFiles(n: int) -> MultipartLimits {
+        if n > 0 { this.maxFiles = n }
+        return this
+    }
+
+    ## Restricts uploaded files to an explicit Content-Type allowlist (supports prefixes like `"image/"`).
+    ## @param types Allowed MIME types or prefixes.
+    ## @returns This `MultipartLimits` for fluent chaining.
+    func withAllowedContentTypes(types: List<str>) -> MultipartLimits {
+        this.allowedContentTypes = types
+        return this
+    }
+
+    ## Checks whether `ct` is allowed by `allowedContentTypes` (returns true when allowlist is empty).
+    ## @param ct Part `Content-Type` string.
+    ## @returns True if permitted.
+    func isContentTypeAllowed(ct: str) -> bool {
+        if len(this.allowedContentTypes) == 0 { return true }
+        low = ct.toLower().trim()
+        semi = low.indexOf(";")
+        if semi >= 0 { low = low.readN(0, semi).toStr().trim() }
+        for i in range(len(this.allowedContentTypes)) {
+            pat = this.allowedContentTypes[i].toLower().trim()
+            if pat == "*" || pat == "*/*" || low == pat { return true }
+            if pat.endsWith("/*") {
+                pfx = pat.readN(0, len(pat) - 1).toStr()
+                if low.startsWith(pfx) { return true }
+            } else if pat.endsWith("/") && low.startsWith(pat) {
+                return true
+            }
+        }
+        return false
+    }
+}
+
+## Incremental streaming RFC 7578 `multipart/form-data` parser enforcing memory ceilings, file count/size limits, MIME allowlists, and filename sanitization.
+class MultipartStreamParser {
+    boundary: str
+    delim: str
+    limits: MultipartLimits
+    buffer: str
+    totalBytes: int
+    started: bool
+    finished: bool
+    failed: bool
+    statusCode: int
+    error: str
+    form: MultipartForm
+
+    ## Initializes a streaming multipart parser from the request `Content-Type` header and `limits`.
+    ## @param contentType Request `Content-Type` header containing `boundary=...`.
+    ## @param limits Security and size limits.
+    func init(contentType: str, limits: MultipartLimits) {
+        this.boundary = extractMultipartBoundary(contentType)
+        this.delim = "--" + this.boundary
+        this.limits = limits
+        this.buffer = ""
+        this.totalBytes = 0
+        this.started = false
+        this.finished = false
+        this.failed = this.boundary == ""
+        this.statusCode = 200
+        this.error = ""
+        if this.failed {
+            this.statusCode = 400
+            this.error = "missing multipart boundary"
+        }
+        this.form = MultipartForm()
+    }
+
+    ## Marks the parser as failed with HTTP `code` and diagnostic `msg`.
+    ## @param code HTTP status code (`400`, `413`, or `415`).
+    ## @param msg Error description.
+    func fail(code: int, msg: str) -> bool {
+        this.failed = true
+        this.statusCode = code
+        this.error = msg
+        this.form.valid = false
+        this.buffer = ""
+        return false
+    }
+
+    ## Processes a single complete raw part slice extracted between boundaries.
+    ## @param rawPart Raw header + body bytes of one multipart section.
+    ## @returns True if valid and within all configured limits.
+    func ingestPart(rawPart: str) -> bool {
+        hdrEnd = findBytesFrom(rawPart, "\r\n\r\n", 0)
+        sepLen = 4
+        if hdrEnd < 0 {
+            hdrEnd = findBytesFrom(rawPart, "\n\n", 0)
+            sepLen = 2
+        }
+        if hdrEnd < 0 { return true }
+        hdrRaw = rawPart.readN(0, hdrEnd).toStr()
+        dataStart = hdrEnd + sepLen
+        partData = ""
+        if dataStart <= len(rawPart) {
+            partData = rawPart.readN(dataStart, len(rawPart) - dataStart).toStr()
+        }
+        partHdrs = Map<str, str>()
+        hLines = hdrRaw.split("\n")
+        for li in range(len(hLines)) {
+            ln = hLines[li].trim()
+            col = ln.indexOf(":")
+            if col > 0 {
+                hk = ln.readN(0, col).toStr().trim().toLower()
+                hv = ln.readN(col + 1, len(ln) - col - 1).toStr().trim()
+                partHdrs[hk] = hv
+            }
+        }
+        disp = ""
+        if partHdrs.has("content-disposition") { disp = partHdrs["content-disposition"] }
+        pName = extractDispositionParam(disp, "name")
+        pFile = extractDispositionParam(disp, "filename")
+        pCt = "text/plain"
+        if partHdrs.has("content-type") { pCt = partHdrs["content-type"] }
+        if pFile != "" {
+            if len(this.form.files) >= this.limits.maxFiles {
+                return this.fail(413, "multipart file count exceeds limit")
+            }
+            if len(partData) > this.limits.maxFileBytes {
+                return this.fail(413, "multipart file exceeds maxFileBytes limit")
+            }
+            if !this.limits.isContentTypeAllowed(pCt) {
+                return this.fail(415, "disallowed upload content-type: " + pCt)
+            }
+            safeName = pFile
+            if this.limits.sanitizeFilenames { safeName = sanitizeFilename(pFile) }
+            this.form.files.push(MultipartPart(pName, safeName, pCt, partData, partHdrs))
+        } else if pName != "" {
+            if len(this.form.fields.keys()) >= this.limits.maxFields {
+                return this.fail(413, "multipart field count exceeds limit")
+            }
+            this.form.fields[pName] = partData
+        }
+        return true
+    }
+
+    ## Feeds the next raw network chunk into the streaming parser, immediately enforcing memory/file/MIME limits.
+    ## @param chunk Incoming body byte chunk.
+    ## @returns True if streaming may continue, false on limit violation (`statusCode == 413/415/400`).
+    func feed(chunk: str) -> bool {
+        if this.failed { return false }
+        if this.finished { return true }
+        this.totalBytes += len(chunk)
+        if this.totalBytes > this.limits.maxTotalBytes {
+            return this.fail(413, "multipart payload exceeds maxTotalBytes limit")
+        }
+        this.buffer = this.buffer + chunk
+        if !this.started {
+            first = findBytesFrom(this.buffer, this.delim, 0)
+            if first < 0 { return true }
+            this.started = true
+            this.form.valid = true
+            skip = first + len(this.delim)
+            this.buffer = this.buffer.readN(skip, len(this.buffer) - skip).toStr()
+        }
+        while !this.finished && !this.failed {
+            if len(this.buffer) >= 2 && this.buffer.byteAt(0) == 45 && this.buffer.byteAt(1) == 45 {
+                this.finished = true
+                this.buffer = ""
+                break
+            }
+            startOff = 0
+            if len(this.buffer) >= 2 && this.buffer.byteAt(0) == 13 && this.buffer.byteAt(1) == 10 { startOff = 2 }
+            else if len(this.buffer) >= 1 && this.buffer.byteAt(0) == 10 { startOff = 1 }
+            nextB = findBytesFrom(this.buffer, this.delim, startOff)
+            if nextB < 0 { break }
+            partEnd = nextB
+            if partEnd >= startOff + 2 && this.buffer.byteAt(partEnd - 2) == 13 && this.buffer.byteAt(partEnd - 1) == 10 { partEnd -= 2 }
+            else if partEnd >= startOff + 1 && this.buffer.byteAt(partEnd - 1) == 10 { partEnd -= 1 }
+            partRaw = ""
+            if partEnd > startOff {
+                partRaw = this.buffer.readN(startOff, partEnd - startOff).toStr()
+            }
+            if !this.ingestPart(partRaw) { return false }
+            after = nextB + len(this.delim)
+            this.buffer = this.buffer.readN(after, len(this.buffer) - after).toStr()
+        }
+        return !this.failed
+    }
+
+    ## Finalizes parsing and returns the populated `MultipartForm` (`valid == true` when completed without error).
+    ## @returns Completed `MultipartForm`.
+    func finish() -> MultipartForm {
+        if this.failed || !this.started {
+            this.form.valid = false
+        }
+        return this.form
+    }
+}
+
+## Parses a complete `multipart/form-data` payload with strict security limits, MIME allowlisting, and filename sanitization.
+## @param contentType Value of the request `Content-Type` header.
+## @param body Raw HTTP request body bytes.
+## @param limits Active `MultipartLimits` policy.
+## @returns `MultipartStreamParser` holding the parsed `form`, `failed` flag, HTTP `statusCode` (`413`/`415`/`400`), and `error`.
+func parseMultipartFormStrict(contentType: str, body: str, limits: MultipartLimits) -> MultipartStreamParser {
+    p = MultipartStreamParser(contentType, limits)
+    p.feed(body)
+    p.finish()
+    return p
+}
+
 ## Parses an `application/x-www-form-urlencoded` HTTP request body into a decoded key-value map.
 ## @param body Raw URL-encoded form payload.
 ## @returns Map of decoded field names to decoded values.

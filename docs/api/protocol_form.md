@@ -128,6 +128,191 @@ Formats configured attributes into a `Set-Cookie` attribute suffix string.
 
 **Returns:** Semicolon-delimited attribute string (for example `Path=/; Max-Age=3600; HttpOnly; SameSite=Lax`).
 
+### `MultipartLimits`
+
+```up
+class MultipartLimits
+```
+
+Security and memory bounds configuration for streaming RFC 7578 `multipart/form-data` uploads.
+
+#### Fields
+
+| Field | Declaration |
+| --- | --- |
+| `maxTotalBytes` | `maxTotalBytes: int` |
+| `maxFileBytes` | `maxFileBytes: int` |
+| `maxFiles` | `maxFiles: int` |
+| `maxFields` | `maxFields: int` |
+| `allowedContentTypes` | `allowedContentTypes: List<str>` |
+| `sanitizeFilenames` | `sanitizeFilenames: bool` |
+
+#### `init`
+
+```up
+func init()
+```
+
+Initializes safe production multipart limits (10 MiB total, 5 MiB/file, 16 files, 64 fields, filename sanitization enabled).
+
+#### `withMaxTotalBytes`
+
+```up
+func withMaxTotalBytes(n: int) -> MultipartLimits
+```
+
+Sets the maximum total raw multipart payload size in bytes.
+
+| Parameter | Description |
+| --- | --- |
+| `n` | Maximum total bytes. |
+
+**Returns:** This `MultipartLimits` for fluent chaining.
+
+#### `withMaxFileBytes`
+
+```up
+func withMaxFileBytes(n: int) -> MultipartLimits
+```
+
+Sets the maximum byte length per uploaded file part.
+
+| Parameter | Description |
+| --- | --- |
+| `n` | Maximum bytes per file. |
+
+**Returns:** This `MultipartLimits` for fluent chaining.
+
+#### `withMaxFiles`
+
+```up
+func withMaxFiles(n: int) -> MultipartLimits
+```
+
+Sets the maximum permitted number of uploaded file parts.
+
+| Parameter | Description |
+| --- | --- |
+| `n` | Maximum file count. |
+
+**Returns:** This `MultipartLimits` for fluent chaining.
+
+#### `withAllowedContentTypes`
+
+```up
+func withAllowedContentTypes(types: List<str>) -> MultipartLimits
+```
+
+Restricts uploaded files to an explicit Content-Type allowlist (supports prefixes like `"image/"`).
+
+| Parameter | Description |
+| --- | --- |
+| `types` | Allowed MIME types or prefixes. |
+
+**Returns:** This `MultipartLimits` for fluent chaining.
+
+#### `isContentTypeAllowed`
+
+```up
+func isContentTypeAllowed(ct: str) -> bool
+```
+
+Checks whether `ct` is allowed by `allowedContentTypes` (returns true when allowlist is empty).
+
+| Parameter | Description |
+| --- | --- |
+| `ct` | Part `Content-Type` string. |
+
+**Returns:** True if permitted.
+
+### `MultipartStreamParser`
+
+```up
+class MultipartStreamParser
+```
+
+Incremental streaming RFC 7578 `multipart/form-data` parser enforcing memory ceilings, file count/size limits, MIME allowlists, and filename sanitization.
+
+#### Fields
+
+| Field | Declaration |
+| --- | --- |
+| `boundary` | `boundary: str` |
+| `delim` | `delim: str` |
+| `limits` | `limits: MultipartLimits` |
+| `buffer` | `buffer: str` |
+| `totalBytes` | `totalBytes: int` |
+| `started` | `started: bool` |
+| `finished` | `finished: bool` |
+| `failed` | `failed: bool` |
+| `statusCode` | `statusCode: int` |
+| `error` | `error: str` |
+| `form` | `form: MultipartForm` |
+
+#### `init`
+
+```up
+func init(contentType: str, limits: MultipartLimits)
+```
+
+Initializes a streaming multipart parser from the request `Content-Type` header and `limits`.
+
+| Parameter | Description |
+| --- | --- |
+| `contentType` | Request `Content-Type` header containing `boundary=...`. |
+| `limits` | Security and size limits. |
+
+#### `fail`
+
+```up
+func fail(code: int, msg: str) -> bool
+```
+
+Marks the parser as failed with HTTP `code` and diagnostic `msg`.
+
+| Parameter | Description |
+| --- | --- |
+| `code` | HTTP status code (`400`, `413`, or `415`). |
+| `msg` | Error description. |
+
+#### `ingestPart`
+
+```up
+func ingestPart(rawPart: str) -> bool
+```
+
+Processes a single complete raw part slice extracted between boundaries.
+
+| Parameter | Description |
+| --- | --- |
+| `rawPart` | Raw header + body bytes of one multipart section. |
+
+**Returns:** True if valid and within all configured limits.
+
+#### `feed`
+
+```up
+func feed(chunk: str) -> bool
+```
+
+Feeds the next raw network chunk into the streaming parser, immediately enforcing memory/file/MIME limits.
+
+| Parameter | Description |
+| --- | --- |
+| `chunk` | Incoming body byte chunk. |
+
+**Returns:** True if streaming may continue, false on limit violation (`statusCode == 413/415/400`).
+
+#### `finish`
+
+```up
+func finish() -> MultipartForm
+```
+
+Finalizes parsing and returns the populated `MultipartForm` (`valid == true` when completed without error).
+
+**Returns:** Completed `MultipartForm`.
+
 ### `MultipartPart`
 
 ```up
@@ -336,6 +521,139 @@ Verifies a cookie signed with `signCookieValue` using constant-time MAC comparis
 | `secret` | Server signing secret key. |
 
 **Returns:** Original unsigned cookie value on success, or `""` when missing or tampered.
+
+### `cookieHexByte`
+
+```up
+func cookieHexByte(hexStr: str, offset: int) -> int
+```
+
+Converts a 2-char lowercase/uppercase hex byte pair in `hexStr` at `offset` into a byte value 0..255.
+
+| Parameter | Description |
+| --- | --- |
+| `hexStr` | Hexadecimal string. |
+| `offset` | Starting index of the 2-char hex pair. |
+
+**Returns:** Byte integer 0..255.
+
+### `cookieHexNib`
+
+```up
+func cookieHexNib(b: int) -> int
+```
+
+Converts an ASCII hex digit byte into 0..15.
+
+| Parameter | Description |
+| --- | --- |
+| `b` | ASCII byte code. |
+
+**Returns:** Nibble 0..15.
+
+### `cookieXorKeystream`
+
+```up
+func cookieXorKeystream(data: str, secret: str, nonceHex: str) -> str
+```
+
+Applies a keyed SHA-256 CTR stream cipher XOR over `data` using `(secret, nonceHex)`.
+
+| Parameter | Description |
+| --- | --- |
+| `data` | Input plaintext or ciphertext bytes. |
+| `secret` | Encryption secret key. |
+| `nonceHex` | Random per-cookie hex nonce. |
+
+**Returns:** Transformed output bytes of identical length.
+
+### `cookieBytesToHex`
+
+```up
+func cookieBytesToHex(raw: str) -> str
+```
+
+Encodes raw bytes as lowercase hexadecimal (binary-safe, immune to embedded NUL bytes).
+
+| Parameter | Description |
+| --- | --- |
+| `raw` | Raw byte string. |
+
+**Returns:** Lowercase hexadecimal string of length `2 * len(raw)`.
+
+### `cookieHexToBytes`
+
+```up
+func cookieHexToBytes(hexStr: str) -> str
+```
+
+Decodes a lowercase/uppercase hexadecimal string into raw bytes (binary-safe).
+
+| Parameter | Description |
+| --- | --- |
+| `hexStr` | Even-length hexadecimal string. |
+
+**Returns:** Decoded raw byte string.
+
+### `encryptCookieValue`
+
+```up
+func encryptCookieValue(val: str, secret: str) -> str
+```
+
+Encrypts and authenticates a cookie value (Encrypt-then-MAC: random nonce + HMAC-SHA256 CTR keystream + HMAC-SHA256 tag).
+
+| Parameter | Description |
+| --- | --- |
+| `val` | Plaintext cookie payload. |
+| `secret` | Server encryption secret key. |
+
+**Returns:** Authenticated opaque cookie token `v1.<nonce_hex>.<cipher_hex>.<mac_hex>`.
+
+### `decryptCookieValue`
+
+```up
+func decryptCookieValue(token: str, secret: str) -> str
+```
+
+Authenticates and decrypts a cookie produced by `encryptCookieValue` using constant-time MAC verification.
+
+| Parameter | Description |
+| --- | --- |
+| `token` | Encrypted cookie string (`v1.<nonce>.<cipher>.<mac>`). |
+| `secret` | Server encryption secret key. |
+
+**Returns:** Decrypted plaintext cookie value, or `""` if missing, malformed, or tampered.
+
+### `sanitizeFilename`
+
+```up
+func sanitizeFilename(raw: str) -> str
+```
+
+Sanitizes an untrusted uploaded filename against path traversal (`..`, `/`, `\`), NUL/control bytes, leading dots, and excessive length.
+
+| Parameter | Description |
+| --- | --- |
+| `raw` | Untrusted `filename` parameter from `Content-Disposition`. |
+
+**Returns:** Safe basename string (`"upload.bin"` when empty or entirely unsafe).
+
+### `parseMultipartFormStrict`
+
+```up
+func parseMultipartFormStrict(contentType: str, body: str, limits: MultipartLimits) -> MultipartStreamParser
+```
+
+Parses a complete `multipart/form-data` payload with strict security limits, MIME allowlisting, and filename sanitization.
+
+| Parameter | Description |
+| --- | --- |
+| `contentType` | Value of the request `Content-Type` header. |
+| `body` | Raw HTTP request body bytes. |
+| `limits` | Active `MultipartLimits` policy. |
+
+**Returns:** `MultipartStreamParser` holding the parsed `form`, `failed` flag, HTTP `statusCode` (`413`/`415`/`400`), and `error`.
 
 ### `parseFormUrlEncoded`
 

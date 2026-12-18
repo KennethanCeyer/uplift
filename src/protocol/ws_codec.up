@@ -1,0 +1,212 @@
+##! Low-level RFC 6455 WebSocket wire framing, client masking/unmasking, close status decoding, and JSON event serialization helpers.
+
+import crypto
+import net
+import json
+import jsonEscape from core.extensions
+
+## Decoded RFC 6455 Close control frame payload containing numeric status code and UTF-8 reason string.
+class WsCloseInfo {
+    code: int
+    reason: str
+    valid: bool
+
+    ## Initializes a decoded WebSocket close info record.
+    ## @param code RFC 6455 close status code (e.g. `1000`, `1001`, `1002`, `1009`).
+    ## @param reason Optional UTF-8 close reason string.
+    ## @param valid True when payload conforms to RFC 6455 Section 5.5.1.
+    func init(code: int, reason: str, valid: bool) {
+        this.code = code
+        this.reason = reason
+        this.valid = valid
+    }
+}
+
+## Computes the RFC 6455 `Sec-WebSocket-Accept` header value from a client `Sec-WebSocket-Key`.
+## @param clientKey Base64 nonce supplied by the client handshake.
+## @returns Base64-encoded SHA-1 digest of `clientKey + RFC 6455 GUID`.
+func wsComputeAcceptKeyImpl(clientKey: str) -> str {
+    guid = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
+    return crypto.sha1B64(clientKey.trim() + guid)
+}
+
+## Builds a complete RFC 6455 HTTP/1.1 `101 Switching Protocols` WebSocket handshake response.
+## @param clientKey Client `Sec-WebSocket-Key` header value.
+## @returns Wire-formatted HTTP 101 handshake response string.
+func wsHandshakeResponseImpl(clientKey: str) -> str {
+    acceptKey = wsComputeAcceptKeyImpl(clientKey)
+    return "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: " + acceptKey + "\r\n\r\n"
+}
+
+## Encodes a payload into an unmasked RFC 6455 server-to-client WebSocket frame.
+## @param opcode Numeric RFC 6455 opcode (0=Continuation, 1=Text, 2=Binary, 8=Close, 9=Ping, 10=Pong).
+## @param payload Payload bytes to frame.
+## @param fin True if this is the final fragment of a message.
+## @returns Wire-formatted WebSocket frame bytes.
+func wsEncodeFrameImpl(opcode: int, payload: str, fin: bool) -> str {
+    sb = StrBuf()
+    b0 = opcode & 15
+    if fin { b0 = b0 | 128 }
+    sb.appendByte(byte(b0))
+    n = len(payload)
+    if n < 126 {
+        sb.appendByte(byte(n))
+    } else if n <= 65535 {
+        sb.appendByte(byte(126))
+        sb.appendByte(byte((n >> 8) & 255))
+        sb.appendByte(byte(n & 255))
+    } else {
+        sb.appendByte(byte(127))
+        sb.appendByte(byte(0))
+        sb.appendByte(byte(0))
+        sb.appendByte(byte(0))
+        sb.appendByte(byte(0))
+        sb.appendByte(byte((n >> 24) & 255))
+        sb.appendByte(byte((n >> 16) & 255))
+        sb.appendByte(byte((n >> 8) & 255))
+        sb.appendByte(byte(n & 255))
+    }
+    if n > 0 { return sb.str() + payload }
+    return sb.str()
+}
+
+## Encodes a client-to-server masked RFC 6455 WebSocket frame using a 4-byte XOR masking key.
+## @param opcode Numeric RFC 6455 opcode (0=Continuation, 1=Text, 2=Binary, 8=Close, 9=Ping, 10=Pong).
+## @param payload Unmasked payload bytes to frame and mask.
+## @param fin True if this is the final fragment of a message.
+## @param maskKey4 4-byte masking key (defaults to deterministic non-zero key when shorter than 4 bytes).
+## @returns Wire-formatted masked RFC 6455 frame bytes.
+func wsEncodeMaskedFrame(opcode: int, payload: str, fin: bool, maskKey4: str) -> str {
+    mk = maskKey4
+    if len(mk) < 4 { mk = "uPlf" }
+    m0 = mk.byteAt(0) & 255
+    m1 = mk.byteAt(1) & 255
+    m2 = mk.byteAt(2) & 255
+    m3 = mk.byteAt(3) & 255
+    sb = StrBuf()
+    b0 = opcode & 15
+    if fin { b0 = b0 | 128 }
+    sb.appendByte(byte(b0))
+    n = len(payload)
+    if n < 126 {
+        sb.appendByte(byte(128 | n))
+    } else if n <= 65535 {
+        sb.appendByte(byte(128 | 126))
+        sb.appendByte(byte((n >> 8) & 255))
+        sb.appendByte(byte(n & 255))
+    } else {
+        sb.appendByte(byte(128 | 127))
+        sb.appendByte(byte(0))
+        sb.appendByte(byte(0))
+        sb.appendByte(byte(0))
+        sb.appendByte(byte(0))
+        sb.appendByte(byte((n >> 24) & 255))
+        sb.appendByte(byte((n >> 16) & 255))
+        sb.appendByte(byte((n >> 8) & 255))
+        sb.appendByte(byte(n & 255))
+    }
+    sb.appendByte(byte(m0))
+    sb.appendByte(byte(m1))
+    sb.appendByte(byte(m2))
+    sb.appendByte(byte(m3))
+    if n > 0 {
+        sp = payload.readN(0, n)
+        for i in range(n) {
+            r = i & 3
+            mb = m0
+            if r == 1 { mb = m1 }
+            else if r == 2 { mb = m2 }
+            else if r == 3 { mb = m3 }
+            sb.appendByte(byte((sp.byteAt(i) & 255) ^ mb))
+        }
+    }
+    return sb.str()
+}
+
+## Encodes a 2-byte big-endian RFC 6455 close code plus optional UTF-8 reason payload.
+## @param code Standard close status code (e.g. `1000`, `1002`, `1009`).
+## @param reason Optional short UTF-8 close reason.
+## @returns Raw close frame payload bytes.
+func wsEncodeClosePayload(code: int, reason: str) -> str {
+    if code <= 0 { return "" }
+    sb = StrBuf()
+    sb.appendByte(byte((code >> 8) & 255))
+    sb.appendByte(byte(code & 255))
+    if len(reason) > 0 { sb.append(reason) }
+    return sb.str()
+}
+
+## Decodes an RFC 6455 Close control frame payload into status code and UTF-8 reason.
+## @param payload Raw Close frame payload bytes.
+## @returns Decoded `WsCloseInfo` (`valid == false` on 1-byte truncated close payload or forbidden close codes).
+func wsDecodeClosePayload(payload: str) -> WsCloseInfo {
+    n = len(payload)
+    if n == 0 { return WsCloseInfo(1005, "", true) }
+    if n == 1 { return WsCloseInfo(1002, "", false) }
+    code = ((payload.byteAt(0) & 255) << 8) | (payload.byteAt(1) & 255)
+    reason = ""
+    if n > 2 { reason = payload.readN(2, n - 2).toStr() }
+    validCode = (code >= 1000 && code <= 1003) || (code >= 1007 && code <= 1011) || (code >= 3000 && code <= 4999)
+    return WsCloseInfo(code, reason, validCode)
+}
+
+## Serializes a `Map<str, str>` into a deterministic JSON object string for WebSocket payloads.
+## @param fields Map of string keys to string values.
+## @returns Compact JSON object string.
+func wsEncodeMapJsonImpl(fields: Map<str, str>) -> str {
+    obj = json.object()
+    ks = fields.keys()
+    ks.sort()
+    for i in range(len(ks)) {
+        k = ks[i]
+        obj.setStr(k, fields[k])
+    }
+    return obj.stringify()
+}
+
+## Serializes a `List<str>` into a JSON array string for WebSocket payloads.
+## @param items List of string elements.
+## @returns Compact JSON array string.
+func wsEncodeListJsonImpl(items: List<str>) -> str {
+    arr = json.array()
+    for i in range(len(items)) {
+        arr.pushStr(items[i])
+    }
+    return arr.stringify()
+}
+
+## Encodes a named real-time event envelope `{"event":"...","data":...}` where JSON objects/arrays embed directly and plain strings are JSON-escaped.
+## @param eventName Logical event name such as `chat.message`, `presence.join`, or `cursor.move`.
+## @param dataPayload Pre-encoded JSON object/array string or plain text payload.
+## @returns Wire-ready JSON envelope string.
+func wsEncodeEventJsonImpl(eventName: str, dataPayload: str) -> str {
+    trimmed = dataPayload.trim()
+    isStructured = len(trimmed) >= 2 && ((trimmed.startsWith("{") && trimmed.endsWith("}")) || (trimmed.startsWith("[") && trimmed.endsWith("]")))
+    if isStructured {
+        return "{\"event\":\"" + eventName.jsonEscape() + "\",\"data\":" + trimmed + "}"
+    }
+    return "{\"event\":\"" + eventName.jsonEscape() + "\",\"data\":\"" + dataPayload.jsonEscape() + "\"}"
+}
+
+## Helper checking whether `id` appears in `items`.
+## @param items Target list of string identifiers.
+## @param id Identifier to search for.
+## @returns True if `id` is present.
+func wsListContains(items: List<str>, id: str) -> bool {
+    for i in range(len(items)) {
+        if items[i] == id { return true }
+    }
+    return false
+}
+
+## Helper returning a new list with all occurrences of `target` removed.
+## @param items Source string list.
+## @param target Element to remove.
+## @returns Filtered list without `target`.
+func wsListWithout(items: List<str>, target: str) -> List<str> {
+    out = List<str>()
+    for i in range(len(items)) {
+        if items[i] != target { out.push(items[i]) }
+    }
+    return out
+}

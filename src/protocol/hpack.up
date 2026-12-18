@@ -1,0 +1,300 @@
+##! RFC 7541 HPACK header compression engine: Appendix A static table, Appendix B Huffman decoder, dynamic table byte-size tracking and FIFO eviction, and request/response block codecs.
+
+## Returns the RFC 7541 Section 4.1 dynamic table entry byte size (`len(name) + len(value) + 32`).
+## @param name Header field name.
+## @param value Header field value.
+## @returns Entry byte cost including the 32-byte RFC 7541 overhead.
+func hpackEntryBytes(name: str, value: str) -> int {
+    return len(name) + len(value) + 32
+}
+
+## Computes the total current RFC 7541 byte size of all entries in the dynamic table.
+## @param dynNames Dynamic table names (newest at index 0).
+## @param dynVals Dynamic table values (newest at index 0).
+## @returns Total table size in bytes.
+func hpackDynamicByteSize(dynNames: List<str>, dynVals: List<str>) -> int {
+    total = 0
+    for i in range(len(dynNames)) {
+        total += hpackEntryBytes(dynNames[i], dynVals[i])
+    }
+    return total
+}
+
+## Evicts oldest entries from the tail of the dynamic table until total byte size is `<= maxBytes`.
+## @param dynNames Dynamic table names (newest at index 0).
+## @param dynVals Dynamic table values (newest at index 0).
+## @param maxBytes Target maximum table size in bytes.
+func hpackDynamicEvictTo(dynNames: List<str>, dynVals: List<str>, maxBytes: int) -> nil {
+    lim = maxBytes
+    if lim <= 0 {
+        dynNames.clear()
+        dynVals.clear()
+        return
+    }
+    keptN = List<str>()
+    keptV = List<str>()
+    used = 0
+    for i in range(len(dynNames)) {
+        sz = hpackEntryBytes(dynNames[i], dynVals[i])
+        if used + sz > lim { break }
+        keptN.push(dynNames[i])
+        keptV.push(dynVals[i])
+        used += sz
+    }
+    if len(keptN) == len(dynNames) { return }
+    dynNames.clear()
+    dynVals.clear()
+    for i in range(len(keptN)) {
+        dynNames.push(keptN[i])
+        dynVals.push(keptV[i])
+    }
+}
+
+## Prepends `(name, value)` into the HPACK dynamic table obeying RFC 7541 Section 4.4 byte-size eviction against `maxBytes`.
+## @param dynNames Dynamic table names list.
+## @param dynVals Dynamic table values list.
+## @param name Header field name.
+## @param value Header field value.
+## @param maxBytes Active dynamic table byte limit (e.g. `4096`).
+func hpackDynamicInsertSized(dynNames: List<str>, dynVals: List<str>, name: str, value: str, maxBytes: int) -> nil {
+    entrySz = hpackEntryBytes(name, value)
+    if maxBytes <= 0 || entrySz > maxBytes {
+        # RFC 7541 Section 4.4: entry larger than max size empties the dynamic table
+        dynNames.clear()
+        dynVals.clear()
+        return
+    }
+    newNames = List<str>()
+    newVals = List<str>()
+    newNames.push(name)
+    newVals.push(value)
+    used = entrySz
+    for i in range(len(dynNames)) {
+        sz = hpackEntryBytes(dynNames[i], dynVals[i])
+        if used + sz > maxBytes { break }
+        newNames.push(dynNames[i])
+        newVals.push(dynVals[i])
+        used += sz
+    }
+    dynNames.clear()
+    dynVals.clear()
+    for i in range(len(newNames)) {
+        dynNames.push(newNames[i])
+        dynVals.push(newVals[i])
+    }
+}
+
+## Returns the RFC 7541 Appendix B Huffman code bit-pattern for printable/common ASCII byte `sym` (`-1` if unmapped).
+## @param sym ASCII byte value 0..127.
+## @returns Right-aligned Huffman code bits or -1.
+func hpackHuffCodeImpl(sym: int) -> int {
+    if sym == 9 { return 16777210 }
+    if sym < 32 || sym > 126 { return -1 }
+    codes = [
+        20, 1016, 1017, 4090, 8185, 21, 248, 2042, 1018, 1019,
+        249, 2043, 250, 22, 23, 24, 0, 1, 2, 25,
+        26, 27, 28, 29, 30, 31, 92, 251, 32764, 32,
+        4091, 1020, 8186, 33, 93, 94, 95, 96, 97, 98,
+        99, 100, 101, 102, 103, 104, 105, 106, 107, 108,
+        109, 110, 111, 112, 113, 114, 252, 115, 253, 8187,
+        524272, 8188, 16380, 34, 32765, 3, 35, 4, 36, 5,
+        37, 38, 39, 6, 116, 117, 40, 41, 42, 7,
+        43, 118, 44, 8, 9, 45, 119, 120, 121, 122,
+        123, 32766, 2044, 16381, 8189
+    ]
+    return codes[sym - 32]
+}
+
+## Returns the RFC 7541 Appendix B Huffman code bit-length for ASCII byte `sym` (`0` if unmapped).
+## @param sym ASCII byte value 0..127.
+## @returns Code bit-length (5..24) or 0.
+func hpackHuffLenImpl(sym: int) -> int {
+    if sym == 9 { return 24 }
+    if sym < 32 || sym > 126 { return 0 }
+    lens = [
+        6, 10, 10, 12, 13, 6, 8, 11, 10, 10,
+        8, 11, 8, 6, 6, 6, 5, 5, 5, 6,
+        6, 6, 6, 6, 6, 6, 7, 8, 15, 6,
+        12, 10, 13, 6, 7, 7, 7, 7, 7, 7,
+        7, 7, 7, 7, 7, 7, 7, 7, 7, 7,
+        7, 7, 7, 7, 7, 7, 8, 7, 8, 13,
+        19, 13, 14, 6, 15, 5, 6, 5, 6, 5,
+        6, 6, 6, 5, 7, 7, 6, 6, 6, 5,
+        6, 7, 6, 5, 5, 6, 7, 7, 7, 7,
+        7, 15, 11, 14, 13
+    ]
+    return lens[sym - 32]
+}
+
+## Decodes an RFC 7541 Appendix B Huffman-encoded byte string (used by HTTP/2 HPACK and HTTP/3 QPACK).
+## @param raw Huffman-encoded bytes.
+## @returns Decoded ASCII/UTF-8 string.
+func hpackDecodeHuffmanImpl(raw: str) -> str {
+    sb = StrBuf()
+    acc = 0
+    bits = 0
+    for i in range(len(raw)) {
+        b = raw.byteAt(i) & 255
+        for sh in [7, 6, 5, 4, 3, 2, 1, 0] {
+            acc = (acc << 1) | ((b >> sh) & 1)
+            bits += 1
+            if bits >= 5 {
+                matched = -1
+                for sym in range(32, 127) {
+                    if hpackHuffLenImpl(sym) == bits && hpackHuffCodeImpl(sym) == acc {
+                        matched = sym
+                        break
+                    }
+                }
+                if matched < 0 && bits == 24 && acc == 16777210 { matched = 9 }
+                if matched >= 0 {
+                    sb.appendByte(byte(matched))
+                    acc = 0
+                    bits = 0
+                } else if bits > 24 {
+                    return sb.str()
+                }
+            }
+        }
+    }
+    return sb.str()
+}
+
+## Looks up the name of an RFC 7541 Appendix A static table entry (1..61).
+## @param idx 1-based HPACK static table index.
+## @returns Lowercase header name or `""` if out of range.
+func hpackStaticName(idx: int) -> str {
+    if idx < 1 || idx > 61 { return "" }
+    names = [
+        ":authority", ":method", ":method", ":path", ":path", ":scheme", ":scheme",
+        ":status", ":status", ":status", ":status", ":status", ":status", ":status",
+        "accept-charset", "accept-encoding", "accept-language", "accept-ranges", "accept",
+        "access-control-allow-origin", "age", "allow", "authorization", "cache-control",
+        "content-disposition", "content-encoding", "content-language", "content-length",
+        "content-location", "content-range", "content-type", "cookie", "date", "etag",
+        "expect", "expires", "from", "host", "if-match", "if-modified-since",
+        "if-none-match", "if-range", "if-unmodified-since", "last-modified", "link",
+        "location", "max-forwards", "proxy-authenticate", "proxy-authorization", "range",
+        "referer", "refresh", "retry-after", "server", "set-cookie",
+        "strict-transport-security", "transfer-encoding", "user-agent", "vary", "via",
+        "www-authenticate"
+    ]
+    return names[idx - 1]
+}
+
+## Looks up the default value of an RFC 7541 Appendix A static table entry (1..61).
+## @param idx 1-based HPACK static table index.
+## @returns Preset static value (empty for name-only entries).
+func hpackStaticValue(idx: int) -> str {
+    if idx == 2 { return "GET" }
+    if idx == 3 { return "POST" }
+    if idx == 4 { return "/" }
+    if idx == 5 { return "/index.html" }
+    if idx == 6 { return "http" }
+    if idx == 7 { return "https" }
+    if idx == 8 { return "200" }
+    if idx == 9 { return "204" }
+    if idx == 10 { return "206" }
+    if idx == 11 { return "304" }
+    if idx == 12 { return "400" }
+    if idx == 13 { return "404" }
+    if idx == 14 { return "500" }
+    if idx == 16 { return "gzip, deflate" }
+    return ""
+}
+
+## Encodes an RFC 7541 N-bit prefix integer into `sb`.
+## @param sb Destination StrBuf.
+## @param prefixMask High-bit tag pattern for the first byte.
+## @param prefixBits Number of prefix bits (4..8).
+## @param value Non-negative integer to encode.
+func hpackPutIntImpl(sb: StrBuf, prefixMask: int, prefixBits: int, value: int) -> nil {
+    maxPre = (1 << prefixBits) - 1
+    if value < maxPre {
+        sb.appendByte(byte(prefixMask | value))
+        return
+    }
+    sb.appendByte(byte(prefixMask | maxPre))
+    rem = value - maxPre
+    while rem >= 128 {
+        sb.appendByte(byte((rem & 127) | 128))
+        rem = rem >> 7
+    }
+    sb.appendByte(byte(rem & 127))
+}
+
+## Encodes a raw (non-Huffman) RFC 7541 length-prefixed string literal into `sb`.
+## @param sb Destination StrBuf.
+## @param s String value to encode.
+func hpackPutStrImpl(sb: StrBuf, s: str) -> nil {
+    hpackPutIntImpl(sb, 0, 7, len(s))
+    for i in range(len(s)) {
+        sb.appendByte(byte(s.byteAt(i) & 255))
+    }
+}
+
+## Encodes an RFC 7541 Section 6.3 Dynamic Table Size Update instruction (`001xxxxx`).
+## @param newMaxSize New maximum dynamic table size in bytes.
+## @returns Wire-encoded HPACK size update bytes.
+func hpackEncodeTableSizeUpdate(newMaxSize: int) -> str {
+    sb = StrBuf()
+    hpackPutIntImpl(sb, 32, 5, newMaxSize)
+    return sb.str()
+}
+
+## Decodes an RFC 7541 N-bit prefix integer starting at `offset`, returning `[value, nextOffset]`.
+## @param buf HPACK encoded block.
+## @param offset Starting byte index.
+## @param prefixBits Number of prefix bits (4..8).
+## @returns Two-element list `[decodedValue, nextOffset]`.
+func hpackReadIntImpl(buf: str, offset: int, prefixBits: int) -> List<int> {
+    out = List<int>()
+    n = len(buf)
+    if offset >= n {
+        out.push(0)
+        out.push(n)
+        return out
+    }
+    maxPre = (1 << prefixBits) - 1
+    val = (buf.byteAt(offset) & 255) & maxPre
+    pos = offset + 1
+    if val < maxPre {
+        out.push(val)
+        out.push(pos)
+        return out
+    }
+    m = 0
+    while pos < n {
+        b = buf.byteAt(pos) & 255
+        pos += 1
+        val = val + ((b & 127) << m)
+        m += 7
+        if (b & 128) == 0 { break }
+    }
+    out.push(val)
+    out.push(pos)
+    return out
+}
+
+## Decodes an RFC 7541 string literal (raw or Huffman-coded) starting at `posBox[0]` and advances `posBox[0]`.
+## @param buf HPACK encoded block.
+## @param posBox Single-element mutable list holding current byte cursor.
+## @returns Decoded string value.
+func hpackReadStrImpl(buf: str, posBox: List<int>) -> str {
+    pos = posBox[0]
+    n = len(buf)
+    if pos >= n { return "" }
+    isHuff = ((buf.byteAt(pos) & 255) & 128) != 0
+    ri = hpackReadIntImpl(buf, pos, 7)
+    slen = ri[0]
+    start = ri[1]
+    if start + slen > n {
+        posBox[0] = n
+        return ""
+    }
+    raw = ""
+    if slen > 0 { raw = buf.readN(start, slen).toStr() }
+    posBox[0] = start + slen
+    if isHuff { return hpackDecodeHuffmanImpl(raw) }
+    return raw
+}

@@ -414,6 +414,110 @@ Validates double-submit CSRF protection by matching the request header token aga
 
 **Returns:** True if the method is safe or the cookie and header tokens are non-empty and equal.
 
+### `generateSynchronizerCsrfToken`
+
+```up
+func generateSynchronizerCsrfToken(sessionId: str, secret: str) -> str
+```
+
+Generates a stateless HMAC-SHA256 CSRF Synchronizer token bound to `sessionId` (`<nonce>.<hmac_hex>`).
+
+| Parameter | Description |
+| --- | --- |
+| `sessionId` | Authenticated session identifier. |
+| `secret` | Server CSRF signing secret. |
+
+**Returns:** Signed synchronizer token string.
+
+### `verifySynchronizerCsrfToken`
+
+```up
+func verifySynchronizerCsrfToken(token: str, sessionId: str, secret: str) -> bool
+```
+
+Verifies a CSRF Synchronizer token against `sessionId` and `secret` using constant-time MAC comparison.
+
+| Parameter | Description |
+| --- | --- |
+| `token` | Candidate synchronizer token (`<nonce>.<hmac_hex>`). |
+| `sessionId` | Active session identifier bound to the request. |
+| `secret` | Server CSRF signing secret. |
+
+**Returns:** True if the token is well-formed and authentic for `sessionId`.
+
+### `computeStrongEtag`
+
+```up
+func computeStrongEtag(body: str) -> str
+```
+
+Computes a strong SHA-256 based RFC 9110 `ETag` (`"<16-hex>"`) for `body`.
+
+| Parameter | Description |
+| --- | --- |
+| `body` | Response body bytes. |
+
+**Returns:** Quoted strong ETag string.
+
+### `computeWeakEtag`
+
+```up
+func computeWeakEtag(body: str) -> str
+```
+
+Computes a weak SHA-256 based RFC 9110 `ETag` (`W/"<len>-<12-hex>"`) for `body`.
+
+| Parameter | Description |
+| --- | --- |
+| `body` | Response body bytes. |
+
+**Returns:** Quoted weak ETag string.
+
+### `normalizeWeakTag`
+
+```up
+func normalizeWeakTag(tag: str) -> str
+```
+
+Strips optional weak validator prefix (`W/`) for RFC 9110 Section 8.8.3.2 weak ETag comparison.
+
+| Parameter | Description |
+| --- | --- |
+| `tag` | Raw ETag token. |
+
+**Returns:** Normalized quoted entity tag string.
+
+### `etagMatchesIfNoneMatch`
+
+```up
+func etagMatchesIfNoneMatch(ifNoneMatch: str, etag: str) -> bool
+```
+
+Checks whether an incoming HTTP `If-None-Match` header matches `etag` per RFC 9110 weak comparison rules (including `*` and comma lists).
+
+| Parameter | Description |
+| --- | --- |
+| `ifNoneMatch` | Raw `If-None-Match` request header value. |
+| `etag` | Current representation's `ETag` header value. |
+
+**Returns:** True if the client's cached copy matches `etag`.
+
+### `applyEtagCache`
+
+```up
+func applyEtagCache(req: HttpRequest, res: HttpResponse, weak: bool) -> bool
+```
+
+Computes and attaches an `ETag` header on cacheable `GET`/`HEAD` 200 responses and converts matching `If-None-Match` requests into `304 Not Modified`.
+
+| Parameter | Description |
+| --- | --- |
+| `req` | Parsed HTTP request. |
+| `res` | Outbound `HttpResponse` builder. |
+| `weak` | True to emit a weak `W/"..."` ETag, false for strong `"..."` ETag. |
+
+**Returns:** True if the response was converted to `304 Not Modified`.
+
 ### `resolveClientIp`
 
 ```up

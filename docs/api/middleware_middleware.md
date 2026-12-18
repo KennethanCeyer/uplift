@@ -64,6 +64,193 @@ Returns the remaining request quota for `clientKey` in the current window.
 
 **Returns:** Remaining allowed requests (`>= 0`).
 
+#### `retryAfterSeconds`
+
+```up
+func retryAfterSeconds() -> int
+```
+
+Returns the RFC 9110 `Retry-After` delay in whole seconds (`>= 1`) until the active window resets.
+
+**Returns:** Seconds until next quota replenishment.
+
+### `TokenBucketRateLimiter`
+
+```up
+class TokenBucketRateLimiter
+```
+
+Token-bucket per-client rate limiter allowing smooth burst absorption with continuous millisecond-precision token refill.
+
+#### Fields
+
+| Field | Declaration |
+| --- | --- |
+| `capacity` | `capacity: int` |
+| `refillPerSec` | `refillPerSec: int` |
+| `tokensMilli` | `tokensMilli: Map<str,int>` |
+| `lastRefillMs` | `lastRefillMs: Map<str,int>` |
+
+#### `init`
+
+```up
+func init(capacity: int, refillPerSec: int)
+```
+
+Initializes a token-bucket rate limiter.
+
+| Parameter | Description |
+| --- | --- |
+| `capacity` | Maximum burst capacity in tokens. |
+| `refillPerSec` | Sustained token refill rate per second (`>= 1`). |
+
+#### `refill`
+
+```up
+func refill(clientKey: str) -> int
+```
+
+Refills `clientKey`'s bucket according to elapsed milliseconds and returns current milli-tokens.
+
+| Parameter | Description |
+| --- | --- |
+| `clientKey` | Client identifier. |
+
+**Returns:** Updated milli-token count (`1000` == 1 full token).
+
+#### `allow`
+
+```up
+func allow(clientKey: str) -> bool
+```
+
+Attempts to consume 1 token for `clientKey`.
+
+| Parameter | Description |
+| --- | --- |
+| `clientKey` | Client identifier (IP address, API key, user ID). |
+
+**Returns:** True if a token was consumed, false if the bucket is empty.
+
+#### `remaining`
+
+```up
+func remaining(clientKey: str) -> int
+```
+
+Returns the whole-token quota currently available for `clientKey`.
+
+| Parameter | Description |
+| --- | --- |
+| `clientKey` | Client identifier. |
+
+**Returns:** Available integer tokens (`>= 0`).
+
+#### `retryAfterSeconds`
+
+```up
+func retryAfterSeconds(clientKey: str) -> int
+```
+
+Returns whole seconds (`>= 1`) until at least 1 token will be available for `clientKey`.
+
+| Parameter | Description |
+| --- | --- |
+| `clientKey` | Client identifier. |
+
+**Returns:** Recommended `Retry-After` seconds.
+
+### `SlidingWindowRateLimiter`
+
+```up
+class SlidingWindowRateLimiter
+```
+
+Sliding-window counter rate limiter weighting the prior window and current window to eliminate fixed-window boundary bursts.
+
+#### Fields
+
+| Field | Declaration |
+| --- | --- |
+| `maxRequests` | `maxRequests: int` |
+| `windowMs` | `windowMs: int` |
+| `curWindowStartMs` | `curWindowStartMs: int` |
+| `prevCounts` | `prevCounts: Map<str,int>` |
+| `curCounts` | `curCounts: Map<str,int>` |
+
+#### `init`
+
+```up
+func init(maxRequests: int, windowMs: int)
+```
+
+Initializes a sliding-window counter rate limiter.
+
+| Parameter | Description |
+| --- | --- |
+| `maxRequests` | Maximum weighted requests permitted per `windowMs`. |
+| `windowMs` | Window duration in milliseconds. |
+
+#### `rollWindow`
+
+```up
+func rollWindow()
+```
+
+Advances the sliding window boundary if `now` crossed one or more windows.
+
+#### `weightedCountMilli`
+
+```up
+func weightedCountMilli(clientKey: str) -> int
+```
+
+Computes the weighted sliding-window request count for `clientKey` (scaled by 1000 for integer precision).
+
+| Parameter | Description |
+| --- | --- |
+| `clientKey` | Client identifier. |
+
+**Returns:** Weighted request count * 1000.
+
+#### `allow`
+
+```up
+func allow(clientKey: str) -> bool
+```
+
+Checks and consumes one quota unit for `clientKey` using sliding-window weighting.
+
+| Parameter | Description |
+| --- | --- |
+| `clientKey` | Client identifier. |
+
+**Returns:** True if allowed, false if rate-limited.
+
+#### `remaining`
+
+```up
+func remaining(clientKey: str) -> int
+```
+
+Returns the estimated remaining quota for `clientKey`.
+
+| Parameter | Description |
+| --- | --- |
+| `clientKey` | Client identifier. |
+
+**Returns:** Remaining integer requests (`>= 0`).
+
+#### `retryAfterSeconds`
+
+```up
+func retryAfterSeconds() -> int
+```
+
+Returns recommended `Retry-After` seconds (`>= 1`) until the active sliding window advances.
+
+**Returns:** Delay in seconds.
+
 ### `MiddlewareContext`
 
 ```up
@@ -135,7 +322,12 @@ Composable HTTP middleware pipeline enforcing security, CORS, CSRF, compression,
 | `trustProxy` | `trustProxy: bool` |
 | `maxBodyBytes` | `maxBodyBytes: int` |
 | `enableRateLimit` | `enableRateLimit: bool` |
+| `rateLimitMode` | `rateLimitMode: int` |
 | `limiter` | `limiter: RateLimiter` |
+| `tokenLimiter` | `tokenLimiter: TokenBucketRateLimiter` |
+| `slidingLimiter` | `slidingLimiter: SlidingWindowRateLimiter` |
+| `enableEtag` | `enableEtag: bool` |
+| `etagWeak` | `etagWeak: bool` |
 | `excludedPaths` | `excludedPaths: List<str>` |
 | `extraHeaderKeys` | `extraHeaderKeys: List<str>` |
 | `extraHeaderVals` | `extraHeaderVals: List<str>` |
@@ -251,6 +443,50 @@ Enables fixed-window rate limiting across client keys.
 
 **Returns:** This MiddlewarePipeline for fluent configuration.
 
+#### `withTokenBucketRateLimit`
+
+```up
+func withTokenBucketRateLimit(capacity: int, refillPerSec: int) -> MiddlewarePipeline
+```
+
+Enables token-bucket rate limiting with burst absorption and continuous token refill.
+
+| Parameter | Description |
+| --- | --- |
+| `capacity` | Maximum burst capacity in tokens. |
+| `refillPerSec` | Sustained token refill rate per second. |
+
+**Returns:** This MiddlewarePipeline for fluent configuration.
+
+#### `withSlidingWindowRateLimit`
+
+```up
+func withSlidingWindowRateLimit(maxRequests: int, windowMs: int) -> MiddlewarePipeline
+```
+
+Enables sliding-window counter rate limiting to eliminate fixed-window boundary bursts.
+
+| Parameter | Description |
+| --- | --- |
+| `maxRequests` | Maximum weighted requests per window. |
+| `windowMs` | Window duration in milliseconds. |
+
+**Returns:** This MiddlewarePipeline for fluent configuration.
+
+#### `withEtag`
+
+```up
+func withEtag(weak: bool) -> MiddlewarePipeline
+```
+
+Enables automatic `ETag` generation and `If-None-Match` -> `304 Not Modified` conditional caching on `GET`/`HEAD` responses.
+
+| Parameter | Description |
+| --- | --- |
+| `weak` | True to generate weak `W/"..."` ETags, false for strong `"..."` ETags. |
+
+**Returns:** This MiddlewarePipeline for fluent configuration.
+
 #### `withMaxBodyBytes`
 
 ```up
@@ -336,7 +572,7 @@ Executes all pre-handler middleware checks (request ID, security headers, CORS p
 func runAfter(ctx: MiddlewareContext, bytesSent: int) -> RequestRecord
 ```
 
-Applies optional response compression and records structured request completion telemetry and latency in microseconds.
+Applies optional ETag/304 conditional caching, response compression, and records structured request completion telemetry and latency in microseconds.
 
 | Parameter | Description |
 | --- | --- |

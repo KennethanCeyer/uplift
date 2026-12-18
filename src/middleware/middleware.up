@@ -7,7 +7,7 @@ import jsonEscape, slowest, errorPaths from core.extensions
 import HttpRequest from protocol.http_parser
 import HttpResponse from protocol.http_codec
 import compressHttpResponse from protocol.compression
-import CorsConfig, SecurityHeadersConfig, corsForOrigin, applyCors, applySecurityHeaders, verifyCsrfRequest, resolveClientIp from middleware.web_security
+import CorsConfig, SecurityHeadersConfig, corsForOrigin, applyCors, applySecurityHeaders, verifyCsrfRequest, resolveClientIp, applyEtagCache from middleware.web_security
 
 ## Fixed-window per-client rate limiter for abuse protection and backpressure.
 class RateLimiter {
@@ -51,6 +51,178 @@ class RateLimiter {
         rem = this.maxRequests - cur
         if rem < 0 { return 0 }
         return rem
+    }
+
+    ## Returns the RFC 9110 `Retry-After` delay in whole seconds (`>= 1`) until the active window resets.
+    ## @returns Seconds until next quota replenishment.
+    func retryAfterSeconds() -> int {
+        elapsed = time.nowMs() - this.windowStartMs
+        remMs = this.windowMs - elapsed
+        if remMs <= 0 { return 1 }
+        secs = (remMs + 999) / 1000
+        if secs < 1 { return 1 }
+        return secs
+    }
+}
+
+## Token-bucket per-client rate limiter allowing smooth burst absorption with continuous millisecond-precision token refill.
+class TokenBucketRateLimiter {
+    capacity: int
+    refillPerSec: int
+    tokensMilli: Map<str, int>
+    lastRefillMs: Map<str, int>
+
+    ## Initializes a token-bucket rate limiter.
+    ## @param capacity Maximum burst capacity in tokens.
+    ## @param refillPerSec Sustained token refill rate per second (`>= 1`).
+    func init(capacity: int, refillPerSec: int) {
+        this.capacity = capacity
+        if this.capacity < 1 { this.capacity = 1 }
+        this.refillPerSec = refillPerSec
+        if this.refillPerSec < 1 { this.refillPerSec = 1 }
+        this.tokensMilli = Map<str, int>()
+        this.lastRefillMs = Map<str, int>()
+    }
+
+    ## Refills `clientKey`'s bucket according to elapsed milliseconds and returns current milli-tokens.
+    ## @param clientKey Client identifier.
+    ## @returns Updated milli-token count (`1000` == 1 full token).
+    func refill(clientKey: str) -> int {
+        now = time.nowMs()
+        capMilli = this.capacity * 1000
+        if !this.tokensMilli.has(clientKey) {
+            this.tokensMilli[clientKey] = capMilli
+            this.lastRefillMs[clientKey] = now
+            return capMilli
+        }
+        cur = this.tokensMilli[clientKey]
+        prev = this.lastRefillMs[clientKey]
+        dt = now - prev
+        if dt > 0 {
+            added = dt * this.refillPerSec
+            cur = cur + added
+            if cur > capMilli { cur = capMilli }
+            this.tokensMilli[clientKey] = cur
+            this.lastRefillMs[clientKey] = now
+        }
+        return cur
+    }
+
+    ## Attempts to consume 1 token for `clientKey`.
+    ## @param clientKey Client identifier (IP address, API key, user ID).
+    ## @returns True if a token was consumed, false if the bucket is empty.
+    func allow(clientKey: str) -> bool {
+        cur = this.refill(clientKey)
+        if cur < 1000 { return false }
+        this.tokensMilli[clientKey] = cur - 1000
+        return true
+    }
+
+    ## Returns the whole-token quota currently available for `clientKey`.
+    ## @param clientKey Client identifier.
+    ## @returns Available integer tokens (`>= 0`).
+    func remaining(clientKey: str) -> int {
+        cur = this.refill(clientKey)
+        return cur / 1000
+    }
+
+    ## Returns whole seconds (`>= 1`) until at least 1 token will be available for `clientKey`.
+    ## @param clientKey Client identifier.
+    ## @returns Recommended `Retry-After` seconds.
+    func retryAfterSeconds(clientKey: str) -> int {
+        cur = this.refill(clientKey)
+        if cur >= 1000 { return 0 }
+        deficit = 1000 - cur
+        msNeeded = (deficit + this.refillPerSec - 1) / this.refillPerSec
+        secs = (msNeeded + 999) / 1000
+        if secs < 1 { return 1 }
+        return secs
+    }
+}
+
+## Sliding-window counter rate limiter weighting the prior window and current window to eliminate fixed-window boundary bursts.
+class SlidingWindowRateLimiter {
+    maxRequests: int
+    windowMs: int
+    curWindowStartMs: int
+    prevCounts: Map<str, int>
+    curCounts: Map<str, int>
+
+    ## Initializes a sliding-window counter rate limiter.
+    ## @param maxRequests Maximum weighted requests permitted per `windowMs`.
+    ## @param windowMs Window duration in milliseconds.
+    func init(maxRequests: int, windowMs: int) {
+        this.maxRequests = maxRequests
+        if this.maxRequests < 1 { this.maxRequests = 1 }
+        this.windowMs = windowMs
+        if this.windowMs < 1 { this.windowMs = 1000 }
+        this.curWindowStartMs = time.nowMs()
+        this.prevCounts = Map<str, int>()
+        this.curCounts = Map<str, int>()
+    }
+
+    ## Advances the sliding window boundary if `now` crossed one or more windows.
+    func rollWindow() -> nil {
+        now = time.nowMs()
+        elapsed = now - this.curWindowStartMs
+        if elapsed >= this.windowMs * 2 {
+            this.prevCounts = Map<str, int>()
+            this.curCounts = Map<str, int>()
+            this.curWindowStartMs = now
+        } else if elapsed >= this.windowMs {
+            this.prevCounts = this.curCounts
+            this.curCounts = Map<str, int>()
+            this.curWindowStartMs = this.curWindowStartMs + this.windowMs
+        }
+    }
+
+    ## Computes the weighted sliding-window request count for `clientKey` (scaled by 1000 for integer precision).
+    ## @param clientKey Client identifier.
+    ## @returns Weighted request count * 1000.
+    func weightedCountMilli(clientKey: str) -> int {
+        this.rollWindow()
+        elapsed = time.nowMs() - this.curWindowStartMs
+        if elapsed < 0 { elapsed = 0 }
+        if elapsed > this.windowMs { elapsed = this.windowMs }
+        prevWeightMilli = ((this.windowMs - elapsed) * 1000) / this.windowMs
+        prevC = 0
+        if this.prevCounts.has(clientKey) { prevC = this.prevCounts[clientKey] }
+        curC = 0
+        if this.curCounts.has(clientKey) { curC = this.curCounts[clientKey] }
+        return (prevC * prevWeightMilli) + (curC * 1000)
+    }
+
+    ## Checks and consumes one quota unit for `clientKey` using sliding-window weighting.
+    ## @param clientKey Client identifier.
+    ## @returns True if allowed, false if rate-limited.
+    func allow(clientKey: str) -> bool {
+        wm = this.weightedCountMilli(clientKey)
+        if wm + 1000 > this.maxRequests * 1000 { return false }
+        curC = 0
+        if this.curCounts.has(clientKey) { curC = this.curCounts[clientKey] }
+        this.curCounts[clientKey] = curC + 1
+        return true
+    }
+
+    ## Returns the estimated remaining quota for `clientKey`.
+    ## @param clientKey Client identifier.
+    ## @returns Remaining integer requests (`>= 0`).
+    func remaining(clientKey: str) -> int {
+        wm = this.weightedCountMilli(clientKey)
+        rem = this.maxRequests - ((wm + 999) / 1000)
+        if rem < 0 { return 0 }
+        return rem
+    }
+
+    ## Returns recommended `Retry-After` seconds (`>= 1`) until the active sliding window advances.
+    ## @returns Delay in seconds.
+    func retryAfterSeconds() -> int {
+        elapsed = time.nowMs() - this.curWindowStartMs
+        remMs = this.windowMs - elapsed
+        if remMs <= 0 { return 1 }
+        secs = (remMs + 999) / 1000
+        if secs < 1 { return 1 }
+        return secs
     }
 }
 
@@ -99,7 +271,12 @@ class MiddlewarePipeline {
     trustProxy: bool
     maxBodyBytes: int
     enableRateLimit: bool
+    rateLimitMode: int
     limiter: RateLimiter
+    tokenLimiter: TokenBucketRateLimiter
+    slidingLimiter: SlidingWindowRateLimiter
+    enableEtag: bool
+    etagWeak: bool
     excludedPaths: List<str>
     extraHeaderKeys: List<str>
     extraHeaderVals: List<str>
@@ -125,7 +302,12 @@ class MiddlewarePipeline {
         this.trustProxy = false
         this.maxBodyBytes = 1048576
         this.enableRateLimit = false
+        this.rateLimitMode = 0
         this.limiter = RateLimiter(1000, 1000)
+        this.tokenLimiter = TokenBucketRateLimiter(1000, 1000)
+        this.slidingLimiter = SlidingWindowRateLimiter(1000, 1000)
+        this.enableEtag = false
+        this.etagWeak = true
         this.excludedPaths = List<str>()
         this.extraHeaderKeys = List<str>()
         this.extraHeaderVals = List<str>()
@@ -196,7 +378,39 @@ class MiddlewarePipeline {
     ## @returns This MiddlewarePipeline for fluent configuration.
     func withRateLimit(maxRequests: int, windowMs: int) -> MiddlewarePipeline {
         this.enableRateLimit = true
+        this.rateLimitMode = 0
         this.limiter = RateLimiter(maxRequests, windowMs)
+        return this
+    }
+
+    ## Enables token-bucket rate limiting with burst absorption and continuous token refill.
+    ## @param capacity Maximum burst capacity in tokens.
+    ## @param refillPerSec Sustained token refill rate per second.
+    ## @returns This MiddlewarePipeline for fluent configuration.
+    func withTokenBucketRateLimit(capacity: int, refillPerSec: int) -> MiddlewarePipeline {
+        this.enableRateLimit = true
+        this.rateLimitMode = 1
+        this.tokenLimiter = TokenBucketRateLimiter(capacity, refillPerSec)
+        return this
+    }
+
+    ## Enables sliding-window counter rate limiting to eliminate fixed-window boundary bursts.
+    ## @param maxRequests Maximum weighted requests per window.
+    ## @param windowMs Window duration in milliseconds.
+    ## @returns This MiddlewarePipeline for fluent configuration.
+    func withSlidingWindowRateLimit(maxRequests: int, windowMs: int) -> MiddlewarePipeline {
+        this.enableRateLimit = true
+        this.rateLimitMode = 2
+        this.slidingLimiter = SlidingWindowRateLimiter(maxRequests, windowMs)
+        return this
+    }
+
+    ## Enables automatic `ETag` generation and `If-None-Match` -> `304 Not Modified` conditional caching on `GET`/`HEAD` responses.
+    ## @param weak True to generate weak `W/"..."` ETags, false for strong `"..."` ETags.
+    ## @returns This MiddlewarePipeline for fluent configuration.
+    func withEtag(weak: bool) -> MiddlewarePipeline {
+        this.enableEtag = true
+        this.etagWeak = weak
         return this
     }
 
@@ -295,22 +509,47 @@ class MiddlewarePipeline {
             if this.trustProxy {
                 effKey = resolveClientIp(ctx.req, true, ctx.clientKey)
             }
-            if !this.limiter.allow(effKey) {
+            allowed = true
+            rem = 0
+            limVal = this.limiter.maxRequests
+            retryAfter = 1
+            if this.rateLimitMode == 1 {
+                limVal = this.tokenLimiter.capacity
+                allowed = this.tokenLimiter.allow(effKey)
+                rem = this.tokenLimiter.remaining(effKey)
+                retryAfter = this.tokenLimiter.retryAfterSeconds(effKey)
+            } else if this.rateLimitMode == 2 {
+                limVal = this.slidingLimiter.maxRequests
+                allowed = this.slidingLimiter.allow(effKey)
+                rem = this.slidingLimiter.remaining(effKey)
+                retryAfter = this.slidingLimiter.retryAfterSeconds()
+            } else {
+                allowed = this.limiter.allow(effKey)
+                rem = this.limiter.remaining(effKey)
+                retryAfter = this.limiter.retryAfterSeconds()
+            }
+            ctx.res.header("X-RateLimit-Limit", str(limVal))
+            if !allowed {
+                if retryAfter < 1 { retryAfter = 1 }
                 ctx.res.header("X-RateLimit-Remaining", "0")
+                ctx.res.header("Retry-After", str(retryAfter))
                 ctx.abortJson(429, "rate limit exceeded")
                 return false
             }
-            ctx.res.header("X-RateLimit-Remaining", str(this.limiter.remaining(effKey)))
+            ctx.res.header("X-RateLimit-Remaining", str(rem))
         }
 
         return true
     }
 
-    ## Applies optional response compression and records structured request completion telemetry and latency in microseconds.
+    ## Applies optional ETag/304 conditional caching, response compression, and records structured request completion telemetry and latency in microseconds.
     ## @param ctx Completed MiddlewareContext.
     ## @param bytesSent Total response payload bytes written.
     ## @returns Recorded RequestRecord entry.
     func runAfter(ctx: MiddlewareContext, bytesSent: int) -> RequestRecord {
+        if this.enableEtag {
+            applyEtagCache(ctx.req, ctx.res, this.etagWeak)
+        }
         if this.enableCompression {
             compressHttpResponse(ctx.req, ctx.res, this.compressMinBytes)
         }

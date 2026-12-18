@@ -18,7 +18,8 @@ import createBuiltInUpliftMcpServer from mcp.mcp
 import StaticFileCache from runtime.static_files
 import ConnState, buildDefaultRouter, resolveMultiplexedHttpResponse, dispatchHttpRequestFull, processH2ConnectionBuffer, tryFastHttpGet, runAsyncWorkerLoop, runReusePortWorker from runtime.event_loop
 import UpliftServer, newHttpServer from runtime.server
-import UpliftApp, AppEngine, processAppH2Buffer from app.app
+import UpliftApp, processAppH2Buffer from app.app
+import AppEngine from app.pipeline
 import Context from app.context
 import TestClient, encodeMaskedClientWsFrame from testing.testing
 

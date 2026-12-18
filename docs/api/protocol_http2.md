@@ -2,7 +2,7 @@
 
 Source: `src/protocol/http2.up`
 
-RFC 9113 HTTP/2 binary framing, RFC 7541 HPACK header compression (static table + Huffman decoding), flow-control session state, and h2c upgrade support.
+RFC 9113 HTTP/2 binary framing, RFC 7541 HPACK header compression with dynamic table sizing, per-stream & connection flow control (`WINDOW_UPDATE`), `SETTINGS`/`CONTINUATION`/`RST_STREAM`/`GOAWAY`, and h2c upgrade support.
 
 ## Classes
 
@@ -68,7 +68,7 @@ Initializes a header field pair.
 class H2Session
 ```
 
-Per-connection RFC 9113 HTTP/2 session tracking HPACK dynamic tables, multiplexed streams, and flow windows.
+Per-connection RFC 9113 HTTP/2 session tracking HPACK dynamic table sizing, multiplexed streams, flow-control windows, SETTINGS, CONTINUATION, RST_STREAM, and GOAWAY.
 
 #### Fields
 
@@ -76,14 +76,24 @@ Per-connection RFC 9113 HTTP/2 session tracking HPACK dynamic tables, multiplexe
 | --- | --- |
 | `dynNames` | `dynNames: List<str>` |
 | `dynVals` | `dynVals: List<str>` |
-| `streamReqMethod` | `streamReqMethod: Map<int,str>` |
-| `streamReqPath` | `streamReqPath: Map<int,str>` |
-| `streamReqAuth` | `streamReqAuth: Map<int,str>` |
+| `dynMaxBytes` | `dynMaxBytes: int` |
 | `streamReqBody` | `streamReqBody: Map<int,str>` |
 | `streamReqHeaders` | `streamReqHeaders: Map<int,List<H2HeaderField>>` |
+| `streamHeaderFrags` | `streamHeaderFrags: Map<int,str>` |
+| `streamHeaderEndStream` | `streamHeaderEndStream: Map<int,bool>` |
+| `streamSendWindow` | `streamSendWindow: Map<int,int>` |
+| `streamRecvWindow` | `streamRecvWindow: Map<int,int>` |
+| `pendingSendData` | `pendingSendData: Map<int,str>` |
+| `resetStreams` | `resetStreams: Map<int,int>` |
 | `lastStreamId` | `lastStreamId: int` |
 | `maxFrameSize` | `maxFrameSize: int` |
+| `maxConcurrentStreams` | `maxConcurrentStreams: int` |
+| `initialStreamWindow` | `initialStreamWindow: int` |
 | `peerWindow` | `peerWindow: int` |
+| `connRecvWindow` | `connRecvWindow: int` |
+| `goawayReceived` | `goawayReceived: bool` |
+| `goawayLastStreamId` | `goawayLastStreamId: int` |
+| `goawayErrorCode` | `goawayErrorCode: int` |
 | `awaitingPreface` | `awaitingPreface: bool` |
 | `closed` | `closed: bool` |
 
@@ -93,7 +103,63 @@ Per-connection RFC 9113 HTTP/2 session tracking HPACK dynamic tables, multiplexe
 func init()
 ```
 
-Initializes a clean HTTP/2 connection session.
+Initializes a clean HTTP/2 connection session with RFC 9113 default flow windows (65,535 bytes) and 4,096-byte HPACK dynamic table.
+
+#### `dynamicTableBytes`
+
+```up
+func dynamicTableBytes() -> int
+```
+
+Returns the current HPACK dynamic table usage in bytes.
+
+**Returns:** Sum of `len(name) + len(value) + 32` across dynamic entries.
+
+#### `onSettings`
+
+```up
+func onSettings(flags: int, payload: str) -> int
+```
+
+Applies a peer RFC 9113 `SETTINGS` frame, updating HPACK table cap, stream limits, initial window size (adjusting active streams), and max frame size.
+
+| Parameter | Description |
+| --- | --- |
+| `flags` | SETTINGS frame flags (`1` = ACK). |
+| `payload` | Raw SETTINGS frame payload (multiples of 6 bytes). |
+
+**Returns:** RFC 9113 error code (`0` = OK, `1` = PROTOCOL_ERROR, `3` = FLOW_CONTROL_ERROR, `6` = FRAME_SIZE_ERROR).
+
+#### `onWindowUpdate`
+
+```up
+func onWindowUpdate(streamId: int, payload: str) -> int
+```
+
+Applies a peer RFC 9113 `WINDOW_UPDATE` frame to either the connection window (`streamId == 0`) or a specific stream window.
+
+| Parameter | Description |
+| --- | --- |
+| `streamId` | Target stream ID (`0` for connection-level flow control). |
+| `payload` | 4-byte big-endian window increment payload. |
+
+**Returns:** RFC 9113 error code (`0` = OK, `1` = PROTOCOL_ERROR, `3` = FLOW_CONTROL_ERROR, `6` = FRAME_SIZE_ERROR).
+
+#### `finishHeaderBlock`
+
+```up
+func finishHeaderBlock(streamId: int, frag: str, endStream: bool) -> HttpRequest
+```
+
+Finalizes a decoded header block for `streamId`, registering flow windows and returning a completed HttpRequest if `endStream` was set.
+
+| Parameter | Description |
+| --- | --- |
+| `streamId` | Client stream ID. |
+| `frag` | Reassembled HPACK header block bytes. |
+| `endStream` | True if `END_STREAM` was set on the opening `HEADERS` frame. |
+
+**Returns:** Completed HttpRequest when `endStream` is true, otherwise `complete=false`.
 
 #### `onHeaders`
 
@@ -101,7 +167,7 @@ Initializes a clean HTTP/2 connection session.
 func onHeaders(streamId: int, flags: int, payload: str) -> HttpRequest
 ```
 
-Records a decoded HEADERS frame for `streamId` and returns a completed HttpRequest if `END_STREAM` was set.
+Records a decoded HEADERS frame for `streamId` (buffering when `END_HEADERS` is clear until `CONTINUATION`).
 
 | Parameter | Description |
 | --- | --- |
@@ -109,7 +175,23 @@ Records a decoded HEADERS frame for `streamId` and returns a completed HttpReque
 | `flags` | HEADERS frame flags. |
 | `payload` | Raw HEADERS frame payload. |
 
-**Returns:** Completed HttpRequest when `END_STREAM` is set, otherwise `complete=false`.
+**Returns:** Completed HttpRequest when `END_HEADERS` and `END_STREAM` are both set, otherwise `complete=false`.
+
+#### `onContinuation`
+
+```up
+func onContinuation(streamId: int, flags: int, payload: str) -> HttpRequest
+```
+
+Appends a `CONTINUATION` frame header block fragment for `streamId`, decoding once `END_HEADERS` (0x4) is set.
+
+| Parameter | Description |
+| --- | --- |
+| `streamId` | Target stream ID. |
+| `flags` | CONTINUATION frame flags. |
+| `payload` | Raw header block fragment bytes. |
+
+**Returns:** Completed HttpRequest if `END_HEADERS` completes an `END_STREAM` request, otherwise `complete=false`.
 
 #### `onData`
 
@@ -117,7 +199,7 @@ Records a decoded HEADERS frame for `streamId` and returns a completed HttpReque
 func onData(streamId: int, flags: int, payload: str) -> HttpRequest
 ```
 
-Appends a DATA frame payload to `streamId` and returns a completed HttpRequest when `END_STREAM` is set.
+Appends a DATA frame payload to `streamId`, updating receive flow windows and returning a completed HttpRequest when `END_STREAM` is set.
 
 | Parameter | Description |
 | --- | --- |
@@ -126,6 +208,85 @@ Appends a DATA frame payload to `streamId` and returns a completed HttpRequest w
 | `payload` | Raw DATA frame payload. |
 
 **Returns:** Completed HttpRequest when `END_STREAM` is set, otherwise `complete=false`.
+
+#### `replenishRecvWindows`
+
+```up
+func replenishRecvWindows(streamId: int, consumedBytes: int) -> str
+```
+
+Builds connection-level and stream-level `WINDOW_UPDATE` frames replenishing `consumedBytes` of received DATA.
+
+| Parameter | Description |
+| --- | --- |
+| `streamId` | Target stream ID. |
+| `consumedBytes` | Received payload byte length. |
+
+**Returns:** Concatenated `WINDOW_UPDATE` frames (empty if `consumedBytes <= 0`).
+
+#### `encodeFlowControlledResponse`
+
+```up
+func encodeFlowControlledResponse(streamId: int, res: HttpResponse) -> str
+```
+
+Encodes a response respecting both connection and stream send flow-control windows, buffering unsent bytes until `WINDOW_UPDATE` arrives.
+
+| Parameter | Description |
+| --- | --- |
+| `streamId` | Target client stream ID. |
+| `res` | Completed `HttpResponse`. |
+
+**Returns:** Wire-ready HTTP/2 frames permitted by current send windows.
+
+#### `flushPendingStream`
+
+```up
+func flushPendingStream(streamId: int) -> str
+```
+
+Emits as many flow-controlled `DATA` frames as allowed by `peerWindow` and `streamSendWindow[streamId]`, sending `END_STREAM` once drained.
+
+| Parameter | Description |
+| --- | --- |
+| `streamId` | Stream ID with pending response body bytes. |
+
+**Returns:** Wire-ready `DATA` frames (empty if flow window is currently 0).
+
+#### `flushAllPendingStreams`
+
+```up
+func flushAllPendingStreams() -> str
+```
+
+Flushes all streams that have buffered pending DATA after a connection-level `WINDOW_UPDATE`.
+
+**Returns:** Wire-ready `DATA` frames across all unblocked streams.
+
+#### `onGoaway`
+
+```up
+func onGoaway(payload: str)
+```
+
+Records a peer `GOAWAY` frame and marks the session closed for new streams.
+
+| Parameter | Description |
+| --- | --- |
+| `payload` | Raw GOAWAY payload (`>= 8` bytes). |
+
+#### `onResetWithError`
+
+```up
+func onResetWithError(streamId: int, errorCode: int)
+```
+
+Clears per-stream state on `RST_STREAM` and records the reset error code.
+
+| Parameter | Description |
+| --- | --- |
+| `streamId` | Stream ID being reset. |
+| `errorCode` | Numeric RFC 9113 error code (`8` = CANCEL). |
 
 #### `onReset`
 
@@ -171,7 +332,7 @@ Checks whether `buf` begins with the 24-byte RFC 9113 HTTP/2 client connection p
 func h2IsPartialPreface(buf: str) -> bool
 ```
 
-Checks whether `buf` is a non-empty strict prefix of the 24-byte HTTP/2 preface (still waiting for remaining bytes).
+Checks whether `buf` is a non-empty strict prefix of the 24-byte HTTP/2 preface.
 
 | Parameter | Description |
 | --- | --- |
@@ -189,7 +350,7 @@ Encodes a single RFC 9113 HTTP/2 binary frame (9-byte header + payload).
 
 | Parameter | Description |
 | --- | --- |
-| `frameType` | Frame type code (`0`=DATA, `1`=HEADERS, `4`=SETTINGS, `6`=PING, `7`=GOAWAY, `8`=WINDOW_UPDATE). |
+| `frameType` | Frame type code (`0`=DATA, `1`=HEADERS, `3`=RST_STREAM, `4`=SETTINGS, `6`=PING, `7`=GOAWAY, `8`=WINDOW_UPDATE, `9`=CONTINUATION). |
 | `flags` | 8-bit frame flags (`1`=END_STREAM/ACK, `4`=END_HEADERS). |
 | `streamId` | 31-bit stream identifier (0 for connection-level frames). |
 | `payload` | Binary frame payload bytes. |
@@ -236,6 +397,21 @@ Appends a 32-bit big-endian unsigned integer into `sb`.
 | --- | --- |
 | `sb` | Destination StrBuf. |
 | `val` | Unsigned 32-bit integer. |
+
+### `h2ReadU32`
+
+```up
+func h2ReadU32(buf: str, offset: int) -> int
+```
+
+Reads a 32-bit big-endian unsigned integer from `buf` at `offset`.
+
+| Parameter | Description |
+| --- | --- |
+| `buf` | Source binary string. |
+| `offset` | Starting byte index. |
+
+**Returns:** Decoded 32-bit integer value (`0` if out of bounds).
 
 ### `h2EncodeSettings`
 
@@ -328,7 +504,7 @@ Encodes an RFC 9113 `RST_STREAM` frame terminating a single stream.
 func hpackHuffCode(sym: int) -> int
 ```
 
-Returns the RFC 7541 Appendix B Huffman code bit-pattern for printable/common ASCII byte `sym` (`-1` if unmapped).
+Returns the RFC 7541 Appendix B Huffman code bit-pattern for ASCII byte `sym` (`-1` if unmapped).
 
 | Parameter | Description |
 | --- | --- |
@@ -356,7 +532,7 @@ Returns the RFC 7541 Appendix B Huffman code bit-length for ASCII byte `sym` (`0
 func hpackDecodeHuffman(raw: str) -> str
 ```
 
-Decodes an RFC 7541 Appendix B Huffman-encoded byte string (used by both HTTP/2 HPACK and HTTP/3 QPACK).
+Decodes an RFC 7541 Appendix B Huffman-encoded byte string.
 
 | Parameter | Description |
 | --- | --- |
@@ -428,7 +604,7 @@ Decodes an RFC 7541 N-bit prefix integer starting at `offset`, returning `[value
 func hpackReadStr(buf: str, posBox: List<int>) -> str
 ```
 
-Decodes an RFC 7541 string literal (raw or Huffman-coded) starting at `offset`, returning decoded text and advancing `posBox[0]`.
+Decodes an RFC 7541 string literal starting at `posBox[0]` and advances `posBox[0]`.
 
 | Parameter | Description |
 | --- | --- |
@@ -459,7 +635,7 @@ Looks up an HPACK entry by 1-based index across static table (1..61) and connect
 func hpackDynamicInsert(dynNames: List<str>, dynVals: List<str>, name: str, value: str)
 ```
 
-Prepends a header entry into the connection HPACK dynamic table (bounded to 64 entries).
+Prepends a header entry into the connection HPACK dynamic table (bounded to 64 entries and 4096-byte RFC 7541 sizing).
 
 | Parameter | Description |
 | --- | --- |
@@ -468,13 +644,30 @@ Prepends a header entry into the connection HPACK dynamic table (bounded to 64 e
 | `name` | Header field name. |
 | `value` | Header field value. |
 
+### `hpackDecodeBlockWithLimit`
+
+```up
+func hpackDecodeBlockWithLimit(block: str, dynNames: List<str>, dynVals: List<str>, maxBytesBox: List<int>) -> List<H2HeaderField>
+```
+
+Decodes a complete RFC 7541 HPACK header block honoring dynamic table size updates (`001xxxxx`) and byte-budget eviction.
+
+| Parameter | Description |
+| --- | --- |
+| `block` | Raw HPACK header block fragment. |
+| `dynNames` | Per-connection HPACK dynamic table names. |
+| `dynVals` | Per-connection HPACK dynamic table values. |
+| `maxBytesBox` | Single-element list holding `[activeMaxTableBytes]` updated on `001xxxxx` instructions. |
+
+**Returns:** Decoded list of H2HeaderField entries.
+
 ### `hpackDecodeBlock`
 
 ```up
 func hpackDecodeBlock(block: str, dynNames: List<str>, dynVals: List<str>) -> List<H2HeaderField>
 ```
 
-Decodes a complete RFC 7541 HPACK header block into a list of H2HeaderField entries.
+Decodes a complete RFC 7541 HPACK header block into a list of H2HeaderField entries (4096-byte table budget).
 
 | Parameter | Description |
 | --- | --- |
@@ -517,6 +710,22 @@ Encodes an HttpResponse header block using RFC 7541 HPACK static indices and lit
 | `bodyLen` | Exact response body length in bytes. |
 
 **Returns:** HPACK-encoded response header block bytes.
+
+### `h2EncodeResponseFramesChunked`
+
+```up
+func h2EncodeResponseFramesChunked(streamId: int, res: HttpResponse, maxFrameSize: int) -> str
+```
+
+Encodes a complete HTTP/2 response (`HEADERS` + chunked `DATA` frames obeying `maxFrameSize`) for `streamId`.
+
+| Parameter | Description |
+| --- | --- |
+| `streamId` | Target client HTTP/2 stream identifier. |
+| `res` | HttpResponse containing status, headers, and body. |
+| `maxFrameSize` | Maximum DATA frame payload size (RFC default `16384`). |
+
+**Returns:** Wire-ready concatenated HTTP/2 response frames.
 
 ### `h2EncodeResponseFrames`
 

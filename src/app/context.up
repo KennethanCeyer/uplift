@@ -4,10 +4,11 @@ import json
 import net
 import HttpRequest from protocol.http_parser
 import HttpResponse, ProblemDetails from protocol.http_codec
-import CookieOptions, MultipartForm, MultipartPart, BasicCredentials, parseCookieHeader, formatSetCookie, signCookieValue, verifySignedCookieValue, parseFormUrlEncoded, parseMultipartForm, decodeBasicAuth, acceptsMediaType from protocol.form
+import CookieOptions, MultipartForm, MultipartPart, MultipartLimits, MultipartStreamParser, BasicCredentials, parseCookieHeader, formatSetCookie, signCookieValue, verifySignedCookieValue, encryptCookieValue, decryptCookieValue, parseFormUrlEncoded, parseMultipartForm, parseMultipartFormStrict, decodeBasicAuth, acceptsMediaType from protocol.form
 import resolveClientIp, resolveScheme, resolveHost from middleware.web_security
 import SseEvent, sseEventGenerator, pumpSseSideStream, sseRetryFrame, sseCloseResponseHeaders from protocol.sse
 import serveStaticFileZeroCopy from runtime.static_files
+import RequestSchema, ValidationResult from app.validation
 
 ## Unified request and response context passed to every uplift route handler and middleware function.
 class Context {
@@ -176,6 +177,29 @@ class Context {
         return verified
     }
 
+    ## Encrypts and authenticates a cookie value (Encrypt-then-MAC) and appends the `Set-Cookie` header.
+    ## @param name Cookie name.
+    ## @param val Sensitive plaintext cookie value.
+    ## @param secret Server encryption secret.
+    ## @param opts Cookie attribute options.
+    ## @returns This `Context` for fluent chaining.
+    func setEncryptedCookie(name: str, val: str, secret: str, opts: CookieOptions) -> Context {
+        return this.setCookie(name, encryptCookieValue(val, secret), opts)
+    }
+
+    ## Authenticates and decrypts an incoming encrypted cookie, returning `fallback` when missing or tampered.
+    ## @param name Cookie name.
+    ## @param secret Server encryption secret.
+    ## @param fallback Default value on missing or invalid cookie.
+    ## @returns Decrypted plaintext value or `fallback`.
+    func encryptedCookie(name: str, secret: str, fallback: str) -> str {
+        raw = this.cookie(name, "")
+        if raw == "" { return fallback }
+        dec = decryptCookieValue(raw, secret)
+        if dec == "" { return fallback }
+        return dec
+    }
+
     ## Parses an `application/x-www-form-urlencoded` request body into a decoded field map.
     ## @returns Map of form field keys to decoded values.
     func formValues() -> Map<str, str> {
@@ -196,6 +220,31 @@ class Context {
     ## @returns Parsed `MultipartForm`.
     func multipart() -> MultipartForm {
         return parseMultipartForm(this.req.headerOr("content-type", ""), this.req.body)
+    }
+
+    ## Parses a `multipart/form-data` request body enforcing `limits` (size caps, file count, MIME allowlist, filename sanitization).
+    ## Automatically populates an RFC 7807 `413`/`415`/`400` response and sets `aborted = true` on violation.
+    ## @param limits Active `MultipartLimits` security configuration.
+    ## @returns `MultipartStreamParser` containing parsed form or error details.
+    func multipartStrict(limits: MultipartLimits) -> MultipartStreamParser {
+        p = parseMultipartFormStrict(this.req.headerOr("content-type", ""), this.req.body, limits)
+        if p.failed {
+            this.abortProblem(p.statusCode, "", p.error)
+        }
+        return p
+    }
+
+    ## Validates this request against a declarative `RequestSchema`; on failure populates RFC 7807 `422 Unprocessable Entity` with field errors and aborts.
+    ## @param schema Declarative `RequestSchema` for Path, Query, Header, and JSON Body.
+    ## @returns `ValidationResult` (`ok == true` when all rules passed).
+    func validate(schema: RequestSchema) -> ValidationResult {
+        vr = schema.validate(this.req)
+        if !vr.ok {
+            pd = vr.toProblemDetails(this.req.path, this.req.requestId)
+            this.aborted = true
+            this.res.problemDetails(pd)
+        }
+        return vr
     }
 
     ## Returns the first uploaded file part matching `name` from a `multipart/form-data` request, or `nil`.

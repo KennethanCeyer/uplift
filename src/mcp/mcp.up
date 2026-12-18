@@ -370,6 +370,17 @@ class McpServer {
             res.set("contents", arr)
             return mcpResultJson(req, res)
         }
+        if method == "prompts/list" || method == "prompts/get" {
+            return this.handlePromptsRequest(req, method)
+        }
+        return mcpErrorJson(req, -32601, "method not found: " + method)
+    }
+
+    ## Handles MCP `prompts/list` and `prompts/get` JSON-RPC 2.0 requests.
+    ## @param req Parsed JSON-RPC request object.
+    ## @param method Method string (`prompts/list` or `prompts/get`).
+    ## @returns Serialized JSON-RPC response string.
+    func handlePromptsRequest(req: Json, method: str) -> str {
         if method == "prompts/list" {
             arr = json.array()
             for i in range(len(this.prompts)) {
@@ -393,45 +404,42 @@ class McpServer {
             res.set("prompts", arr)
             return mcpResultJson(req, res)
         }
-        if method == "prompts/get" {
-            if !req.has("params") || req.get("params").kind() != "object" {
-                return mcpErrorJson(req, -32602, "missing params for prompts/get")
-            }
-            params = req.get("params")
-            pName = ""
-            if params.has("name") { pName = params.get("name").asStr() }
-            if pName == "" || !this.promptIndex.has(pName) {
-                return mcpErrorJson(req, -32602, "prompt not found: " + pName)
-            }
-            spec = this.prompts[this.promptIndex[pName]]
-            rendered = spec.template
-            pArgs = json.object()
-            if params.has("arguments") && params.get("arguments").kind() == "object" {
-                pArgs = params.get("arguments")
-            }
-            for ai in range(len(spec.arguments)) {
-                ag = spec.arguments[ai]
-                val = ""
-                if pArgs.has(ag.name) { val = pArgs.get(ag.name).asStr() }
-                if ag.required && val == "" {
-                    return mcpErrorJson(req, -32602, "missing required prompt argument: " + ag.name)
-                }
-                rendered = rendered.replace("{{" + ag.name + "}}", val)
-            }
-            msgs = json.array()
-            msgObj = json.object()
-            msgObj.setStr("role", "user")
-            cObj = json.object()
-            cObj.setStr("type", "text")
-            cObj.setStr("text", rendered)
-            msgObj.set("content", cObj)
-            msgs.push(msgObj)
-            res = json.object()
-            res.setStr("description", spec.description)
-            res.set("messages", msgs)
-            return mcpResultJson(req, res)
+        if !req.has("params") || req.get("params").kind() != "object" {
+            return mcpErrorJson(req, -32602, "missing params for prompts/get")
         }
-        return mcpErrorJson(req, -32601, "method not found: " + method)
+        params = req.get("params")
+        pName = ""
+        if params.has("name") { pName = params.get("name").asStr() }
+        if pName == "" || !this.promptIndex.has(pName) {
+            return mcpErrorJson(req, -32602, "prompt not found: " + pName)
+        }
+        spec = this.prompts[this.promptIndex[pName]]
+        rendered = spec.template
+        pArgs = json.object()
+        if params.has("arguments") && params.get("arguments").kind() == "object" {
+            pArgs = params.get("arguments")
+        }
+        for ai in range(len(spec.arguments)) {
+            ag = spec.arguments[ai]
+            val = ""
+            if pArgs.has(ag.name) { val = pArgs.get(ag.name).asStr() }
+            if ag.required && val == "" {
+                return mcpErrorJson(req, -32602, "missing required prompt argument: " + ag.name)
+            }
+            rendered = rendered.replace("{{" + ag.name + "}}", val)
+        }
+        msgs = json.array()
+        msgObj = json.object()
+        msgObj.setStr("role", "user")
+        cObj = json.object()
+        cObj.setStr("type", "text")
+        cObj.setStr("text", rendered)
+        msgObj.set("content", cObj)
+        msgs.push(msgObj)
+        res = json.object()
+        res.setStr("description", spec.description)
+        res.set("messages", msgs)
+        return mcpResultJson(req, res)
     }
 
     ## Handles a raw JSON-RPC 2.0 message string (single request or JSON-RPC batch array).

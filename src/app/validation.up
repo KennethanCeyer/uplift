@@ -1,0 +1,730 @@
+##! Declarative request schema validation for Path, Query, Header, and JSON Body inputs with automatic RFC 7807 `422 Unprocessable Entity` field errors and OpenAPI 3.1 schema generation.
+
+import json
+import HttpRequest, parseStrictNonNegInt from protocol.http_parser
+import ProblemDetails, ProblemFieldError from protocol.http_codec
+
+## Single declarative validation rule for a Path, Query, Header, or JSON Body field.
+class FieldRule {
+    location: str
+    name: str
+    fieldType: str
+    required: bool
+    hasMinVal: bool
+    minVal: int
+    hasMaxVal: bool
+    maxVal: int
+    hasMinLen: bool
+    minLen: int
+    hasMaxLen: bool
+    maxLen: int
+    pattern: str
+    enumValues: List<str>
+    description: str
+
+    ## Initializes a field validation rule.
+    ## @param location Parameter location (`path`, `query`, `header`, or `body`).
+    ## @param name Parameter or JSON property name.
+    ## @param fieldType Expected data type (`string`, `int`, `float`, `bool`, `email`, `uuid`, or `array`).
+    ## @param required True when missing/empty values fail validation.
+    func init(location: str, name: str, fieldType: str, required: bool) {
+        this.location = location
+        this.name = name
+        this.fieldType = fieldType
+        this.required = required
+        this.hasMinVal = false
+        this.minVal = 0
+        this.hasMaxVal = false
+        this.maxVal = 0
+        this.hasMinLen = false
+        this.minLen = 0
+        this.hasMaxLen = false
+        this.maxLen = 0
+        this.pattern = ""
+        this.enumValues = List<str>()
+        this.description = ""
+    }
+
+    ## Serializes this field rule to a JSON object for multi-worker config transfer.
+    ## @returns JSON object representation.
+    func toJsonObj() -> Json {
+        o = json.object()
+        o.setStr("location", this.location)
+        o.setStr("name", this.name)
+        o.setStr("fieldType", this.fieldType)
+        o.setBool("required", this.required)
+        if this.hasMinVal { o.setInt("minVal", this.minVal) }
+        if this.hasMaxVal { o.setInt("maxVal", this.maxVal) }
+        if this.hasMinLen { o.setInt("minLen", this.minLen) }
+        if this.hasMaxLen { o.setInt("maxLen", this.maxLen) }
+        if this.pattern != "" { o.setStr("pattern", this.pattern) }
+        if this.description != "" { o.setStr("description", this.description) }
+        if len(this.enumValues) > 0 {
+            ea = json.array()
+            for i in range(len(this.enumValues)) { ea.pushStr(this.enumValues[i]) }
+            o.set("enumValues", ea)
+        }
+        return o
+    }
+
+    ## Converts this field rule into an OpenAPI 3.1 JSON Schema object with type, format, range, length, pattern, and enum constraints.
+    ## @returns OpenAPI 3.1 schema `Json` object.
+    func toOpenApiSchema() -> Json {
+        s = json.object()
+        if this.fieldType == "int" { s.setStr("type", "integer") }
+        else if this.fieldType == "float" { s.setStr("type", "number") }
+        else if this.fieldType == "bool" { s.setStr("type", "boolean") }
+        else if this.fieldType == "array" { s.setStr("type", "array") }
+        else { s.setStr("type", "string") }
+        if this.fieldType == "email" { s.setStr("format", "email") }
+        else if this.fieldType == "uuid" { s.setStr("format", "uuid") }
+        if this.hasMinVal { s.setInt("minimum", this.minVal) }
+        if this.hasMaxVal { s.setInt("maximum", this.maxVal) }
+        if this.hasMinLen { s.setInt("minLength", this.minLen) }
+        if this.hasMaxLen { s.setInt("maxLength", this.maxLen) }
+        if this.pattern != "" { s.setStr("pattern", this.pattern) }
+        if this.description != "" { s.setStr("description", this.description) }
+        if len(this.enumValues) > 0 {
+            ea = json.array()
+            for i in range(len(this.enumValues)) { ea.pushStr(this.enumValues[i]) }
+            s.set("enum", ea)
+        }
+        return s
+    }
+}
+
+## Reconstructs a `FieldRule` from a JSON object created by `FieldRule.toJsonObj()`.
+## @param j Parsed JSON object.
+## @returns Reconstructed `FieldRule`.
+func parseFieldRuleJson(j: Json) -> FieldRule {
+    r = FieldRule(j.get("location").asStr(), j.get("name").asStr(), j.get("fieldType").asStr(), j.get("required").asBool())
+    if j.has("minVal") { r.hasMinVal = true; r.minVal = j.get("minVal").asInt() }
+    if j.has("maxVal") { r.hasMaxVal = true; r.maxVal = j.get("maxVal").asInt() }
+    if j.has("minLen") { r.hasMinLen = true; r.minLen = j.get("minLen").asInt() }
+    if j.has("maxLen") { r.hasMaxLen = true; r.maxLen = j.get("maxLen").asInt() }
+    if j.has("pattern") { r.pattern = j.get("pattern").asStr() }
+    if j.has("description") { r.description = j.get("description").asStr() }
+    if j.has("enumValues") {
+        ea = j.get("enumValues")
+        if ea.kind() == "array" {
+            for i in range(ea.len()) { r.enumValues.push(ea.at(i).asStr()) }
+        }
+    }
+    return r
+}
+
+## Parses a signed decimal integer strictly (optional leading `-` followed only by ASCII digits `0..9`).
+## @param raw Input numeric string.
+## @param okBox Single-element mutable list set to `[true]` when valid.
+## @returns Parsed integer value (`0` if invalid).
+func parseStrictSignedInt(raw: str, okBox: List<bool>) -> int {
+    s = raw.trim()
+    n = len(s)
+    if n == 0 || n > 19 {
+        okBox[0] = false
+        return 0
+    }
+    neg = false
+    start = 0
+    if s.byteAt(0) == 45 {
+        if n == 1 {
+            okBox[0] = false
+            return 0
+        }
+        neg = true
+        start = 1
+    }
+    mag = parseStrictNonNegInt(s.readN(start, n - start).toStr())
+    if mag < 0 {
+        okBox[0] = false
+        return 0
+    }
+    okBox[0] = true
+    if neg { return 0 - mag }
+    return mag
+}
+
+## Validates whether `raw` is a well-formed RFC 5322-compatible simplified email address (`local@domain.tld`).
+## @param raw Candidate email string.
+## @returns True if syntactically valid email.
+func isValidEmail(raw: str) -> bool {
+    s = raw.trim()
+    at = s.indexOf("@")
+    if at <= 0 || at + 3 >= len(s) { return false }
+    if s.indexOf(" ") >= 0 || s.lastIndexOf("@") != at { return false }
+    dom = s.readN(at + 1, len(s) - at - 1).toStr()
+    dot = dom.lastIndexOf(".")
+    if dot <= 0 || dot + 2 > len(dom) { return false }
+    return true
+}
+
+## Validates whether `raw` is a canonical 36-character UUID (`xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx`).
+## @param raw Candidate UUID string.
+## @returns True if valid hex UUID format.
+func isValidUuid(raw: str) -> bool {
+    if len(raw) != 36 { return false }
+    for i in range(36) {
+        b = raw.byteAt(i) & 255
+        if i == 8 || i == 13 || i == 18 || i == 23 {
+            if b != 45 { return false }
+        } else {
+            isHex = (b >= 48 && b <= 57) || (b >= 65 && b <= 70) || (b >= 97 && b <= 102)
+            if !isHex { return false }
+        }
+    }
+    return true
+}
+
+## Tests whether single byte `b` matches a character class token (e.g. `[a-z0-9_-]`, `\d`, `\w`, `.`, or literal byte).
+## @param pat Full pattern string.
+## @param pIdx Start index of the atom in `pat`.
+## @param b Candidate ASCII byte from input string.
+## @param nextPBox Single-element list receiving the pattern index immediately after this atom.
+## @returns True if byte `b` matches the atom.
+func matchPatternAtom(pat: str, pIdx: int, b: int, nextPBox: List<int>) -> bool {
+    pn = len(pat)
+    ch = pat.byteAt(pIdx) & 255
+    if ch == 46 {
+        nextPBox[0] = pIdx + 1
+        return b != 10 && b != 13
+    }
+    if ch == 92 && pIdx + 1 < pn {
+        esc = pat.byteAt(pIdx + 1) & 255
+        nextPBox[0] = pIdx + 2
+        if esc == 100 { return b >= 48 && b <= 57 }
+        if esc == 119 { return (b >= 48 && b <= 57) || (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || b == 95 }
+        if esc == 115 { return b == 32 || b == 9 || b == 10 || b == 13 }
+        return b == esc
+    }
+    if ch == 91 {
+        close = pIdx + 1
+        while close < pn && (pat.byteAt(close) & 255) != 93 { close += 1 }
+        if close < pn {
+            nextPBox[0] = close + 1
+            neg = false
+            ci = pIdx + 1
+            if ci < close && (pat.byteAt(ci) & 255) == 94 {
+                neg = true
+                ci += 1
+            }
+            hit = false
+            while ci < close {
+                c1 = pat.byteAt(ci) & 255
+                if ci + 2 < close && (pat.byteAt(ci + 1) & 255) == 45 {
+                    c2 = pat.byteAt(ci + 2) & 255
+                    if b >= c1 && b <= c2 { hit = true }
+                    ci += 3
+                } else {
+                    if b == c1 { hit = true }
+                    ci += 1
+                }
+            }
+            if neg { return !hit }
+            return hit
+        }
+    }
+    nextPBox[0] = pIdx + 1
+    return b == ch
+}
+
+## Recursive backtracking regex-subset matcher supporting `^`, `$`, `.`, `\d`, `\w`, `\s`, `[a-z0-9_-]`, `[^...]`, `*`, `+`, and `?`.
+## @param pat Pattern string.
+## @param pIdx Current index in `pat`.
+## @param text Input string.
+## @param tIdx Current index in `text`.
+## @returns True if pattern from `pIdx` matches `text` from `tIdx`.
+func matchRegexHere(pat: str, pIdx: int, text: str, tIdx: int) -> bool {
+    pn = len(pat)
+    tn = len(text)
+    if pIdx >= pn { return true }
+    if (pat.byteAt(pIdx) & 255) == 36 && pIdx + 1 == pn { return tIdx == tn }
+    nextBox = [pIdx + 1]
+    # Advance atom end without requiring tIdx < tn first
+    sampleMatch = false
+    if tIdx < tn { sampleMatch = matchPatternAtom(pat, pIdx, text.byteAt(tIdx) & 255, nextBox) }
+    else { _ = matchPatternAtom(pat, pIdx, 0, nextBox) }
+    afterAtom = nextBox[0]
+    quant = 0
+    if afterAtom < pn {
+        qb = pat.byteAt(afterAtom) & 255
+        if qb == 42 || qb == 43 || qb == 63 { quant = qb }
+    }
+    if quant == 63 {
+        if tIdx < tn && sampleMatch && matchRegexHere(pat, afterAtom + 1, text, tIdx + 1) { return true }
+        return matchRegexHere(pat, afterAtom + 1, text, tIdx)
+    }
+    if quant == 42 || quant == 43 {
+        cur = tIdx
+        if quant == 43 {
+            if cur >= tn || !sampleMatch { return false }
+            cur += 1
+        }
+        startCur = cur
+        while cur < tn {
+            nb2 = [0]
+            if !matchPatternAtom(pat, pIdx, text.byteAt(cur) & 255, nb2) { break }
+            cur += 1
+        }
+        while cur >= startCur {
+            if matchRegexHere(pat, afterAtom + 1, text, cur) { return true }
+            cur -= 1
+        }
+        return false
+    }
+    if tIdx < tn && sampleMatch { return matchRegexHere(pat, afterAtom, text, tIdx + 1) }
+    return false
+}
+
+## Evaluates a regex pattern (`^`, `$`, `[a-z0-9_-]`, `\d`, `\w`, `*`, `+`, `?`, `.`) against `text`.
+## @param pattern Regular expression pattern string.
+## @param text Candidate string to validate.
+## @returns True if `text` matches `pattern`.
+func matchValidationPattern(pattern: str, text: str) -> bool {
+    if pattern == "" { return true }
+    if pattern.startsWith("^") {
+        return matchRegexHere(pattern, 1, text, 0)
+    }
+    for i in range(len(text) + 1) {
+        if matchRegexHere(pattern, 0, text, i) { return true }
+    }
+    return false
+}
+
+## Outcome of validating an `HttpRequest` against a `RequestSchema`, with typed extracted values and RFC 7807 `422` builder.
+class ValidationResult {
+    ok: bool
+    errors: List<ProblemFieldError>
+    values: Map<str, str>
+
+    ## Initializes a clean validation result.
+    func init() {
+        this.ok = true
+        this.errors = List<ProblemFieldError>()
+        this.values = Map<str, str>()
+    }
+
+    ## Appends a field-level validation error and marks `ok = false`.
+    ## @param location Request section (`path`, `query`, `header`, or `body`).
+    ## @param field Field name.
+    ## @param code Short error code (`required`, `type`, `min`, `max`, `minLength`, `maxLength`, `pattern`, `enum`, `unknown`).
+    ## @param message Human-readable error message.
+    func addError(location: str, field: str, code: str, message: str) -> nil {
+        this.ok = false
+        this.errors.push(ProblemFieldError(location, field, code, message))
+    }
+
+    ## Converts validation failures into a standardized RFC 7807 `422 Unprocessable Entity` `ProblemDetails` object.
+    ## @param instance Request path (e.g. `req.path`).
+    ## @param requestId Correlation `X-Request-Id` string.
+    ## @returns Populated `ProblemDetails` with structured `errors` array.
+    func toProblemDetails(instance: str, requestId: str) -> ProblemDetails {
+        pd = ProblemDetails(422, "Validation Failed", "One or more request parameters failed schema validation")
+            .withType("https://uplift.uplang.dev/problems/validation-error")
+        if instance != "" { pd.withInstance(instance) }
+        if requestId != "" { pd.withRequestId(requestId) }
+        for i in range(len(this.errors)) {
+            fe = this.errors[i]
+            pd.withFieldError(fe.location, fe.field, fe.code, fe.message)
+        }
+        return pd
+    }
+}
+
+## Validates a string value against `rule` (type, bounds, length, enum, pattern) and records any violations into `out`.
+## @param rule Active `FieldRule`.
+## @param raw Extracted raw string value.
+## @param out Destination `ValidationResult`.
+func validateStringScalar(rule: FieldRule, raw: str, out: ValidationResult) -> nil {
+    if rule.fieldType == "int" {
+        okBox = [false]
+        v = parseStrictSignedInt(raw, okBox)
+        if !okBox[0] {
+            out.addError(rule.location, rule.name, "type", "expected integer")
+            return
+        }
+        if rule.hasMinVal && v < rule.minVal {
+            out.addError(rule.location, rule.name, "min", "must be >= " + str(rule.minVal))
+        }
+        if rule.hasMaxVal && v > rule.maxVal {
+            out.addError(rule.location, rule.name, "max", "must be <= " + str(rule.maxVal))
+        }
+        out.values[rule.location + "." + rule.name] = str(v)
+        return
+    }
+    if rule.fieldType == "bool" {
+        low = raw.trim().toLower()
+        if low != "true" && low != "false" && low != "1" && low != "0" {
+            out.addError(rule.location, rule.name, "type", "expected boolean (true/false)")
+            return
+        }
+        out.values[rule.location + "." + rule.name] = low
+        return
+    }
+    if rule.fieldType == "email" && !isValidEmail(raw) {
+        out.addError(rule.location, rule.name, "format", "expected valid email address")
+    }
+    if rule.fieldType == "uuid" && !isValidUuid(raw) {
+        out.addError(rule.location, rule.name, "format", "expected canonical UUID")
+    }
+    if rule.hasMinLen && len(raw) < rule.minLen {
+        out.addError(rule.location, rule.name, "minLength", "length must be >= " + str(rule.minLen))
+    }
+    if rule.hasMaxLen && len(raw) > rule.maxLen {
+        out.addError(rule.location, rule.name, "maxLength", "length must be <= " + str(rule.maxLen))
+    }
+    if rule.pattern != "" && !matchValidationPattern(rule.pattern, raw) {
+        out.addError(rule.location, rule.name, "pattern", "value does not match pattern " + rule.pattern)
+    }
+    if len(rule.enumValues) > 0 {
+        found = false
+        for i in range(len(rule.enumValues)) {
+            if rule.enumValues[i] == raw { found = true; break }
+        }
+        if !found {
+            out.addError(rule.location, rule.name, "enum", "value must be one of: " + rule.enumValues.join(", "))
+        }
+    }
+    out.values[rule.location + "." + rule.name] = raw
+}
+
+## Validates a single JSON body property against `rule` and appends any errors to `out`.
+## @param rule Active body `FieldRule`.
+## @param bodyObj Parsed top-level JSON object.
+## @param out Destination `ValidationResult`.
+func validateJsonBodyRule(rule: FieldRule, bodyObj: Json, out: ValidationResult) -> nil {
+    if !bodyObj.has(rule.name) || bodyObj.get(rule.name).kind() == "null" {
+        if rule.required {
+            out.addError("body", rule.name, "required", "missing required body field")
+        }
+        return
+    }
+    jv = bodyObj.get(rule.name)
+    jk = jv.kind()
+    if rule.fieldType == "int" {
+        if jk != "int" && jk != "number" {
+            out.addError("body", rule.name, "type", "expected integer")
+            return
+        }
+        iv = jv.asInt()
+        if rule.hasMinVal && iv < rule.minVal { out.addError("body", rule.name, "min", "must be >= " + str(rule.minVal)) }
+        if rule.hasMaxVal && iv > rule.maxVal { out.addError("body", rule.name, "max", "must be <= " + str(rule.maxVal)) }
+        out.values["body." + rule.name] = str(iv)
+        return
+    }
+    if rule.fieldType == "float" {
+        if jk != "float" && jk != "int" && jk != "number" {
+            out.addError("body", rule.name, "type", "expected number")
+            return
+        }
+        out.values["body." + rule.name] = jv.stringify()
+        return
+    }
+    if rule.fieldType == "bool" {
+        if jk != "bool" {
+            out.addError("body", rule.name, "type", "expected boolean")
+            return
+        }
+        if jv.asBool() { out.values["body." + rule.name] = "true" }
+        else { out.values["body." + rule.name] = "false" }
+        return
+    }
+    if rule.fieldType == "array" {
+        if jk != "array" {
+            out.addError("body", rule.name, "type", "expected array")
+            return
+        }
+        if rule.hasMinLen && jv.len() < rule.minLen { out.addError("body", rule.name, "minLength", "array length must be >= " + str(rule.minLen)) }
+        if rule.hasMaxLen && jv.len() > rule.maxLen { out.addError("body", rule.name, "maxLength", "array length must be <= " + str(rule.maxLen)) }
+        out.values["body." + rule.name] = jv.stringify()
+        return
+    }
+    if jk != "string" {
+        out.addError("body", rule.name, "type", "expected string")
+        return
+    }
+    validateStringScalar(rule, jv.asStr(), out)
+}
+
+## Declarative HTTP request validation schema combining Path, Query, Header, and JSON Body rules with OpenAPI 3.1 auto-export.
+class RequestSchema {
+    rules: List<FieldRule>
+    rejectUnknownBodyFields: bool
+
+    ## Initializes an empty request validation schema.
+    func init() {
+        this.rules = List<FieldRule>()
+        this.rejectUnknownBodyFields = false
+    }
+
+    ## Rejects unexpected extra properties in the JSON request body when `enabled` is true.
+    ## @param enabled True to enable strict additionalProperties=false checking.
+    ## @returns This `RequestSchema` for fluent chaining.
+    func strictBody(enabled: bool) -> RequestSchema {
+        this.rejectUnknownBodyFields = enabled
+        return this
+    }
+
+    ## Appends a custom `FieldRule` to this schema.
+    ## @param rule Configured `FieldRule`.
+    ## @returns This `RequestSchema` for fluent chaining.
+    func addRule(rule: FieldRule) -> RequestSchema {
+        this.rules.push(rule)
+        return this
+    }
+
+    ## Requires integer path parameter `name` within `[minVal, maxVal]`.
+    ## @param name Route path parameter name (e.g. `id`).
+    ## @param minVal Minimum inclusive value.
+    ## @param maxVal Maximum inclusive value.
+    ## @returns This `RequestSchema` for fluent chaining.
+    func pathInt(name: str, minVal: int, maxVal: int) -> RequestSchema {
+        r = FieldRule("path", name, "int", true)
+        r.hasMinVal = true; r.minVal = minVal
+        r.hasMaxVal = true; r.maxVal = maxVal
+        this.rules.push(r)
+        return this
+    }
+
+    ## Requires string path parameter `name` matching regex `pattern`.
+    ## @param name Route path parameter name.
+    ## @param pattern Regex pattern (e.g. `^[a-z0-9-]+$`).
+    ## @returns This `RequestSchema` for fluent chaining.
+    func pathPattern(name: str, pattern: str) -> RequestSchema {
+        r = FieldRule("path", name, "string", true)
+        r.pattern = pattern
+        this.rules.push(r)
+        return this
+    }
+
+    ## Declares an integer query parameter `name` with optional requirement and `[minVal, maxVal]` bounds.
+    ## @param name Query parameter name.
+    ## @param required True if mandatory.
+    ## @param minVal Minimum inclusive value.
+    ## @param maxVal Maximum inclusive value.
+    ## @returns This `RequestSchema` for fluent chaining.
+    func queryInt(name: str, required: bool, minVal: int, maxVal: int) -> RequestSchema {
+        r = FieldRule("query", name, "int", required)
+        r.hasMinVal = true; r.minVal = minVal
+        r.hasMaxVal = true; r.maxVal = maxVal
+        this.rules.push(r)
+        return this
+    }
+
+    ## Declares a string query parameter constrained to an allowed enum list.
+    ## @param name Query parameter name.
+    ## @param required True if mandatory.
+    ## @param allowed Allowed enum string values.
+    ## @returns This `RequestSchema` for fluent chaining.
+    func queryEnum(name: str, required: bool, allowed: List<str>) -> RequestSchema {
+        r = FieldRule("query", name, "string", required)
+        r.enumValues = allowed
+        this.rules.push(r)
+        return this
+    }
+
+    ## Requires an HTTP request header `name` with optional regex pattern.
+    ## @param name Header name (case-insensitive).
+    ## @param pattern Optional regex pattern (`""` skips pattern check).
+    ## @returns This `RequestSchema` for fluent chaining.
+    func headerRequired(name: str, pattern: str) -> RequestSchema {
+        r = FieldRule("header", name.toLower(), "string", true)
+        r.pattern = pattern
+        this.rules.push(r)
+        return this
+    }
+
+    ## Declares a JSON body string field with length bounds and optional pattern.
+    ## @param name JSON property name.
+    ## @param required True if mandatory.
+    ## @param minLen Minimum string length (`< 0` disables).
+    ## @param maxLen Maximum string length (`< 0` disables).
+    ## @param pattern Optional regex pattern (`""` disables).
+    ## @returns This `RequestSchema` for fluent chaining.
+    func bodyStr(name: str, required: bool, minLen: int, maxLen: int, pattern: str) -> RequestSchema {
+        r = FieldRule("body", name, "string", required)
+        if minLen >= 0 { r.hasMinLen = true; r.minLen = minLen }
+        if maxLen >= 0 { r.hasMaxLen = true; r.maxLen = maxLen }
+        r.pattern = pattern
+        this.rules.push(r)
+        return this
+    }
+
+    ## Declares a JSON body email field.
+    ## @param name JSON property name.
+    ## @param required True if mandatory.
+    ## @returns This `RequestSchema` for fluent chaining.
+    func bodyEmail(name: str, required: bool) -> RequestSchema {
+        this.rules.push(FieldRule("body", name, "email", required))
+        return this
+    }
+
+    ## Declares a JSON body integer field with `[minVal, maxVal]` range bounds.
+    ## @param name JSON property name.
+    ## @param required True if mandatory.
+    ## @param minVal Minimum inclusive value.
+    ## @param maxVal Maximum inclusive value.
+    ## @returns This `RequestSchema` for fluent chaining.
+    func bodyInt(name: str, required: bool, minVal: int, maxVal: int) -> RequestSchema {
+        r = FieldRule("body", name, "int", required)
+        r.hasMinVal = true; r.minVal = minVal
+        r.hasMaxVal = true; r.maxVal = maxVal
+        this.rules.push(r)
+        return this
+    }
+
+    ## Declares a JSON body boolean field.
+    ## @param name JSON property name.
+    ## @param required True if mandatory.
+    ## @returns This `RequestSchema` for fluent chaining.
+    func bodyBool(name: str, required: bool) -> RequestSchema {
+        this.rules.push(FieldRule("body", name, "bool", required))
+        return this
+    }
+
+    ## Declares a JSON body string field constrained to an allowed enum list.
+    ## @param name JSON property name.
+    ## @param required True if mandatory.
+    ## @param allowed Allowed string values.
+    ## @returns This `RequestSchema` for fluent chaining.
+    func bodyEnum(name: str, required: bool, allowed: List<str>) -> RequestSchema {
+        r = FieldRule("body", name, "string", required)
+        r.enumValues = allowed
+        this.rules.push(r)
+        return this
+    }
+
+    ## Validates `req` against every configured Path, Query, Header, and JSON Body rule.
+    ## @param req Parsed HTTP request with matched route `params`.
+    ## @returns `ValidationResult` (`ok == true` when all constraints hold).
+    func validate(req: HttpRequest) -> ValidationResult {
+        out = ValidationResult()
+        hasBodyRules = false
+        allowedBody = Map<str, bool>()
+        for i in range(len(this.rules)) {
+            r = this.rules[i]
+            if r.location == "body" {
+                hasBodyRules = true
+                allowedBody[r.name] = true
+                continue
+            }
+            present = false
+            rawVal = ""
+            if r.location == "path" {
+                if req.params.has(r.name) && req.params[r.name] != "" {
+                    present = true
+                    rawVal = req.params[r.name]
+                }
+            } else if r.location == "query" {
+                if req.queryParams.has(r.name) && req.queryParams[r.name] != "" {
+                    present = true
+                    rawVal = req.queryParams[r.name]
+                }
+            } else if r.location == "header" {
+                hv = req.headerOr(r.name, "")
+                if hv != "" {
+                    present = true
+                    rawVal = hv
+                }
+            }
+            if !present {
+                if r.required { out.addError(r.location, r.name, "required", "missing required " + r.location + " parameter") }
+            } else {
+                validateStringScalar(r, rawVal, out)
+            }
+        }
+        if hasBodyRules || this.rejectUnknownBodyFields {
+            j = json.parse(req.body)
+            if !j.isValid() || j.kind() != "object" {
+                out.addError("body", "$", "json", "request body must be a valid JSON object")
+                return out
+            }
+            for i in range(len(this.rules)) {
+                if this.rules[i].location == "body" {
+                    validateJsonBodyRule(this.rules[i], j, out)
+                }
+            }
+            if this.rejectUnknownBodyFields {
+                bks = j.keys()
+                for i in range(len(bks)) {
+                    if !allowedBody.has(bks[i]) {
+                        out.addError("body", bks[i], "unknown", "unexpected unknown body property")
+                    }
+                }
+            }
+        }
+        return out
+    }
+
+    ## Exports all Path, Query, and Header rules as an OpenAPI 3.1 `parameters` JSON array.
+    ## @returns OpenAPI 3.1 `parameters` array.
+    func toOpenApiParameters() -> Json {
+        arr = json.array()
+        for i in range(len(this.rules)) {
+            r = this.rules[i]
+            if r.location == "body" { continue }
+            p = json.object()
+            p.setStr("name", r.name)
+            p.setStr("in", r.location)
+            p.setBool("required", r.required || r.location == "path")
+            p.set("schema", r.toOpenApiSchema())
+            if r.description != "" { p.setStr("description", r.description) }
+            arr.push(p)
+        }
+        return arr
+    }
+
+    ## Exports all JSON Body rules as an OpenAPI 3.1 `requestBody` object (or empty object if no body rules exist).
+    ## @returns OpenAPI 3.1 `requestBody` JSON object.
+    func toOpenApiRequestBody() -> Json {
+        props = json.object()
+        reqArr = json.array()
+        hasAny = false
+        for i in range(len(this.rules)) {
+            r = this.rules[i]
+            if r.location != "body" { continue }
+            hasAny = true
+            props.set(r.name, r.toOpenApiSchema())
+            if r.required { reqArr.pushStr(r.name) }
+        }
+        if !hasAny { return json.object() }
+        sch = json.object()
+        sch.setStr("type", "object")
+        sch.set("properties", props)
+        if reqArr.len() > 0 { sch.set("required", reqArr) }
+        if this.rejectUnknownBodyFields { sch.setBool("additionalProperties", false) }
+        mt = json.object()
+        mt.set("schema", sch)
+        content = json.object()
+        content.set("application/json", mt)
+        rb = json.object()
+        rb.setBool("required", true)
+        rb.set("content", content)
+        return rb
+    }
+
+    ## Serializes this `RequestSchema` to JSON for multi-worker config transfer.
+    ## @returns JSON string representation.
+    func toJson() -> str {
+        o = json.object()
+        o.setBool("rejectUnknownBodyFields", this.rejectUnknownBodyFields)
+        ra = json.array()
+        for i in range(len(this.rules)) { ra.push(this.rules[i].toJsonObj()) }
+        o.set("rules", ra)
+        return o.stringify()
+    }
+}
+
+## Reconstructs a `RequestSchema` from a JSON string produced by `RequestSchema.toJson()`.
+## @param rawJson Serialized schema JSON string.
+## @returns Reconstructed `RequestSchema`.
+func parseRequestSchemaJson(rawJson: str) -> RequestSchema {
+    sc = RequestSchema()
+    j = json.parse(rawJson)
+    if !j.isValid() || j.kind() != "object" { return sc }
+    sc.rejectUnknownBodyFields = j.get("rejectUnknownBodyFields").asBool()
+    ra = j.get("rules")
+    if ra.isValid() && ra.kind() == "array" {
+        for i in range(ra.len()) { sc.rules.push(parseFieldRuleJson(ra.at(i))) }
+    }
+    return sc
+}

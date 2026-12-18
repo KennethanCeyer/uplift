@@ -91,6 +91,103 @@ Flushes any partial byte padded with zero bits and returns the encoded byte stri
 
 **Returns:** Encoded raw Deflate byte string.
 
+### `DecompressResult`
+
+```up
+class DecompressResult
+```
+
+Result of bounded HTTP payload decompression with explicit compression-bomb signaling.
+
+#### Fields
+
+| Field | Declaration |
+| --- | --- |
+| `ok` | `ok: bool` |
+| `tooLarge` | `tooLarge: bool` |
+| `data` | `data: str` |
+| `error` | `error: str` |
+
+#### `init`
+
+```up
+func init(ok: bool, tooLarge: bool, data: str, error: str)
+```
+
+Initializes a bounded decompression result.
+
+| Parameter | Description |
+| --- | --- |
+| `ok` | True when decompression succeeded within all safety limits. |
+| `tooLarge` | True when aborted due to output byte limit or compression-bomb ratio limit. |
+| `data` | Decompressed payload bytes when `ok == true`. |
+| `error` | Diagnostic error message when `ok == false`. |
+
+### `DeflateBitReader`
+
+```up
+class DeflateBitReader
+```
+
+Bit-level LSB-first reader for bounded RFC 1951 Deflate decompression.
+
+#### Fields
+
+| Field | Declaration |
+| --- | --- |
+| `data` | `data: str` |
+| `bytePos` | `bytePos: int` |
+| `bitBuf` | `bitBuf: int` |
+| `bitCount` | `bitCount: int` |
+| `eof` | `eof: bool` |
+
+#### `init`
+
+```up
+func init(raw: str, startOffset: int)
+```
+
+Initializes a bit reader over `raw` starting at `startOffset`.
+
+| Parameter | Description |
+| --- | --- |
+| `raw` | Compressed byte buffer. |
+| `startOffset` | Byte index where raw Deflate stream begins. |
+
+#### `readBits`
+
+```up
+func readBits(numBits: int) -> int
+```
+
+Reads `numBits` bits in LSB-first order.
+
+| Parameter | Description |
+| --- | --- |
+| `numBits` | Number of bits to read (`0..24`). |
+
+**Returns:** Unsigned integer value of the read bits.
+
+#### `readFixedLitLen`
+
+```up
+func readFixedLitLen() -> int
+```
+
+Reads a single fixed-Huffman literal/length symbol (`0..287`) per RFC 1951 section 3.2.6.
+
+**Returns:** Decoded symbol code or `-1` on EOF/invalid bitstream.
+
+#### `readFixedDist`
+
+```up
+func readFixedDist() -> int
+```
+
+Reads a 5-bit MSB-first fixed-Huffman distance code (`0..29`).
+
+**Returns:** Distance symbol index or `-1` on EOF.
+
 ## Functions
 
 ### `httpCrc32`
@@ -233,4 +330,69 @@ Conditionally compresses `res.body` using `gzip` or `deflate` when permitted by 
 | `minBytes` | Minimum payload size threshold in bytes (e.g. `256` or `1024`). |
 
 **Returns:** True if the response body was compressed and headers were updated.
+
+### `computeDecompressCap`
+
+```up
+func computeDecompressCap(compressedLen: int, maxOutBytes: int, maxRatio: int) -> int
+```
+
+Computes the effective byte cap for bounded decompression combining `maxOutBytes` and `maxExpansionRatio`.
+
+| Parameter | Description |
+| --- | --- |
+| `compressedLen` | Input compressed byte count. |
+| `maxOutBytes` | Absolute maximum output size in bytes. |
+| `maxRatio` | Maximum allowed expansion ratio (e.g. `50` blocks >50x zip bombs; `0` disables ratio check). |
+
+**Returns:** Effective upper byte limit for decompressed output.
+
+### `httpDeflateDecompressBounded`
+
+```up
+func httpDeflateDecompressBounded(raw: str, startOffset: int, maxOutBytes: int, maxRatio: int) -> DecompressResult
+```
+
+Safely decompresses an RFC 1951 raw Deflate stream (stored + fixed Huffman) with strict output size and expansion-ratio bomb guards.
+
+| Parameter | Description |
+| --- | --- |
+| `raw` | Raw Deflate byte stream. |
+| `startOffset` | Byte index within `raw` where the Deflate stream starts. |
+| `maxOutBytes` | Maximum allowed decompressed output length in bytes. |
+| `maxRatio` | Maximum allowed expansion ratio (`0` disables ratio limit). |
+
+**Returns:** `DecompressResult` indicating success or bomb/corruption rejection.
+
+### `httpGzipDecompressBounded`
+
+```up
+func httpGzipDecompressBounded(raw: str, maxOutBytes: int, maxRatio: int) -> DecompressResult
+```
+
+Safely decompresses an RFC 1952 Gzip payload with header validation, CRC-32 check, and compression-bomb limits.
+
+| Parameter | Description |
+| --- | --- |
+| `raw` | Gzip-encoded payload bytes. |
+| `maxOutBytes` | Maximum permitted decompressed byte size. |
+| `maxRatio` | Maximum permitted expansion ratio (`0` disables ratio limit). |
+
+**Returns:** `DecompressResult` with `tooLarge == true` if a compression bomb is detected.
+
+### `httpZlibDecompressBounded`
+
+```up
+func httpZlibDecompressBounded(raw: str, maxOutBytes: int, maxRatio: int) -> DecompressResult
+```
+
+Safely decompresses an RFC 1950 Zlib (`deflate`) payload with header validation, Adler-32 check, and compression-bomb limits.
+
+| Parameter | Description |
+| --- | --- |
+| `raw` | Zlib-encoded payload bytes. |
+| `maxOutBytes` | Maximum permitted decompressed byte size. |
+| `maxRatio` | Maximum permitted expansion ratio (`0` disables ratio limit). |
+
+**Returns:** `DecompressResult` with `tooLarge == true` if a compression bomb is detected.
 

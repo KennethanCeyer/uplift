@@ -1,0 +1,581 @@
+##! HTTP/1.1 & HTTP/2 request dispatchers, zero-allocation GET fast path, built-in OAuth/MCP handlers, and flow-controlled HTTP/2 frame processor.
+
+import net
+import os
+import json
+import cancel
+import atomic
+import jsonEscape, eqIgnoreCase from core.extensions
+import HttpRequest from protocol.http_parser
+import HttpResponse, fastWriteJson from protocol.http_codec
+import sseEventGenerator, pumpSseSideStream, sseCloseResponseHeaders, appendDecimalInt from protocol.sse
+import H2Session, h2IsPreface, h2IsPartialPreface, h2DecodeFrame, h2EncodeSettingsAck, h2EncodePingAck, h2EncodeGoaway, h2EncodeRstStream, h2ReadU32 from protocol.http2
+import Router from routing.router
+import serveStaticFileZeroCopy, StaticFileCache from runtime.static_files
+import buildBuiltInOpenApiJson, buildBuiltInDocsHtml from mvc.builtin_api
+import OAuth2Provider, createDefaultOAuth2Provider, parseOAuthBody from security.oauth2
+import McpServer, createBuiltInUpliftMcpServer from mcp.mcp
+
+## Formats the live Router table into a compact JSON string, optionally filtered by HTTP method.
+## @param router Active Router instance.
+## @param methodFilter Optional uppercase HTTP verb filter, or empty string for all routes.
+## @returns JSON object string listing matched routes.
+func formatRouterTableJsonImpl(router: Router, methodFilter: str) -> str {
+    sbR = StrBuf()
+    sbR.append("{\"count\":" + str(router.routeCount()) + ",\"routes\":[")
+    selected = router.routes
+    if methodFilter != "" { selected = router.routesForMethod(methodFilter) }
+    for ri in range(len(selected)) {
+        if ri > 0 { sbR.append(",") }
+        rt = selected[ri]
+        sbR.append("{\"method\":\"" + rt.method + "\",\"pattern\":\"" + rt.pattern.jsonEscape() + "\",\"tag\":\"" + rt.tag + "\"}")
+    }
+    sbR.append("]}")
+    return sbR.str()
+}
+
+## Worker-local lazy container for optional OAuth 2.0 and MCP services so benchmark/HTTP workers allocate zero overhead until accessed.
+class WorkerServices {
+    oauthReady: bool
+    mcpReady: bool
+    oauthProv: OAuth2Provider?
+    mcpSrv: McpServer?
+
+    ## Initializes an empty lazy service holder without constructing provider maps.
+    func init() {
+        this.oauthReady = false
+        this.mcpReady = false
+        this.oauthProv = nil
+        this.mcpSrv = nil
+    }
+
+    ## Returns the lazily-initialized default OAuth2Provider on first OAuth route access.
+    ## @returns Worker-local OAuth2Provider instance.
+    func getOAuth() -> OAuth2Provider {
+        if !this.oauthReady {
+            jwtSecret = os.env("UPLIFT_JWT_SECRET")
+            if jwtSecret == "" { jwtSecret = "uplift-dev-jwt-secret-change-me" }
+            this.oauthProv = createDefaultOAuth2Provider("http://127.0.0.1:8080", jwtSecret)
+            this.oauthReady = true
+        }
+        return this.oauthProv.expect("oauth provider initialized")
+    }
+
+    ## Returns the lazily-initialized built-in MCP server on first `/mcp` request.
+    ## @param router Active Router instance inspected by MCP `list_routes` tool.
+    ## @returns Worker-local McpServer instance.
+    func getMcp(router: Router) -> McpServer {
+        if !this.mcpReady {
+            this.mcpSrv = createBuiltInUpliftMcpServer(buildBuiltInOpenApiJson(), formatRouterTableJsonImpl(router, ""))
+            this.mcpReady = true
+        }
+        return this.mcpSrv.expect("mcp server initialized")
+    }
+}
+
+## Dispatches built-in OAuth 2.0 and JWT endpoints (`hid` 106..111) onto `clientFd`.
+## @param clientFd Connected client socket descriptor.
+## @param req Parsed HTTP request.
+## @param hid Matched built-in handler ID (`106..111`).
+## @param services Worker-local lazy services container.
+## @returns True if Keep-Alive connection should remain open.
+func dispatchBuiltInOAuth(clientFd: int, req: HttpRequest, hid: int, services: WorkerServices) -> bool {
+    oauthProv = services.getOAuth()
+    if hid == 106 {
+        fastWriteJson(clientFd, oauthProv.discoveryMetadataJson(), req.keepAlive)
+        return req.keepAlive
+    }
+    if hid == 107 {
+        params = parseOAuthBody(req.body)
+        if !params.has("grant_type") && params.has("grantType") { params["grant_type"] = params["grantType"] }
+        if !params.has("client_id") && params.has("clientId") { params["client_id"] = params["clientId"] }
+        if !params.has("client_secret") && params.has("clientSecret") { params["client_secret"] = params["clientSecret"] }
+        tokRes = oauthProv.exchangeToken(params, req.headerOr("authorization", ""))
+        HttpResponse().status(tokRes.statusCode).header("Cache-Control", "no-store").header("Pragma", "no-cache").setKeepAlive(req.keepAlive).json(tokRes.toJson()).writeToFd(clientFd)
+        return req.keepAlive
+    }
+    if hid == 108 {
+        ar = oauthProv.authorize(req.queryOr("client_id", ""), req.queryOr("redirect_uri", ""), req.queryOr("scope", ""), req.queryOr("state", ""), req.queryOr("sub", "demo-user"), req.queryOr("code_challenge", ""), req.queryOr("code_challenge_method", "S256"))
+        if !ar.ok {
+            errAuth = json.object()
+            errAuth.setStr("error", ar.error)
+            errAuth.setStr("error_description", ar.errorDescription)
+            HttpResponse().status(400).setKeepAlive(req.keepAlive).json(errAuth.stringify()).writeToFd(clientFd)
+            return req.keepAlive
+        }
+        okAuth = json.object()
+        okAuth.setStr("code", ar.code)
+        okAuth.setStr("state", ar.state)
+        okAuth.setStr("redirect_uri", ar.redirectLocation)
+        fastWriteJson(clientFd, okAuth.stringify(), req.keepAlive)
+        return req.keepAlive
+    }
+    if hid == 109 {
+        ip = parseOAuthBody(req.body)
+        tokIn = ""
+        if ip.has("token") { tokIn = ip["token"] }
+        fastWriteJson(clientFd, oauthProv.introspect(tokIn), req.keepAlive)
+        return req.keepAlive
+    }
+    if hid == 110 {
+        rp = parseOAuthBody(req.body)
+        tokRev = ""
+        if rp.has("token") { tokRev = rp["token"] }
+        rObj = json.object()
+        rObj.setBool("revoked", oauthProv.revoke(tokRev))
+        fastWriteJson(clientFd, rObj.stringify(), req.keepAlive)
+        return req.keepAlive
+    }
+    vr = oauthProv.verifyAccessToken(req.headerOr("authorization", ""), ["read"])
+    if !vr.ok {
+        errMe = json.object()
+        errMe.setStr("error", vr.error)
+        errMe.setStr("path", "/api/me")
+        HttpResponse().status(401).header("WWW-Authenticate", "Bearer realm=\"uplift\"").setKeepAlive(req.keepAlive).json(errMe.stringify()).writeToFd(clientFd)
+        return req.keepAlive
+    }
+    meObj = json.object()
+    meObj.setStr("sub", vr.claims.sub)
+    meObj.setStr("iss", vr.claims.iss)
+    meObj.setStr("aud", vr.claims.aud)
+    meObj.setStr("scope", vr.claims.scope)
+    meObj.setStr("jti", vr.claims.jti)
+    meObj.setBool("authenticated", true)
+    fastWriteJson(clientFd, meObj.stringify(), req.keepAlive)
+    return req.keepAlive
+}
+
+## Built-in high-performance handler dispatcher with lazy worker-local OAuth 2.0 and MCP initialization.
+## @param clientFd Connected client socket descriptor.
+## @param req Parsed HTTP request with route parameters populated.
+## @param router Configured Router instance.
+## @param staticRoot Static file root directory (empty if disabled).
+## @param cancelHandle Server/request cooperative cancellation token handle.
+## @param reqCountHandle Shared atomic request counter handle.
+## @param cancelCountHandle Shared atomic cancelled-request counter handle.
+## @param services Lazy worker-local `WorkerServices` container.
+## @returns True if the TCP connection should stay open (Keep-Alive), false if it should be closed.
+func dispatchHttpRequestLazyImpl(clientFd: int, req: HttpRequest, router: Router, staticRoot: str, cancelHandle: int, reqCountHandle: int, cancelCountHandle: int, services: WorkerServices) -> bool {
+    if cancelHandle != 0 && cancel.isCancelled(cancelHandle) {
+        if cancelCountHandle != 0 { atomic.add(cancelCountHandle, 1) }
+        HttpResponse().status(503).setKeepAlive(false).json("{\"error\":\"server shutting down\"}").writeToFd(clientFd)
+        return false
+    }
+    if reqCountHandle != 0 { atomic.add(reqCountHandle, 1) }
+
+    if req.method == "GET" {
+        if req.path == "/health" {
+            fastWriteJson(clientFd, "{\"status\":\"ok\",\"server\":\"uplift\"}", req.keepAlive)
+            return req.keepAlive
+        }
+        if req.path == "/api/json" || req.path == "/json" {
+            fastWriteJson(clientFd, "{\"message\":\"Hello from uplift\",\"framework\":\"uplift\",\"zeroCopy\":true}", req.keepAlive)
+            return req.keepAlive
+        }
+        if req.path == "/sse" || req.path == "/events" {
+            cnt = 10
+            cStr = req.queryOr("count", "")
+            if cStr != "" {
+                parsedC = cStr.toInt()
+                if parsedC > 0 && parsedC <= 10000 { cnt = parsedC }
+            }
+            startId = 1
+            leId = req.headerOr("last-event-id", "")
+            if leId != "" {
+                startId = leId.toInt() + 1
+                if startId <= 0 { startId = 1 }
+            }
+            reqTok = cancel.child(cancelHandle)
+            gen = side sseEventGenerator("tick", cnt, startId)
+            pumpSseSideStream(clientFd, gen, reqTok)
+            cancel.free(reqTok)
+            return false
+        }
+    }
+
+    rm = router.matchRoute(req.method, req.path)
+    if rm.matched {
+        req.params = rm.params
+        hid = rm.handlerId
+        if hid == 100 {
+            uid = req.paramOr("id", "0")
+            qFmt = req.queryOr("format", "full")
+            fastWriteJson(clientFd, "{\"id\":\"" + uid.jsonEscape() + "\",\"name\":\"user-" + uid.jsonEscape() + "\",\"format\":\"" + qFmt.jsonEscape() + "\",\"ok\":true}", req.keepAlive)
+            return req.keepAlive
+        }
+        if hid == 101 {
+            fastWriteJson(clientFd, "{\"echo\":\"" + req.body.jsonEscape() + "\",\"bytes\":" + str(len(req.body)) + "}", req.keepAlive)
+            return req.keepAlive
+        }
+        if hid == 102 {
+            fastWriteJson(clientFd, formatRouterTableJsonImpl(router, req.queryOr("method", "")), req.keepAlive)
+            return req.keepAlive
+        }
+        if hid == 103 && staticRoot != "" {
+            serveStaticFileZeroCopy(clientFd, req, staticRoot, "/" + req.paramOr("filepath", "index.html"))
+            return req.keepAlive
+        }
+        if hid == 104 {
+            fastWriteJson(clientFd, buildBuiltInOpenApiJson(), req.keepAlive)
+            return req.keepAlive
+        }
+        if hid == 105 {
+            HttpResponse().status(200).setKeepAlive(req.keepAlive).html(buildBuiltInDocsHtml()).writeToFd(clientFd)
+            return req.keepAlive
+        }
+        if hid >= 106 && hid <= 111 {
+            return dispatchBuiltInOAuth(clientFd, req, hid, services)
+        }
+        if hid == 112 {
+            mcpSrv = services.getMcp(router)
+            mRes = mcpSrv.handleHttpPost(req.body, req.headerOr("mcp-session-id", ""))
+            resMcp = HttpResponse().status(mRes.statusCode).setKeepAlive(req.keepAlive)
+            if mRes.sessionId != "" { resMcp.header("Mcp-Session-Id", mRes.sessionId) }
+            if mRes.body != "" { resMcp.json(mRes.body) }
+            else { resMcp.text("") }
+            resMcp.writeToFd(clientFd)
+            return req.keepAlive
+        }
+        fastWriteJson(clientFd, "{\"handler\":" + str(hid) + ",\"path\":\"" + req.path.jsonEscape() + "\"}", req.keepAlive)
+        return req.keepAlive
+    }
+
+    if rm.methodNotAllowed {
+        HttpResponse().status(405).header("Allow", rm.allowedMethods).setKeepAlive(req.keepAlive).json("{\"error\":\"method not allowed\"}").writeToFd(clientFd)
+        return req.keepAlive
+    }
+    if staticRoot != "" && (req.method == "GET" || req.method == "HEAD") {
+        if req.path.startsWith("/static/") {
+            serveStaticFileZeroCopy(clientFd, req, staticRoot, req.path.readN(7, len(req.path) - 7).toStr())
+            return req.keepAlive
+        }
+        if req.path.startsWith("/files/") {
+            serveStaticFileZeroCopy(clientFd, req, staticRoot, req.path.readN(6, len(req.path) - 6).toStr())
+            return req.keepAlive
+        }
+    }
+    HttpResponse().status(404).setKeepAlive(req.keepAlive).json("{\"error\":\"not found\",\"path\":\"" + req.path.jsonEscape() + "\"}").writeToFd(clientFd)
+    return req.keepAlive
+}
+
+## Resolves an HTTP/2 or HTTP/3 multiplexed request against built-in endpoints and `router`, returning a ready HttpResponse.
+## @param req Decoded HTTP/2 or HTTP/3 HttpRequest.
+## @param router Configured Router instance.
+## @returns Populated HttpResponse ready for HPACK/QPACK framing.
+func resolveMultiplexedHttpResponseImpl(req: HttpRequest, router: Router) -> HttpResponse {
+    if req.method == "GET" {
+        if req.path == "/health" {
+            return HttpResponse().status(200).json("{\"status\":\"ok\",\"server\":\"uplift\",\"protocol\":\"" + req.version + "\"}")
+        }
+        if req.path == "/api/json" || req.path == "/json" {
+            return HttpResponse().status(200).json("{\"message\":\"Hello from uplift\",\"framework\":\"uplift\",\"protocol\":\"" + req.version + "\",\"zeroCopy\":true}")
+        }
+        if req.path == "/openapi.json" {
+            return HttpResponse().status(200).json(buildBuiltInOpenApiJson())
+        }
+        if req.path == "/docs" || req.path == "/docs/" {
+            return HttpResponse().status(200).html(buildBuiltInDocsHtml())
+        }
+        if req.path == "/api/routes" {
+            return HttpResponse().status(200).json(formatRouterTableJsonImpl(router, ""))
+        }
+    }
+    if req.method == "POST" && req.path == "/api/echo" {
+        return HttpResponse().status(200).json("{\"echo\":\"" + req.body.jsonEscape() + "\",\"protocol\":\"" + req.version + "\"}")
+    }
+    m = router.matchRoute(req.method, req.path)
+    if m.matched {
+        if m.handlerId == 104 || m.handlerId == 100 {
+            uid = ""
+            if m.params.has("id") { uid = m.params["id"] }
+            return HttpResponse().status(200).json("{\"id\":\"" + uid.jsonEscape() + "\",\"name\":\"user-" + uid.jsonEscape() + "\",\"protocol\":\"" + req.version + "\",\"ok\":true}")
+        }
+        return HttpResponse().status(200).json("{\"ok\":true,\"path\":\"" + req.path.jsonEscape() + "\",\"protocol\":\"" + req.version + "\"}")
+    }
+    if m.methodNotAllowed {
+        return HttpResponse().status(405).header("Allow", m.allowedMethods).json("{\"error\":\"method not allowed\"}")
+    }
+    return HttpResponse().status(404).json("{\"error\":\"not found\",\"path\":\"" + req.path.jsonEscape() + "\"}")
+}
+
+## Processes buffered RFC 9113 HTTP/2 frames on `tagFd` with full SETTINGS, HPACK dynamic table, WINDOW_UPDATE flow control, CONTINUATION, RST_STREAM, and GOAWAY handling.
+## @param tagFd Connected HTTP/2 client socket descriptor.
+## @param sess Per-connection H2Session state.
+## @param rawBuf Buffered raw bytes to parse.
+## @param router Configured Router instance.
+## @param reqCounter Single-element counter box incremented per completed HTTP/2 stream.
+## @returns Remaining unconsumed bytes (or `"__CLOSE__"` to terminate the connection).
+func processH2ConnectionBufferImpl(tagFd: int, sess: H2Session, rawBuf: str, router: Router, reqCounter: List<int>) -> str {
+    cur = rawBuf
+    if sess.awaitingPreface {
+        if h2IsPartialPreface(cur) { return cur }
+        if h2IsPreface(cur) {
+            sess.awaitingPreface = false
+            if len(cur) > 24 { cur = cur.readN(24, len(cur) - 24).toStr() }
+            else { cur = "" }
+        } else {
+            sess.awaitingPreface = false
+        }
+    }
+    while len(cur) >= 9 {
+        fr = h2DecodeFrame(cur, sess.maxFrameSize)
+        if !fr.valid {
+            net.writeAllFd(tagFd, h2EncodeGoaway(sess.lastStreamId, 1))
+            return "__CLOSE__"
+        }
+        if !fr.complete { break }
+        if fr.consumedBytes >= len(cur) { cur = "" }
+        else { cur = cur.readN(fr.consumedBytes, len(cur) - fr.consumedBytes).toStr() }
+
+        if fr.frameType == 4 {
+            sErr = sess.onSettings(fr.flags, fr.payload)
+            if sErr != 0 {
+                net.writeAllFd(tagFd, h2EncodeGoaway(sess.lastStreamId, sErr))
+                return "__CLOSE__"
+            }
+            if (fr.flags & 1) == 0 {
+                if net.writeAllFd(tagFd, h2EncodeSettingsAck()) < 0 { return "__CLOSE__" }
+            }
+        } else if fr.frameType == 6 {
+            if (fr.flags & 1) == 0 {
+                if net.writeAllFd(tagFd, h2EncodePingAck(fr.payload)) < 0 { return "__CLOSE__" }
+            }
+        } else if fr.frameType == 8 {
+            wErr = sess.onWindowUpdate(fr.streamId, fr.payload)
+            if wErr != 0 {
+                if fr.streamId == 0 {
+                    net.writeAllFd(tagFd, h2EncodeGoaway(sess.lastStreamId, wErr))
+                    return "__CLOSE__"
+                }
+                net.writeAllFd(tagFd, h2EncodeRstStream(fr.streamId, wErr))
+            } else {
+                flushed = ""
+                if fr.streamId == 0 { flushed = sess.flushAllPendingStreams() }
+                else { flushed = sess.flushPendingStream(fr.streamId) }
+                if len(flushed) > 0 && net.writeAllFd(tagFd, flushed) < 0 { return "__CLOSE__" }
+            }
+        } else if fr.frameType == 7 {
+            sess.onGoaway(fr.payload)
+            return "__CLOSE__"
+        } else if fr.frameType == 3 {
+            rc = 0
+            if len(fr.payload) >= 4 { rc = h2ReadU32(fr.payload, 0) }
+            sess.onResetWithError(fr.streamId, rc)
+        } else if fr.frameType == 1 || fr.frameType == 9 {
+            req = HttpRequest()
+            if fr.frameType == 1 { req = sess.onHeaders(fr.streamId, fr.flags, fr.payload) }
+            else { req = sess.onContinuation(fr.streamId, fr.flags, fr.payload) }
+            if req.complete {
+                res = resolveMultiplexedHttpResponseImpl(req, router)
+                wire = sess.encodeFlowControlledResponse(fr.streamId, res)
+                if net.writeAllFd(tagFd, wire) < 0 { return "__CLOSE__" }
+                reqCounter[0] = reqCounter[0] + 1
+            }
+        } else if fr.frameType == 0 {
+            if len(fr.payload) > 0 {
+                wu = sess.replenishRecvWindows(fr.streamId, len(fr.payload))
+                if len(wu) > 0 { net.writeAllFd(tagFd, wu) }
+            }
+            req = sess.onData(fr.streamId, fr.flags, fr.payload)
+            if req.complete {
+                res = resolveMultiplexedHttpResponseImpl(req, router)
+                wire = sess.encodeFlowControlledResponse(fr.streamId, res)
+                if net.writeAllFd(tagFd, wire) < 0 { return "__CLOSE__" }
+                reqCounter[0] = reqCounter[0] + 1
+            }
+        }
+    }
+    return cur
+}
+
+## Extracts a single URL query parameter value from a raw query StrSpan without allocating a map.
+## @param qSp Zero-copy StrSpan view over the query string without leading `?`.
+## @param key Target query key to locate.
+## @param fallback Default value when key is absent.
+## @returns Raw parameter value string or `fallback`.
+func fastQueryParamImpl(qSp: StrSpan, key: str, fallback: str) -> str {
+    qn = len(qSp)
+    kn = len(key)
+    if qn == 0 || kn == 0 { return fallback }
+    pos = 0
+    while pos < qn {
+        amp = qSp.indexOfByte(38, pos)
+        segEnd = amp
+        if segEnd < 0 { segEnd = qn }
+        eq = qSp.indexOfByte(61, pos)
+        if eq > pos && eq < segEnd && (eq - pos) == kn && qSp.readN(pos, kn).eqStr(key) {
+            return qSp.readN(eq + 1, segEnd - eq - 1).toStr()
+        }
+        pos = segEnd + 1
+    }
+    return fallback
+}
+
+## Extracts a single non-negative integer URL query parameter directly from a raw query StrSpan without allocating a string.
+## @param qSp Zero-copy StrSpan view over the query string without leading `?`.
+## @param key Target query key to locate.
+## @param fallback Default value when key is absent or non-numeric.
+## @returns Parsed non-negative integer value or `fallback`.
+func fastQueryParamIntImpl(qSp: StrSpan, key: str, fallback: int) -> int {
+    qn = len(qSp)
+    kn = len(key)
+    if qn == 0 || kn == 0 { return fallback }
+    pos = 0
+    while pos < qn {
+        amp = qSp.indexOfByte(38, pos)
+        segEnd = amp
+        if segEnd < 0 { segEnd = qn }
+        eq = qSp.indexOfByte(61, pos)
+        if eq > pos && eq < segEnd && (eq - pos) == kn && qSp.readN(pos, kn).eqStr(key) {
+            vPos = eq + 1
+            if vPos >= segEnd { return fallback }
+            acc = 0
+            while vPos < segEnd {
+                b = qSp.byteAt(vPos)
+                if b < 48 || b > 57 { return fallback }
+                acc = acc * 10 + (b - 48)
+                vPos += 1
+            }
+            return acc
+        }
+        pos = segEnd + 1
+    }
+    return fallback
+}
+
+## Zero-allocation fast path for single-packet HTTP/1.1 GET requests using a reusable worker-local scratch `StrBuf` for SSE framing.
+## @param clientFd Connected client socket descriptor.
+## @param raw Single-packet receive buffer.
+## @param fileCache Worker-local StaticFileCache instance.
+## @param staticRoot Configured static file root directory.
+## @param cancelHandle Server cooperative cancellation handle.
+## @param sseScratch Reusable worker-local `StrBuf` cleared and filled for batched SSE frame output.
+## @returns `0` to fall back, `1` if handled and keep-alive, `2` if handled and close.
+func tryFastHttpGetWithBufImpl(clientFd: int, raw: str, fileCache: StaticFileCache, staticRoot: str, cancelHandle: int, sseScratch: StrBuf) -> int {
+    n = len(raw)
+    if n < 18 { return 0 }
+    sp = raw.readN(0, n)
+    if sp.byteAt(0) != 71 || sp.byteAt(1) != 69 || sp.byteAt(2) != 84 || sp.byteAt(3) != 32 || sp.byteAt(4) != 47 { return 0 }
+    if sp.byteAt(n - 4) != 13 || sp.byteAt(n - 3) != 10 || sp.byteAt(n - 2) != 13 || sp.byteAt(n - 1) != 10 { return 0 }
+    lineEnd = sp.indexOfByte(13, 4)
+    if lineEnd <= 13 || lineEnd + 1 >= n || sp.byteAt(lineEnd + 1) != 10 { return 0 }
+    sp2 = sp.indexOfByte(32, 4)
+    if sp2 <= 4 || sp2 >= lineEnd { return 0 }
+    if !sp.readN(sp2 + 1, lineEnd - sp2 - 1).eqStr("HTTP/1.1") { return 0 }
+
+    hdrBlock = sp.readN(lineEnd + 2, n - lineEnd - 4)
+    keepAlive = true
+    pos = 0
+    hn = len(hdrBlock)
+    while pos < hn {
+        nl = hdrBlock.indexOfByte(13, pos)
+        if nl < 0 { break }
+        if nl == pos { return 0 }
+        b0 = hdrBlock.byteAt(pos)
+        # Fall back to full parser on Upgrade, Range, If-None-Match, Last-Event-ID, Transfer-Encoding
+        if b0 == 85 || b0 == 117 || b0 == 82 || b0 == 114 || b0 == 73 || b0 == 105 || b0 == 76 || b0 == 108 || b0 == 84 || b0 == 116 {
+            return 0
+        }
+        if b0 == 67 || b0 == 99 {
+            col = hdrBlock.indexOfByte(58, pos)
+            if col > pos && col < nl {
+                kSp = hdrBlock.readN(pos, col - pos)
+                if kSp.eqIgnoreCase("connection") {
+                    vs = col + 1
+                    while vs < nl && hdrBlock.byteAt(vs) == 32 { vs += 1 }
+                    vSp = hdrBlock.readN(vs, nl - vs)
+                    if vSp.eqIgnoreCase("close") { keepAlive = false }
+                    else if !vSp.eqIgnoreCase("keep-alive") { return 0 }
+                } else if kSp.eqIgnoreCase("content-length") {
+                    return 0
+                }
+            }
+        }
+        pos = nl + 2
+    }
+    if cancelHandle != 0 && cancel.isCancelled(cancelHandle) { return 0 }
+
+    targetLen = sp2 - 4
+    targetSp = sp.readN(4, targetLen)
+    qIdx = targetSp.indexOfByte(63, 0)
+    pathLen = targetLen
+    if qIdx >= 0 { pathLen = qIdx }
+    pathSp = targetSp.readN(0, pathLen)
+
+    if pathSp.eqStr("/health") {
+        fastWriteJson(clientFd, "{\"status\":\"ok\",\"server\":\"uplift\"}", keepAlive)
+        if keepAlive { return 1 }
+        return 2
+    }
+    if pathSp.eqStr("/api/json") || pathSp.eqStr("/json") {
+        fastWriteJson(clientFd, "{\"message\":\"Hello from uplift\",\"framework\":\"uplift\",\"zeroCopy\":true}", keepAlive)
+        if keepAlive { return 1 }
+        return 2
+    }
+    if pathLen > 11 && pathSp.readN(0, 11).eqStr("/api/users/") {
+        idSp = pathSp.readN(11, pathLen - 11)
+        if idSp.indexOfByte(47, 0) < 0 {
+            uid = idSp.toStr()
+            qFmt = "full"
+            if qIdx >= 0 { qFmt = fastQueryParamImpl(targetSp.readN(qIdx + 1, targetLen - qIdx - 1), "format", "full") }
+            fastWriteJson(clientFd, "{\"id\":\"" + uid.jsonEscape() + "\",\"name\":\"user-" + uid.jsonEscape() + "\",\"format\":\"" + qFmt.jsonEscape() + "\",\"ok\":true}", keepAlive)
+            if keepAlive { return 1 }
+            return 2
+        }
+    }
+    if pathSp.eqStr("/events") || pathSp.eqStr("/sse") {
+        cnt = 10
+        if qIdx >= 0 {
+            pc = fastQueryParamIntImpl(targetSp.readN(qIdx + 1, targetLen - qIdx - 1), "count", 10)
+            if pc > 0 && pc <= 10000 { cnt = pc }
+        }
+        clear(sseScratch)
+        sseScratch.append(sseCloseResponseHeaders())
+        si = 1
+        while si <= cnt {
+            if (si & 63) == 0 && cancelHandle != 0 && cancel.isCancelled(cancelHandle) { break }
+            sseScratch.append("id: ")
+            appendDecimalInt(sseScratch, si)
+            sseScratch.append("\nevent: tick\ndata: {\"seq\":")
+            appendDecimalInt(sseScratch, si)
+            sseScratch.append(",\"topic\":\"tick\"}\n\n")
+            if sseScratch.len() >= 4096 {
+                if net.writeAllFd(clientFd, sseScratch.str()) < 0 { return 2 }
+                clear(sseScratch)
+            }
+            si += 1
+        }
+        if sseScratch.len() > 0 { net.writeAllFd(clientFd, sseScratch.str()) }
+        return 2
+    }
+    if staticRoot != "" && pathLen > 8 && pathSp.readN(0, 8).eqStr("/static/") {
+        fileCache.serveFastGet(clientFd, pathSp.readN(7, pathLen - 7).toStr(), keepAlive)
+        if keepAlive { return 1 }
+        return 2
+    }
+    return 0
+}
+
+## Creates the default Router populated with REST, echo, route introspection, OAuth, MCP, and static file endpoints.
+## @param hasStatic True when static file serving should be mounted on `/static/*filepath`.
+## @returns Populated Router instance.
+func buildDefaultRouterImpl(hasStatic: bool) -> Router {
+    r = Router()
+    r.addRoute("GET", "/health", 1, "system", 100)
+    r.addRoute("GET", "/api/json", 2, "api", 100)
+    r.addRoute("GET", "/events", 3, "sse", 90)
+    r.addRoute("GET", "/api/users/:id", 100, "api", 80)
+    r.addRoute("POST", "/api/echo", 101, "api", 80)
+    r.addRoute("GET", "/api/routes", 102, "system", 70)
+    r.addRoute("GET", "/openapi.json", 104, "system", 70)
+    r.addRoute("GET", "/docs", 105, "system", 70)
+    r.addRoute("GET", "/.well-known/oauth-authorization-server", 106, "auth", 70)
+    r.addRoute("POST", "/oauth/token", 107, "auth", 70)
+    r.addRoute("GET", "/oauth/authorize", 108, "auth", 70)
+    r.addRoute("POST", "/oauth/introspect", 109, "auth", 70)
+    r.addRoute("POST", "/oauth/revoke", 110, "auth", 70)
+    r.addRoute("GET", "/api/me", 111, "auth", 70)
+    r.addRoute("POST", "/mcp", 112, "mcp", 70)
+    if hasStatic { r.addRoute("GET", "/static/*filepath", 103, "static", 50) }
+    return r
+}

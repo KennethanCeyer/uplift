@@ -1,111 +1,31 @@
-##! High-level ergonomic `UpliftApp` and fluent nested `AppGroup` powered by compile-time `@route.group`, `@controller`, `@get`..`@options`, `@middleware`, `@interceptor`, `@intercept`, native TLS 1.2/1.3 HTTPS, RFC-compliant CORS, gzip/deflate compression, CSRF protection, health checks, and `reflect.invokeId`.
+##! High-level `UpliftApp` and nestable `AppGroup` builder orchestrating `@route.group`, `@get`/`@post`, `@middleware`, `@intercept`, validation schemas, security middleware, Prometheus `/metrics`, OpenAPI 3.1, HTTP/2, HTTP/3, TLS, and graceful shutdown.
 
 import net
 import os
-import asyncio
+import json
+import time
 import cancel
 import atomic
-import time
 import signal
-import file
-import json
 import reflect
-import mimeTypeForPath from core.types
-import HttpRequest, parseHttpRequest from protocol.http_parser
-import HttpResponse, ProblemDetails from protocol.http_codec
-import H2Session, h2IsPreface, h2IsPartialPreface, h2DecodeFrame, h2EncodeSettings, h2EncodeSettingsAck, h2EncodePingAck, h2EncodeWindowUpdate, h2EncodeGoaway, h2EncodeResponseFrames, h2cUpgradeResponse from protocol.http2
+import HttpRequest from protocol.http_parser
+import HttpResponse from protocol.http_codec
+import H2Session from protocol.http2
 import h3AltSvcHeader, h3DecodeRequestStream, h3EncodeResponseStream from protocol.http3
-import compressHttpResponse from protocol.compression
-import TlsConfig, TlsServerContext, TlsConn, parseTlsConfigJson from protocol.tls
-import Router from routing.router
-import RateLimiter from middleware.middleware
-import CorsConfig, SecurityHeadersConfig, corsForOrigin, parseCorsConfigJson, parseSecurityHeadersConfigJson, applyCors, applySecurityHeaders, verifyCsrfRequest, buildHttpsRedirectUrl from middleware.web_security
-import sanitizeStaticPath, computeStaticEtag, resolveByteRange, serveStaticFileZeroCopy, sendStaticHeaderAndFile from runtime.static_files
-import MvcRegistry, MvcRouteSpec, normalizeMvcPath from mvc.mvc
-import OpenApiGenerator from mvc.openapi
-import Context from app.context
-
-## Serialized runtime configuration passed across `upflow` worker threads (100% Sendable `str`).
-func encodeAppWorkerConfig(
-    corsOrigin: str,
-    securityHeaders: bool,
-    rateLimitMax: int,
-    rateLimitWindowMs: int,
-    maxBodyBytes: int,
-    openApiPath: str,
-    docsPath: str,
-    apiTitle: str,
-    apiVersion: str,
-    apiDesc: str,
-    apiServer: str,
-    staticPrefix: str,
-    staticDir: str,
-    spaDir: str,
-    spaFallbackDir: str,
-    appConfig: Map<str, str>,
-    extraRoutes: List<MvcRouteSpec>
-) -> str {
-    root = json.object()
-    root.setStr("corsOrigin", corsOrigin)
-    root.setBool("securityHeaders", securityHeaders)
-    root.setInt("rateLimitMax", rateLimitMax)
-    root.setInt("rateLimitWindowMs", rateLimitWindowMs)
-    root.setInt("maxBodyBytes", maxBodyBytes)
-    root.setStr("openApiPath", openApiPath)
-    root.setStr("docsPath", docsPath)
-    root.setStr("apiTitle", apiTitle)
-    root.setStr("apiVersion", apiVersion)
-    root.setStr("apiDesc", apiDesc)
-    root.setStr("apiServer", apiServer)
-    root.setStr("staticPrefix", staticPrefix)
-    root.setStr("staticDir", staticDir)
-    root.setStr("spaDir", spaDir)
-    root.setStr("spaFallbackDir", spaFallbackDir)
-
-    cfgObj = json.object()
-    ks = appConfig.keys()
-    for i in range(len(ks)) {
-        cfgObj.setStr(ks[i], appConfig[ks[i]])
-    }
-    root.set("appConfig", cfgObj)
-
-    exArr = json.array()
-    for i in range(len(extraRoutes)) {
-        rt = extraRoutes[i]
-        ro = json.object()
-        ro.setStr("method", rt.method)
-        ro.setStr("path", rt.path)
-        ro.setInt("callableId", rt.callableId)
-        ro.setStr("tag", rt.tag)
-        ro.setStr("action", rt.action)
-        ro.setInt("rateLimitRpm", rt.rateLimitRpm)
-        mws = json.array()
-        for mi in range(len(rt.middlewares)) { mws.pushStr(rt.middlewares[mi]) }
-        ro.set("middlewares", mws)
-        ics = json.array()
-        for ii in range(len(rt.interceptors)) { ics.pushStr(rt.interceptors[ii]) }
-        ro.set("interceptors", ics)
-        exArr.push(ro)
-    }
-    root.set("extraRoutes", exArr)
-    return root.stringify()
-}
+import TlsConfig from protocol.tls
+import CorsConfig, SecurityHeadersConfig from middleware.web_security
+import MvcRouteSpec, normalizeMvcPath from mvc.mvc
+import RequestSchema from app.validation
+import formatLatencyMsImpl, formatAccessLogLineImpl from app.observability
+import AppEngine, encodeAppWorkerConfig from app.pipeline
+import processAppH2BufferImpl, runAppWorkerLoopEx, runAppReusePortWorkerEx from app.worker
 
 ## Formats a microsecond duration into a compact millisecond string with two decimal places (e.g. `1.25ms`).
 ## @param latencyUs Elapsed duration in microseconds.
 ## @returns Formatted millisecond string.
-func formatLatencyMs(latencyUs: int) -> str {
-    us = latencyUs
-    if us < 0 { us = 0 }
-    wholeMs = us / 1000
-    frac = (us % 1000) / 10
-    fracStr = str(frac)
-    if frac < 10 { fracStr = "0" + fracStr }
-    return str(wholeMs) + "." + fracStr + "ms"
-}
+func formatLatencyMs(latencyUs: int) -> str { return formatLatencyMsImpl(latencyUs) }
 
 ## Formats a structured HTTP request log line with method, path, status, millisecond latency, client IP, and `X-Request-Id`.
-## When `colorize` is true, applies ANSI colors suited for local development terminals.
 ## @param method HTTP request verb.
 ## @param path Request path.
 ## @param statusCode HTTP response status code.
@@ -115,802 +35,7 @@ func formatLatencyMs(latencyUs: int) -> str {
 ## @param colorize True to emit ANSI color escapes for development mode.
 ## @returns Formatted single-line access log entry.
 func formatAccessLogLine(method: str, path: str, statusCode: int, latencyUs: int, clientIp: str, requestId: str, colorize: bool) -> str {
-    msText = formatLatencyMs(latencyUs)
-    rid = requestId
-    if rid == "" { rid = "-" }
-    if !colorize {
-        return "[uplift] " + method + " " + path + " " + str(statusCode) + " " + msText + " ip=" + clientIp + " rid=" + rid
-    }
-    esc = StrBuf()
-    esc.appendByte(byte(27))
-    e = esc.str()
-    reset = e + "[0m"
-    dim = e + "[2m"
-    mCol = e + "[1;35m"
-    if method == "GET" || method == "HEAD" { mCol = e + "[1;36m" }
-    else if method == "POST" { mCol = e + "[1;32m" }
-    else if method == "PUT" || method == "PATCH" { mCol = e + "[1;33m" }
-    else if method == "DELETE" { mCol = e + "[1;31m" }
-
-    sCol = e + "[1;32m"
-    if statusCode >= 500 { sCol = e + "[1;31m" }
-    else if statusCode >= 400 { sCol = e + "[1;33m" }
-    else if statusCode >= 300 { sCol = e + "[1;36m" }
-
-    return dim + "[uplift]" + reset + " " + mCol + method + reset + " " + path + " " + sCol + str(statusCode) + reset + " " + dim + msText + reset + " " + dim + "ip=" + clientIp + " rid=" + rid + reset
-}
-
-## Resolves MIME types including web manifest, web fonts, and audio/video streaming formats for SPA and static delivery.
-## @param fullPath Resolved file path on disk.
-## @returns MIME media type string.
-func appStaticMime(fullPath: str) -> str {
-    lp = fullPath.toLower()
-    if lp.endsWith(".webmanifest") { return "application/manifest+json" }
-    if lp.endsWith(".woff2") { return "font/woff2" }
-    if lp.endsWith(".woff") { return "font/woff" }
-    if lp.endsWith(".ttf") { return "font/ttf" }
-    return mimeTypeForPath(fullPath)
-}
-
-## Populates an `HttpResponse` for a static or SPA file with full RFC 9110 `Accept-Ranges`, `Range` (`206 Partial Content`), `416 Range Not Satisfiable`, `ETag`/`304`, and `HEAD` support (used by TLS and zero-socket `TestApp` execution).
-## @param req Parsed HTTP request.
-## @param target Safe resolved file path on disk.
-## @param cc Optional `Cache-Control` header directive (empty to omit).
-## @param securityHeaders True to attach hardened security headers.
-## @param res Target `HttpResponse` to populate.
-## @param isTls True when executing over TLS (`fileRange` streaming); false slices into `res.body` for in-memory inspection.
-## @returns True if populated successfully, false if the file could not be opened.
-func appPopulateStaticResponse(req: HttpRequest, target: str, cc: str, securityHeaders: bool, res: HttpResponse, isTls: bool) -> bool {
-    ffd = net.openReadFd(target)
-    if ffd < 0 { return false }
-    fsize = net.fileSizeFd(ffd)
-    net.closeFd(ffd)
-    etagVal = computeStaticEtag(target, fsize)
-    res.setKeepAlive(req.keepAlive)
-    if securityHeaders {
-        res.header("Strict-Transport-Security", "max-age=63072000; includeSubDomains")
-        res.header("X-Content-Type-Options", "nosniff")
-        res.header("X-Frame-Options", "DENY")
-        res.header("Referrer-Policy", "no-referrer")
-        res.header("Permissions-Policy", "camera=(), microphone=(), geolocation=()")
-    }
-    if cc != "" {
-        res.header("Cache-Control", cc)
-    }
-    inm = req.headerOr("if-none-match", "").trim()
-    if inm != "" && inm == etagVal {
-        res.status(304).etag(etagVal)
-        return true
-    }
-    br = resolveByteRange(req, fsize, etagVal)
-    if br.unsatisfiable {
-        res.status(416).header("Accept-Ranges", "bytes").header("Content-Range", br.contentRange).text("Range Not Satisfiable")
-        return true
-    }
-    statusCode = 200
-    if br.isPartial {
-        statusCode = 206
-        res.header("Content-Range", br.contentRange)
-    }
-    res.status(statusCode).contentType(appStaticMime(target)).etag(etagVal).header("Accept-Ranges", "bytes")
-    if req.method == "HEAD" {
-        res.isHeadOnly = true
-        if isTls {
-            res.fileRange(target, br.start, br.length)
-        } else {
-            res.staticOffset = br.start
-            res.staticLength = br.length
-            res.header("Content-Length", str(br.length))
-        }
-        return true
-    }
-    if isTls {
-        res.fileRange(target, br.start, br.length)
-    } else {
-        raw = file.tryReadAll(target)
-        if br.length > 0 && br.start >= 0 && (br.start + br.length) <= len(raw) {
-            if br.start == 0 && br.length == len(raw) {
-                res.body = raw
-            } else {
-                res.body = raw.readN(br.start, br.length).toStr()
-            }
-        } else {
-            res.body = ""
-        }
-    }
-    return true
-}
-
-## Attempts to serve an SPA file or `index.html` fallback from `rootDir` with ETag `304`, `Accept-Ranges: bytes`, HTTP `Range` (`206 Partial Content` / `416 Range Not Satisfiable`), and `sendfile(2)`.
-## @param clientFd Connected client socket descriptor.
-## @param req Parsed HTTP request.
-## @param rootDir Candidate SPA directory.
-## @param securityHeaders True to attach hardened security headers.
-## @returns True if served (`200`, `206`, `304`, or `416`), false if `rootDir` lacks both target and `index.html`.
-func appTryServeSpaFromRoot(clientFd: int, req: HttpRequest, rootDir: str, securityHeaders: bool) -> bool {
-    if rootDir == "" || !file.isDir(rootDir) { return false }
-    safe = sanitizeStaticPath(rootDir, req.path)
-    if safe == "" { return false }
-    target = safe
-    if !file.exists(target) || file.isDir(target) {
-        idx = sanitizeStaticPath(rootDir, "/index.html")
-        if idx == "" || !file.exists(idx) { return false }
-        target = idx
-    }
-    ffd = net.openReadFd(target)
-    if ffd < 0 { return false }
-    fsize = net.fileSizeFd(ffd)
-    etagVal = computeStaticEtag(target, fsize)
-    lp = target.toLower()
-    cc = "public, max-age=31536000, immutable"
-    if lp.endsWith(".html") || req.path == "/milo-push.js" || lp.endsWith(".webmanifest") {
-        cc = "no-cache"
-    }
-    inm = req.headerOr("if-none-match", "").trim()
-    if inm != "" && inm == etagVal {
-        net.closeFd(ffd)
-        r304 = HttpResponse().status(304).etag(etagVal).header("Cache-Control", cc).setKeepAlive(req.keepAlive)
-        if securityHeaders {
-            r304.header("Strict-Transport-Security", "max-age=63072000; includeSubDomains")
-            r304.header("X-Content-Type-Options", "nosniff")
-            r304.header("X-Frame-Options", "DENY")
-            r304.header("Referrer-Policy", "no-referrer")
-            r304.header("Permissions-Policy", "camera=(), microphone=(), geolocation=()")
-        }
-        r304.writeToFd(clientFd)
-        return true
-    }
-    br = resolveByteRange(req, fsize, etagVal)
-    if br.unsatisfiable {
-        net.closeFd(ffd)
-        r416 = HttpResponse().status(416).header("Accept-Ranges", "bytes").header("Content-Range", br.contentRange).header("Cache-Control", cc).setKeepAlive(req.keepAlive).text("Range Not Satisfiable")
-        if securityHeaders {
-            r416.header("Strict-Transport-Security", "max-age=63072000; includeSubDomains")
-            r416.header("X-Content-Type-Options", "nosniff")
-            r416.header("X-Frame-Options", "DENY")
-            r416.header("Referrer-Policy", "no-referrer")
-            r416.header("Permissions-Policy", "camera=(), microphone=(), geolocation=()")
-        }
-        r416.writeToFd(clientFd)
-        return true
-    }
-    statusCode = 200
-    if br.isPartial { statusCode = 206 }
-    res = HttpResponse().status(statusCode).contentType(appStaticMime(target)).etag(etagVal).header("Accept-Ranges", "bytes").header("Cache-Control", cc).setKeepAlive(req.keepAlive)
-    if br.isPartial {
-        res.header("Content-Range", br.contentRange)
-    }
-    if securityHeaders {
-        res.header("Strict-Transport-Security", "max-age=63072000; includeSubDomains")
-        res.header("X-Content-Type-Options", "nosniff")
-        res.header("X-Frame-Options", "DENY")
-        res.header("Referrer-Policy", "no-referrer")
-        res.header("Permissions-Policy", "camera=(), microphone=(), geolocation=()")
-    }
-    hdrStr = res.formatHeaderBlock(br.length)
-    if req.method == "HEAD" || br.length == 0 {
-        net.writeAllFd(clientFd, hdrStr)
-        net.closeFd(ffd)
-        return true
-    }
-    sendStaticHeaderAndFile(clientFd, hdrStr, ffd, br.start, br.length)
-    net.closeFd(ffd)
-    return true
-}
-
-## Compiled worker-local runtime engine executing routes, middleware, CORS, security headers, CSRF, compression, health checks, OpenAPI, and static/SPA delivery.
-class AppEngine {
-    registry: MvcRegistry
-    router: Router
-    specByHandlerId: Map<int, MvcRouteSpec>
-    routeLimiters: Map<int, RateLimiter>
-    globalLimiter: RateLimiter
-    hasGlobalLimit: bool
-    corsOrigin: str
-    corsConfig: CorsConfig
-    securityHeaders: bool
-    secConfig: SecurityHeadersConfig
-    tlsConfig: TlsConfig
-    compressMinBytes: int
-    trustProxy: bool
-    httpsRedirectPort: int
-    enableCsrf: bool
-    csrfCookieName: str
-    csrfHeaderName: str
-    enableRequestId: bool
-    enableAccessLog: bool
-    devColorLog: bool
-    useProblemJson: bool
-    requestTimeoutMs: int
-    keepAliveTimeoutMs: int
-    healthLivePath: str
-    healthReadyPath: str
-    reqSeq: int
-    maxBodyBytes: int
-    openApiPath: str
-    docsPath: str
-    openApiJson: str
-    docsHtml: str
-    staticPrefix: str
-    staticDir: str
-    spaDir: str
-    spaFallbackDir: str
-    appConfig: Map<str, str>
-
-    ## Builds a worker-local `AppEngine` from serialized configuration JSON and compile-time `reflect` annotations.
-    ## @param cfgJson Serialized configuration JSON produced by `encodeAppWorkerConfig`.
-    func init(cfgJson: str) {
-        this.registry = MvcRegistry()
-        this.registry.registerFromReflect(1000)
-        this.router = Router()
-        this.specByHandlerId = Map<int, MvcRouteSpec>()
-        this.routeLimiters = Map<int, RateLimiter>()
-        this.globalLimiter = RateLimiter(1000, 60000)
-        this.hasGlobalLimit = false
-        this.corsOrigin = ""
-        this.corsConfig = corsForOrigin("")
-        this.securityHeaders = false
-        this.secConfig = SecurityHeadersConfig()
-        this.secConfig.enabled = false
-        this.tlsConfig = TlsConfig("", "")
-        this.compressMinBytes = 0
-        this.trustProxy = false
-        this.httpsRedirectPort = 0
-        this.enableCsrf = false
-        this.csrfCookieName = "uplift_csrf"
-        this.csrfHeaderName = "x-csrf-token"
-        this.enableRequestId = false
-        this.enableAccessLog = false
-        this.devColorLog = false
-        this.useProblemJson = false
-        this.requestTimeoutMs = 15000
-        this.keepAliveTimeoutMs = 30000
-        this.healthLivePath = ""
-        this.healthReadyPath = ""
-        this.reqSeq = 0
-        this.maxBodyBytes = 1048576
-        this.openApiPath = ""
-        this.docsPath = ""
-        this.openApiJson = ""
-        this.docsHtml = ""
-        this.staticPrefix = ""
-        this.staticDir = ""
-        this.spaDir = ""
-        this.spaFallbackDir = ""
-        this.appConfig = Map<str, str>()
-
-        j = json.parse(cfgJson)
-        if j.isValid() && j.kind() == "object" {
-            this.corsOrigin = j.get("corsOrigin").asStr()
-            if this.corsOrigin != "" {
-                this.corsConfig = corsForOrigin(this.corsOrigin)
-            }
-            this.securityHeaders = j.get("securityHeaders").asBool()
-            if this.securityHeaders {
-                this.secConfig = SecurityHeadersConfig()
-            }
-            rlMax = j.get("rateLimitMax").asInt()
-            rlWin = j.get("rateLimitWindowMs").asInt()
-            if rlMax > 0 && rlWin > 0 {
-                this.hasGlobalLimit = true
-                this.globalLimiter = RateLimiter(rlMax, rlWin)
-            }
-            mb = j.get("maxBodyBytes").asInt()
-            if mb > 0 { this.maxBodyBytes = mb }
-            this.openApiPath = j.get("openApiPath").asStr()
-            this.docsPath = j.get("docsPath").asStr()
-            this.staticPrefix = j.get("staticPrefix").asStr()
-            this.staticDir = j.get("staticDir").asStr()
-            this.spaDir = j.get("spaDir").asStr()
-            this.spaFallbackDir = j.get("spaFallbackDir").asStr()
-
-            cObj = j.get("appConfig")
-            if cObj.isValid() && cObj.kind() == "object" {
-                cks = cObj.keys()
-                for ci in range(len(cks)) {
-                    this.appConfig[cks[ci]] = cObj.get(cks[ci]).asStr()
-                }
-            }
-
-            if this.appConfig.has("__cors_cfg") {
-                this.corsConfig = parseCorsConfigJson(this.appConfig["__cors_cfg"])
-            }
-            if this.appConfig.has("__sec_cfg") {
-                this.secConfig = parseSecurityHeadersConfigJson(this.appConfig["__sec_cfg"])
-                this.securityHeaders = this.secConfig.enabled
-            }
-            if this.appConfig.has("__tls_cfg") {
-                this.tlsConfig = parseTlsConfigJson(this.appConfig["__tls_cfg"])
-            }
-            if this.appConfig.has("__compress_min") {
-                this.compressMinBytes = this.appConfig["__compress_min"].toInt()
-            }
-            if this.appConfig.has("__trust_proxy") {
-                this.trustProxy = this.appConfig["__trust_proxy"] == "1"
-            }
-            if this.appConfig.has("__https_redirect_port") {
-                this.httpsRedirectPort = this.appConfig["__https_redirect_port"].toInt()
-            }
-            if this.appConfig.has("__csrf_enabled") && this.appConfig["__csrf_enabled"] == "1" {
-                this.enableCsrf = true
-                if this.appConfig.has("__csrf_cookie") && this.appConfig["__csrf_cookie"] != "" {
-                    this.csrfCookieName = this.appConfig["__csrf_cookie"]
-                }
-                if this.appConfig.has("__csrf_header") && this.appConfig["__csrf_header"] != "" {
-                    this.csrfHeaderName = this.appConfig["__csrf_header"]
-                }
-            }
-            if this.appConfig.has("__req_id") && this.appConfig["__req_id"] == "1" {
-                this.enableRequestId = true
-            }
-            if this.appConfig.has("__access_log") && this.appConfig["__access_log"] == "1" {
-                this.enableAccessLog = true
-            }
-            if this.appConfig.has("__access_log_color") && this.appConfig["__access_log_color"] == "1" {
-                this.devColorLog = true
-            }
-            if this.appConfig.has("__problem_json") && this.appConfig["__problem_json"] == "1" {
-                this.useProblemJson = true
-            }
-            if this.appConfig.has("__req_timeout_ms") {
-                rtm = this.appConfig["__req_timeout_ms"].toInt()
-                if rtm > 0 { this.requestTimeoutMs = rtm }
-            }
-            if this.appConfig.has("__ka_timeout_ms") {
-                ktm = this.appConfig["__ka_timeout_ms"].toInt()
-                if ktm > 0 { this.keepAliveTimeoutMs = ktm }
-            }
-            if this.appConfig.has("__health_live") {
-                this.healthLivePath = this.appConfig["__health_live"]
-            }
-            if this.appConfig.has("__health_ready") {
-                this.healthReadyPath = this.appConfig["__health_ready"]
-            }
-
-            exArr = j.get("extraRoutes")
-            if exArr.isValid() && exArr.kind() == "array" {
-                for ei in range(exArr.len()) {
-                    ro = exArr.at(ei)
-                    hid = this.registry.nextHandlerId
-                    this.registry.nextHandlerId += 1
-                    sp = MvcRouteSpec("", ro.get("action").asStr(), ro.get("method").asStr(), ro.get("path").asStr(), hid, ro.get("tag").asStr(), "nil")
-                    sp.callableId = ro.get("callableId").asInt()
-                    sp.rateLimitRpm = ro.get("rateLimitRpm").asInt()
-                    mws = ro.get("middlewares")
-                    if mws.isValid() && mws.kind() == "array" {
-                        for mi in range(mws.len()) {
-                            mn = mws.at(mi).asStr()
-                            sp.middlewares.push(mn)
-                            if this.registry.namedMiddlewares.has(mn) {
-                                sp.middlewareIds.push(this.registry.namedMiddlewares[mn])
-                            }
-                        }
-                    }
-                    ics = ro.get("interceptors")
-                    if ics.isValid() && ics.kind() == "array" {
-                        for ii in range(ics.len()) {
-                            sp.interceptors.push(ics.at(ii).asStr())
-                        }
-                        this.registry.resolveSpecInterceptors(sp)
-                    }
-                    this.registry.routes.push(sp)
-                }
-            }
-
-            if this.openApiPath != "" {
-                oa = OpenApiGenerator(
-                    j.get("apiTitle").asStr(),
-                    j.get("apiVersion").asStr(),
-                    j.get("apiDesc").asStr(),
-                    j.get("apiServer").asStr()
-                )
-                this.openApiJson = oa.generateFromReflect(this.registry)
-                if this.docsPath != "" {
-                    this.docsHtml = oa.renderDocsHtml(this.openApiPath)
-                }
-            }
-        }
-
-        # Mount every discovered & programmatic route into the O(1)/radix Router
-        this.registry.mountIntoRouter(this.router)
-        for ri in range(len(this.registry.routes)) {
-            sp = this.registry.routes[ri]
-            this.specByHandlerId[sp.handlerId] = sp
-            if sp.rateLimitRpm > 0 {
-                this.routeLimiters[sp.handlerId] = RateLimiter(sp.rateLimitRpm, 60000)
-            }
-        }
-    }
-
-    ## Applies configured security headers and `Alt-Svc` to `res`.
-    ## @param res Target `HttpResponse`.
-    func applyBaseHeaders(res: HttpResponse) -> nil {
-        if this.secConfig.enabled {
-            applySecurityHeaders(res, this.secConfig)
-        }
-        if this.appConfig.has("__h3_altsvc") {
-            res.header("Alt-Svc", this.appConfig["__h3_altsvc"])
-        }
-    }
-
-    ## Finalizes a request by running global `@after` hooks, applying optional gzip/deflate compression, and emitting optional access logs.
-    ## @param ctx Active request context.
-    ## @param startUs Monotonic microsecond start timestamp (0 when access log disabled).
-    func finalizeContext(ctx: Context, startUs: int) -> nil {
-        this.runAfterHooks(ctx)
-        if this.compressMinBytes > 0 && !ctx.written {
-            compressHttpResponse(ctx.req, ctx.res, this.compressMinBytes)
-        }
-        if this.enableAccessLog {
-            elapsed = 0
-            if startUs > 0 {
-                elapsed = time.nowUs() - startUs
-                if elapsed < 0 { elapsed = 0 }
-            }
-            print(formatAccessLogLine(ctx.req.method, ctx.req.path, ctx.res.statusCode, elapsed, ctx.clientIp(), ctx.req.requestId, this.devColorLog))
-        }
-    }
-
-    ## Executes one HTTP request through Request-ID, HTTPS redirect, CORS, health checks, CSRF, global `@before` hooks, router matching, route `@middleware` stack, `@rateLimit`, route handler, compression, and `@after` hooks.
-    ## @param clientFd Connected client socket fd, or `-1` for zero-socket / TLS execution.
-    ## @param req Parsed HTTP/1.1 request.
-    ## @param cancelHandle Cancellation token handle, or `0`.
-    ## @returns Executed `Context` containing final `HttpResponse` and Keep-Alive decision.
-    func execute(clientFd: int, req: HttpRequest, cancelHandle: int) -> Context {
-        startUs = 0
-        if this.enableAccessLog { startUs = time.nowUs() }
-        res = HttpResponse().setKeepAlive(req.keepAlive)
-        this.applyBaseHeaders(res)
-        ctx = Context(req, res, clientFd, cancelHandle, this.appConfig)
-
-        if this.enableRequestId {
-            this.reqSeq += 1
-            rid = req.headerOr("x-request-id", "").trim()
-            if rid == "" { rid = "req-" + str(this.reqSeq) }
-            req.requestId = rid
-            res.header("X-Request-Id", rid)
-        }
-
-        # Built-in Kubernetes-style liveness/readiness probes (exempt from HTTPS redirect & CSRF)
-        if req.method == "GET" {
-            if this.healthLivePath != "" && req.path == this.healthLivePath {
-                ctx.status(200).json("{\"status\":\"ok\",\"check\":\"liveness\"}")
-                this.finalizeContext(ctx, startUs)
-                return ctx
-            }
-            if this.healthReadyPath != "" && req.path == this.healthReadyPath {
-                ctx.status(200).json("{\"status\":\"ready\",\"check\":\"readiness\"}")
-                this.finalizeContext(ctx, startUs)
-                return ctx
-            }
-        }
-
-        # Automatic HTTP -> HTTPS redirect when enabled
-        if this.httpsRedirectPort > 0 && !ctx.isSecure() {
-            dest = buildHttpsRedirectUrl(req, this.trustProxy, this.httpsRedirectPort)
-            ctx.redirect(dest, 308)
-            this.finalizeContext(ctx, startUs)
-            return ctx
-        }
-
-        # RFC-compliant CORS & automatic preflight OPTIONS handling
-        if this.corsConfig.enabled {
-            if applyCors(req, res, this.corsConfig) {
-                this.finalizeContext(ctx, startUs)
-                return ctx
-            }
-        }
-
-        # CSRF double-submit cookie verification on state-changing HTTP methods
-        if this.enableCsrf && !verifyCsrfRequest(req, this.csrfCookieName, this.csrfHeaderName) {
-            if this.useProblemJson {
-                ctx.abortProblem(403, "Forbidden", "Invalid or missing CSRF token")
-            } else {
-                ctx.abort(403, "{\"error\":\"Invalid or missing CSRF token\"}")
-            }
-            this.finalizeContext(ctx, startUs)
-            return ctx
-        }
-
-        # Run global @before lifecycle hooks
-        for bi in range(len(this.registry.beforeIds)) {
-            reflect.invokeId(this.registry.beforeIds[bi], ctx)
-            if ctx.aborted || ctx.written {
-                this.finalizeContext(ctx, startUs)
-                return ctx
-            }
-        }
-
-        # Global rate limiter (keyed by client identity local, trusted client IP, or fallback "default")
-        if this.hasGlobalLimit {
-            fallbackKey = ctx.headerOr("x-client-cert-fingerprint", "default")
-            if this.trustProxy { fallbackKey = ctx.clientIp() }
-            gKey = ctx.local("client.key", fallbackKey)
-            if !this.globalLimiter.allow(gKey) {
-                ctx.setHeader("X-RateLimit-Remaining", "0")
-                if this.useProblemJson {
-                    ctx.abortProblem(429, "Too Many Requests", "Rate limit exceeded")
-                } else {
-                    ctx.abort(429, "{\"error\":\"Rate limit exceeded\"}")
-                }
-                this.finalizeContext(ctx, startUs)
-                return ctx
-            }
-            ctx.setHeader("X-RateLimit-Remaining", str(this.globalLimiter.remaining(gKey)))
-        }
-
-        # Built-in OpenAPI 3.1.0 & /docs routes when enabled
-        if this.openApiPath != "" && req.method == "GET" && req.path == this.openApiPath {
-            ctx.status(200).json(this.openApiJson)
-            this.finalizeContext(ctx, startUs)
-            return ctx
-        }
-        if this.docsPath != "" && req.method == "GET" && req.path == this.docsPath {
-            ctx.status(200).html(this.docsHtml)
-            this.finalizeContext(ctx, startUs)
-            return ctx
-        }
-
-        # Match route table
-        rm = this.router.matchRoute(req.method, req.path)
-        if rm.matched {
-            req.params = rm.params
-            if this.specByHandlerId.has(rm.handlerId) {
-                spec = this.specByHandlerId[rm.handlerId]
-                # Route/group @middleware stack (outer parent -> child -> method)
-                for mi in range(len(spec.middlewareIds)) {
-                    reflect.invokeId(spec.middlewareIds[mi], ctx)
-                    if ctx.aborted || ctx.written {
-                        this.finalizeContext(ctx, startUs)
-                        return ctx
-                    }
-                }
-                # Route/group @rateLimit enforcement
-                if this.routeLimiters.has(rm.handlerId) {
-                    rFallback = ctx.headerOr("x-client-cert-fingerprint", "default")
-                    if this.trustProxy { rFallback = ctx.clientIp() }
-                    rKey = ctx.local("client.key", rFallback)
-                    if !this.routeLimiters[rm.handlerId].allow(rKey) {
-                        ctx.abort(429, "{\"error\":\"Rate limit exceeded\"}")
-                        this.finalizeContext(ctx, startUs)
-                        return ctx
-                    }
-                }
-                # Route/group @intercept before hooks (outer -> inner)
-                for ib in range(len(spec.interceptBeforeIds)) {
-                    reflect.invokeId(spec.interceptBeforeIds[ib], ctx)
-                    if ctx.aborted || ctx.written {
-                        this.finalizeContext(ctx, startUs)
-                        return ctx
-                    }
-                }
-                # Dispatch directly via O(1) LLVM switch jump table with @intercept error/after wrapping
-                hadThrow = false
-                if spec.callableId > 0 {
-                    try {
-                        reflect.invokeId(spec.callableId, ctx)
-                    } catch err {
-                        hadThrow = true
-                        ctx.setError(err.message())
-                        ie = len(spec.interceptErrorIds) - 1
-                        while ie >= 0 {
-                            reflect.invokeId(spec.interceptErrorIds[ie], ctx)
-                            if !ctx.hasError || ctx.aborted || ctx.written { break }
-                            ie -= 1
-                        }
-                        if ctx.hasError && !ctx.aborted && !ctx.written {
-                            if this.useProblemJson {
-                                ctx.internalError(ctx.error())
-                            } else {
-                                eo = json.object()
-                                eo.setStr("error", ctx.error())
-                                ctx.status(500).json(eo.stringify())
-                            }
-                        }
-                    }
-                }
-                # Route/group @intercept after hooks in reverse onion order (inner -> outer)
-                if !hadThrow && !ctx.hasError && !ctx.aborted && !ctx.written {
-                    ia = len(spec.interceptAfterIds) - 1
-                    while ia >= 0 {
-                        reflect.invokeId(spec.interceptAfterIds[ia], ctx)
-                        if ctx.aborted || ctx.written { break }
-                        ia -= 1
-                    }
-                }
-            }
-            this.finalizeContext(ctx, startUs)
-            return ctx
-        }
-
-        if rm.methodNotAllowed {
-            ctx.setHeader("Allow", rm.allowedMethods)
-            if this.useProblemJson {
-                ctx.problem(405, "Method Not Allowed", "Method " + req.method + " is not allowed on " + req.path)
-            } else {
-                ctx.status(405).json("{\"error\":\"Method not allowed\"}")
-            }
-            this.finalizeContext(ctx, startUs)
-            return ctx
-        }
-
-        # Prefix static directory serving (with full RFC 9110 Accept-Ranges / Range 206 / 416 support)
-        if this.staticDir != "" && this.staticPrefix != "" && (req.method == "GET" || req.method == "HEAD") {
-            pfx = this.staticPrefix
-            if !pfx.endsWith("/") { pfx = pfx + "/" }
-            if req.path.startsWith(pfx) {
-                rel = req.path.readN(len(pfx) - 1, len(req.path) - (len(pfx) - 1)).toStr()
-                if clientFd >= 0 {
-                    serveStaticFileZeroCopy(clientFd, req, this.staticDir, rel)
-                    ctx.markWritten(req.keepAlive)
-                } else {
-                    isTlsReq = req.headerOr("x-uplift-tls", "") == "1"
-                    safeP = sanitizeStaticPath(this.staticDir, rel)
-                    if safeP == "" {
-                        if this.useProblemJson {
-                            ctx.forbidden("Invalid static file path")
-                        } else {
-                            ctx.status(403).text("Forbidden")
-                        }
-                    } else if file.exists(safeP) && !file.isDir(safeP) {
-                        appPopulateStaticResponse(req, safeP, "", false, ctx.res, isTlsReq)
-                    } else {
-                        if this.useProblemJson {
-                            ctx.notFound("Static asset not found: " + req.path)
-                        } else {
-                            ctx.status(404).json("{\"error\":\"Not found\",\"path\":\"" + req.path + "\"}")
-                        }
-                    }
-                }
-                this.finalizeContext(ctx, startUs)
-                return ctx
-            }
-        }
-
-        # SPA static serving (primary -> fallback self-healing) for non-/api/ GET/HEAD requests
-        if (this.spaDir != "" || this.spaFallbackDir != "") && (req.method == "GET" || req.method == "HEAD") && !req.path.startsWith("/api/") {
-            if clientFd >= 0 {
-                if appTryServeSpaFromRoot(clientFd, req, this.spaDir, this.securityHeaders) || appTryServeSpaFromRoot(clientFd, req, this.spaFallbackDir, this.securityHeaders) {
-                    ctx.markWritten(req.keepAlive)
-                    this.finalizeContext(ctx, startUs)
-                    return ctx
-                }
-            } else {
-                isTlsSpa = req.headerOr("x-uplift-tls", "") == "1"
-                spaServed = false
-                roots = List<str>()
-                if this.spaDir != "" { roots.push(this.spaDir) }
-                if this.spaFallbackDir != "" { roots.push(this.spaFallbackDir) }
-                for rti in range(len(roots)) {
-                    rDir = roots[rti]
-                    if rDir != "" && file.isDir(rDir) {
-                        spSafe = sanitizeStaticPath(rDir, req.path)
-                        if spSafe != "" {
-                            spTarget = spSafe
-                            if !file.exists(spTarget) || file.isDir(spTarget) {
-                                idxP = sanitizeStaticPath(rDir, "/index.html")
-                                if idxP != "" && file.exists(idxP) { spTarget = idxP }
-                                else { spTarget = "" }
-                            }
-                            if spTarget != "" {
-                                spLp = spTarget.toLower()
-                                spCc = "public, max-age=31536000, immutable"
-                                if spLp.endsWith(".html") || req.path == "/milo-push.js" || spLp.endsWith(".webmanifest") {
-                                    spCc = "no-cache"
-                                }
-                                if appPopulateStaticResponse(req, spTarget, spCc, this.securityHeaders, ctx.res, isTlsSpa) {
-                                    spaServed = true
-                                    break
-                                }
-                            }
-                        }
-                    }
-                }
-                if spaServed {
-                    this.finalizeContext(ctx, startUs)
-                    return ctx
-                }
-            }
-        }
-
-        if this.useProblemJson {
-            ctx.notFound("Route not found: " + req.path)
-        } else {
-            ctx.status(404).json("{\"error\":\"Not found\",\"path\":\"" + req.path + "\"}")
-        }
-        this.finalizeContext(ctx, startUs)
-        return ctx
-    }
-
-    ## Runs all global `@after` lifecycle hooks on `ctx`.
-    ## @param ctx Active request context.
-    func runAfterHooks(ctx: Context) -> nil {
-        for ai in range(len(this.registry.afterIds)) {
-            reflect.invokeId(this.registry.afterIds[ai], ctx)
-        }
-    }
-}
-
-## Writes raw bytes either over an active `TlsConn` or directly to a plaintext socket descriptor.
-## @param fd Plaintext socket descriptor.
-## @param tlsConns Active per-fd TLS connection map.
-## @param data Raw bytes to write.
-## @returns Bytes written, or negative on error.
-func appWriteWire(fd: int, tlsConns: Map<int, TlsConn>, data: str) -> int {
-    if tlsConns.has(fd) {
-        return tlsConns[fd].writeAll(data)
-    }
-    return net.writeAllFd(fd, data)
-}
-
-## Processes buffered RFC 9113 HTTP/2 frames on `tagFd` (plaintext `h2c` or TLS `h2`) through `AppEngine`, replying to SETTINGS/PING/WINDOW_UPDATE and dispatching completed streams.
-## @param tagFd Connected HTTP/2 client socket descriptor.
-## @param sess Per-connection H2Session state.
-## @param rawBuf Buffered raw bytes to parse.
-## @param engine Worker-local AppEngine instance.
-## @param cancelHandle Server cooperative cancellation handle.
-## @param reqCounter Single-element counter box incremented per completed HTTP/2 stream.
-## @param tlsConns Active TLS connection map (empty for plaintext `h2c`).
-## @returns Remaining unconsumed bytes (or `"__CLOSE__"` to terminate the connection).
-func processAppH2BufferTransport(tagFd: int, sess: H2Session, rawBuf: str, engine: AppEngine, cancelHandle: int, reqCounter: List<int>, tlsConns: Map<int, TlsConn>) -> str {
-    cur = rawBuf
-    if sess.awaitingPreface {
-        if h2IsPartialPreface(cur) { return cur }
-        if h2IsPreface(cur) {
-            sess.awaitingPreface = false
-            if len(cur) > 24 { cur = cur.readN(24, len(cur) - 24).toStr() }
-            else { cur = "" }
-        } else {
-            sess.awaitingPreface = false
-        }
-    }
-    isTls = tlsConns.has(tagFd)
-    while len(cur) >= 9 {
-        fr = h2DecodeFrame(cur, sess.maxFrameSize)
-        if !fr.valid {
-            appWriteWire(tagFd, tlsConns, h2EncodeGoaway(sess.lastStreamId, 1))
-            return "__CLOSE__"
-        }
-        if !fr.complete { break }
-        if fr.consumedBytes >= len(cur) { cur = "" }
-        else { cur = cur.readN(fr.consumedBytes, len(cur) - fr.consumedBytes).toStr() }
-
-        if fr.frameType == 4 {
-            if (fr.flags & 1) == 0 {
-                if appWriteWire(tagFd, tlsConns, h2EncodeSettingsAck()) < 0 { return "__CLOSE__" }
-            }
-        } else if fr.frameType == 6 {
-            if (fr.flags & 1) == 0 {
-                if appWriteWire(tagFd, tlsConns, h2EncodePingAck(fr.payload)) < 0 { return "__CLOSE__" }
-            }
-        } else if fr.frameType == 7 {
-            sess.closed = true
-            return "__CLOSE__"
-        } else if fr.frameType == 3 {
-            sess.onReset(fr.streamId)
-        } else if fr.frameType == 1 {
-            req = sess.onHeaders(fr.streamId, fr.flags, fr.payload)
-            if req.complete {
-                if isTls { req.headers["x-uplift-tls"] = "1" }
-                ctx = engine.execute(-1, req, cancelHandle)
-                if appWriteWire(tagFd, tlsConns, h2EncodeResponseFrames(fr.streamId, ctx.res)) < 0 { return "__CLOSE__" }
-                reqCounter[0] = reqCounter[0] + 1
-            }
-        } else if fr.frameType == 0 {
-            if len(fr.payload) > 0 {
-                wu = h2EncodeWindowUpdate(0, len(fr.payload)) + h2EncodeWindowUpdate(fr.streamId, len(fr.payload))
-                appWriteWire(tagFd, tlsConns, wu)
-            }
-            req = sess.onData(fr.streamId, fr.flags, fr.payload)
-            if req.complete {
-                if isTls { req.headers["x-uplift-tls"] = "1" }
-                ctx = engine.execute(-1, req, cancelHandle)
-                if appWriteWire(tagFd, tlsConns, h2EncodeResponseFrames(fr.streamId, ctx.res)) < 0 { return "__CLOSE__" }
-                reqCounter[0] = reqCounter[0] + 1
-            }
-        }
-    }
-    return cur
+    return formatAccessLogLineImpl(method, path, statusCode, latencyUs, clientIp, requestId, colorize)
 }
 
 ## Processes buffered RFC 9113 HTTP/2 frames on plaintext `tagFd` through `AppEngine`.
@@ -922,459 +47,10 @@ func processAppH2BufferTransport(tagFd: int, sess: H2Session, rawBuf: str, engin
 ## @param reqCounter Single-element counter box incremented per completed HTTP/2 stream.
 ## @returns Remaining unconsumed bytes (or `"__CLOSE__"` to terminate the connection).
 func processAppH2Buffer(tagFd: int, sess: H2Session, rawBuf: str, engine: AppEngine, cancelHandle: int, reqCounter: List<int>) -> str {
-    emptyTls = Map<int, TlsConn>()
-    return processAppH2BufferTransport(tagFd, sess, rawBuf, engine, cancelHandle, reqCounter, emptyTls)
+    return processAppH2BufferImpl(tagFd, sess, rawBuf, engine, cancelHandle, reqCounter)
 }
 
-## Worker event loop executing an `AppEngine` on a non-blocking `asyncio` (`epoll`) reactor with HTTP/1.1 Keep-Alive, RFC 9113 HTTP/2 (`h2c` and `h2` over TLS), Slowloris header/body timeout (`408`), payload limit enforcement (`413`), and graceful in-flight draining.
-## @param listenFd Listening TCP socket descriptor.
-## @param cfgJson Serialized `UpliftApp` configuration JSON.
-## @param cancelHandle Shared server cancellation token handle.
-## @param reqCountHandle Shared atomic handled-request counter handle.
-## @param activeConnHandle Shared atomic active-connection counter handle, or `0`.
-## @param drainingHandle Shared atomic draining flag handle (`1` stops accepting new sockets while draining active requests), or `0`.
-## @returns Total requests handled by this worker.
-func runAppWorkerLoopEx(listenFd: int, cfgJson: str, cancelHandle: int, reqCountHandle: int, activeConnHandle: int, drainingHandle: int) -> int {
-    engine = AppEngine(cfgJson)
-    useTlsMode = engine.tlsConfig.enabled
-    tlsCtxOpt: TlsServerContext? = nil
-    if useTlsMode {
-        sctx = TlsServerContext(engine.tlsConfig)
-        if !sctx.isValid() {
-            return 0
-        }
-        tlsCtxOpt = sctx
-    }
-    out {
-        if tlsCtxOpt != nil {
-            tlsCtxOpt.close()
-        }
-    }
-
-    loopId = asyncio.loopNew(1024)
-    if loopId == 0 { return 0 }
-    asyncio.loopAdd(loopId, listenFd, 1, listenFd)
-    listenRegistered = true
-
-    bufs = Map<int, str>()
-    connActiveMs = Map<int, int>()
-    connReqStartMs = Map<int, int>()
-    h2Sessions = Map<int, H2Session>()
-    tlsConns = Map<int, TlsConn>()
-    proxyUpToClient = Map<int, int>()
-    proxyClientToUp = Map<int, int>()
-    proxyBytesSent = Map<int, int>()
-    h2ReqBox = List<int>()
-    h2ReqBox.push(0)
-    handled = 0
-
-    reqTimeoutMs = engine.requestTimeoutMs
-    kaTimeoutMs = engine.keepAliveTimeoutMs
-    sweepIntervalMs = 500
-    if reqTimeoutMs > 0 && reqTimeoutMs < 2000 {
-        sweepIntervalMs = reqTimeoutMs / 4
-        if sweepIntervalMs < 20 { sweepIntervalMs = 20 }
-    }
-    if kaTimeoutMs > 0 && kaTimeoutMs < 2000 {
-        candSw = kaTimeoutMs / 4
-        if candSw < 20 { candSw = 20 }
-        if candSw < sweepIntervalMs { sweepIntervalMs = candSw }
-    }
-    lastSweepMs = time.nowMs()
-
-    while !cancel.isCancelled(cancelHandle) {
-        isDraining = drainingHandle != 0 && atomic.load(drainingHandle) != 0
-        if isDraining && listenRegistered {
-            asyncio.loopDel(loopId, listenFd)
-            listenRegistered = false
-        }
-        if isDraining && len(bufs) == 0 && len(proxyUpToClient) == 0 {
-            break
-        }
-        nEv = asyncio.loopWait(loopId, 20)
-        nowMs = time.nowMs()
-        for i in range(nEv) {
-            tagFd = asyncio.loopEventTag(loopId, i)
-            flags = asyncio.loopEventFlags(loopId, i)
-
-            if tagFd == listenFd {
-                if isDraining { continue }
-                while true {
-                    cfd = net.acceptNb(listenFd)
-                    if cfd < 0 { break }
-                    net.setNoDelay(cfd, true)
-                    if useTlsMode && tlsCtxOpt != nil {
-                        tcOpt = tlsCtxOpt.accept(cfd)
-                        if tcOpt == nil {
-                            net.closeFd(cfd)
-                            continue
-                        }
-                        tc = tcOpt.expect("tlsConn")
-                        tlsConns[cfd] = tc
-                        if tc.alpnProtocol() == "h2" {
-                            h2s = H2Session()
-                            h2s.awaitingPreface = true
-                            h2Sessions[cfd] = h2s
-                            if tc.writeAll(h2EncodeSettings(128, 65535, 16384)) < 0 {
-                                tc.close()
-                                tlsConns.delete(cfd)
-                                h2Sessions.delete(cfd)
-                                net.closeFd(cfd)
-                                continue
-                            }
-                        }
-                    }
-                    bufs[cfd] = ""
-                    connActiveMs[cfd] = nowMs
-                    connReqStartMs[cfd] = nowMs
-                    if activeConnHandle != 0 { atomic.add(activeConnHandle, 1) }
-                    asyncio.loopAdd(loopId, cfd, 1, cfd)
-                }
-                continue
-            }
-
-            if proxyUpToClient.has(tagFd) {
-                cfdPeer = proxyUpToClient[tagFd]
-                pClosed = false
-                if (flags & 4) != 0 && (flags & 1) == 0 {
-                    pClosed = true
-                } else {
-                    while true {
-                        pChunk = net.readFd(tagFd, 65536)
-                        prc = net.lastStatus()
-                        if prc > 0 {
-                            if appWriteWire(cfdPeer, tlsConns, pChunk) < 0 {
-                                pClosed = true
-                                break
-                            }
-                            proxyBytesSent[tagFd] = proxyBytesSent[tagFd] + prc
-                        } else if prc == -2 {
-                            break
-                        } else {
-                            pClosed = true
-                            break
-                        }
-                    }
-                }
-                if pClosed {
-                    if proxyBytesSent[tagFd] == 0 {
-                        emptyErr = "HTTP/1.1 502 Bad Gateway\r\nContent-Type: application/json; charset=utf-8\r\nContent-Length: 35\r\nConnection: close\r\n\r\n{\"error\":\"Empty upstream response\"}"
-                        appWriteWire(cfdPeer, tlsConns, emptyErr)
-                    }
-                    asyncio.loopDel(loopId, tagFd)
-                    net.closeFd(tagFd)
-                    proxyUpToClient.delete(tagFd)
-                    proxyBytesSent.delete(tagFd)
-                    if proxyClientToUp.has(cfdPeer) { proxyClientToUp.delete(cfdPeer) }
-                    asyncio.loopDel(loopId, cfdPeer)
-                    if tlsConns.has(cfdPeer) {
-                        tlsConns[cfdPeer].close()
-                        tlsConns.delete(cfdPeer)
-                    }
-                    net.closeFd(cfdPeer)
-                    if bufs.has(cfdPeer) {
-                        bufs.delete(cfdPeer)
-                        if activeConnHandle != 0 { atomic.sub(activeConnHandle, 1) }
-                    }
-                    if connActiveMs.has(cfdPeer) { connActiveMs.delete(cfdPeer) }
-                    if connReqStartMs.has(cfdPeer) { connReqStartMs.delete(cfdPeer) }
-                    if h2Sessions.has(cfdPeer) { h2Sessions.delete(cfdPeer) }
-                }
-                continue
-            }
-
-            if proxyClientToUp.has(tagFd) {
-                ufdPeer = proxyClientToUp[tagFd]
-                cClosed = (flags & 4) != 0
-                if !cClosed {
-                    dropChunk = net.readFd(tagFd, 4096)
-                    crc = net.lastStatus()
-                    if len(dropChunk) == 0 && (crc == 0 || crc == -1) { cClosed = true }
-                }
-                if cClosed {
-                    asyncio.loopDel(loopId, ufdPeer)
-                    net.closeFd(ufdPeer)
-                    if proxyUpToClient.has(ufdPeer) { proxyUpToClient.delete(ufdPeer) }
-                    if proxyBytesSent.has(ufdPeer) { proxyBytesSent.delete(ufdPeer) }
-                    proxyClientToUp.delete(tagFd)
-                    asyncio.loopDel(loopId, tagFd)
-                    if tlsConns.has(tagFd) {
-                        tlsConns[tagFd].close()
-                        tlsConns.delete(tagFd)
-                    }
-                    net.closeFd(tagFd)
-                    if bufs.has(tagFd) {
-                        bufs.delete(tagFd)
-                        if activeConnHandle != 0 { atomic.sub(activeConnHandle, 1) }
-                    }
-                    if connActiveMs.has(tagFd) { connActiveMs.delete(tagFd) }
-                    if connReqStartMs.has(tagFd) { connReqStartMs.delete(tagFd) }
-                    if h2Sessions.has(tagFd) { h2Sessions.delete(tagFd) }
-                }
-                continue
-            }
-
-            if !bufs.has(tagFd) { continue }
-            if (flags & 4) != 0 && (flags & 1) == 0 {
-                asyncio.loopDel(loopId, tagFd)
-                if tlsConns.has(tagFd) {
-                    tlsConns[tagFd].close()
-                    tlsConns.delete(tagFd)
-                }
-                net.closeFd(tagFd)
-                bufs.delete(tagFd)
-                if connActiveMs.has(tagFd) { connActiveMs.delete(tagFd) }
-                if connReqStartMs.has(tagFd) { connReqStartMs.delete(tagFd) }
-                if h2Sessions.has(tagFd) { h2Sessions.delete(tagFd) }
-                if activeConnHandle != 0 { atomic.sub(activeConnHandle, 1) }
-                continue
-            }
-
-            shouldClose = false
-            detachedFd = false
-            isTlsFd = tlsConns.has(tagFd)
-            {
-                chunk = ""
-                rc = 0
-                if isTlsFd {
-                    tconn = tlsConns[tagFd]
-                    chunk = tconn.read(65536)
-                    rc = tconn.lastStatus()
-                    while rc > 0 && tconn.hasPending() {
-                        more = tconn.read(65536)
-                        if tconn.lastStatus() > 0 { chunk = chunk + more }
-                        else { break }
-                    }
-                } else {
-                    chunk = net.readFd(tagFd, 65536)
-                    rc = net.lastStatus()
-                }
-                if rc == -2 {
-                    # Non-blocking TLS WANT_READ / WANT_WRITE: wait for next epoll event
-                    continue
-                }
-                if rc <= 0 {
-                    shouldClose = true
-                } else {
-                    connActiveMs[tagFd] = nowMs
-                    cur = bufs[tagFd]
-                    if len(cur) == 0 {
-                        cur = chunk
-                        if !connReqStartMs.has(tagFd) || connReqStartMs[tagFd] == 0 {
-                            connReqStartMs[tagFd] = nowMs
-                        }
-                    } else {
-                        cur = cur + chunk
-                    }
-
-                    if h2Sessions.has(tagFd) {
-                        h2ReqBox[0] = 0
-                        remH2 = processAppH2BufferTransport(tagFd, h2Sessions[tagFd], cur, engine, cancelHandle, h2ReqBox, tlsConns)
-                        handled += h2ReqBox[0]
-                        if reqCountHandle != 0 && h2ReqBox[0] > 0 { atomic.add(reqCountHandle, h2ReqBox[0]) }
-                        if remH2 == "__CLOSE__" {
-                            shouldClose = true
-                            cur = ""
-                        } else {
-                            cur = remH2
-                            connReqStartMs[tagFd] = 0
-                        }
-                    } else if h2IsPartialPreface(cur) {
-                        bufs[tagFd] = cur
-                        continue
-                    } else if h2IsPreface(cur) {
-                        sess = H2Session()
-                        h2Sessions[tagFd] = sess
-                        if appWriteWire(tagFd, tlsConns, h2EncodeSettings(128, 65535, 16384)) < 0 {
-                            shouldClose = true
-                            cur = ""
-                        } else {
-                            remAfter = ""
-                            if len(cur) > 24 { remAfter = cur.readN(24, len(cur) - 24).toStr() }
-                            h2ReqBox[0] = 0
-                            remH2 = processAppH2BufferTransport(tagFd, sess, remAfter, engine, cancelHandle, h2ReqBox, tlsConns)
-                            handled += h2ReqBox[0]
-                            if reqCountHandle != 0 && h2ReqBox[0] > 0 { atomic.add(reqCountHandle, h2ReqBox[0]) }
-                            if remH2 == "__CLOSE__" {
-                                shouldClose = true
-                                cur = ""
-                            } else {
-                                cur = remH2
-                                connReqStartMs[tagFd] = 0
-                            }
-                        }
-                    } else {
-                        while len(cur) > 0 {
-                            req = parseHttpRequest(cur, engine.maxBodyBytes)
-                            if !req.valid {
-                                errRes = HttpResponse().setKeepAlive(false)
-                                if req.payloadTooLarge {
-                                    errRes.problem(413, "Payload Too Large", "Request exceeds configured maximum body limit (" + str(engine.maxBodyBytes) + " bytes)")
-                                } else if engine.useProblemJson {
-                                    errRes.problem(400, "Bad Request", "Malformed HTTP request")
-                                } else {
-                                    errRes.status(400).json("{\"error\":\"Malformed HTTP request\"}")
-                                }
-                                engine.applyBaseHeaders(errRes)
-                                if isTlsFd { tlsConns[tagFd].writeHttpResponse(errRes) }
-                                else { errRes.writeToFd(tagFd) }
-                                shouldClose = true
-                                break
-                            }
-                            if !req.complete { break }
-                            if req.consumedBytes >= len(cur) {
-                                cur = ""
-                            } else {
-                                cur = cur.readN(req.consumedBytes, len(cur) - req.consumedBytes).toStr()
-                            }
-                            if isTlsFd {
-                                req.headers["x-uplift-tls"] = "1"
-                            }
-                            if !isTlsFd && req.headers.has("upgrade") && req.headers["upgrade"].toLower() == "h2c" {
-                                sessUp = H2Session()
-                                sessUp.lastStreamId = 1
-                                sessUp.awaitingPreface = true
-                                h2Sessions[tagFd] = sessUp
-                                req.version = "HTTP/2.0"
-                                ctxUp = engine.execute(-1, req, cancelHandle)
-                                wireUp = h2cUpgradeResponse() + h2EncodeSettings(128, 65535, 16384) + h2EncodeResponseFrames(1, ctxUp.res)
-                                if net.writeAllFd(tagFd, wireUp) < 0 {
-                                    shouldClose = true
-                                } else {
-                                    handled += 1
-                                    if reqCountHandle != 0 { atomic.add(reqCountHandle, 1) }
-                                }
-                                connReqStartMs[tagFd] = 0
-                                break
-                            }
-                            execFd = tagFd
-                            if isTlsFd { execFd = -1 }
-                            ctx = engine.execute(execFd, req, cancelHandle)
-                            if isDraining || (drainingHandle != 0 && atomic.load(drainingHandle) != 0) {
-                                ctx.keepAlive = false
-                            }
-                            if !ctx.written {
-                                ctx.res.setKeepAlive(ctx.keepAlive)
-                                if isTlsFd {
-                                    if tlsConns[tagFd].writeHttpResponse(ctx.res) < 0 {
-                                        shouldClose = true
-                                        break
-                                    }
-                                } else {
-                                    ctx.res.writeToFd(tagFd)
-                                }
-                            }
-                            handled += 1
-                            if reqCountHandle != 0 { atomic.add(reqCountHandle, 1) }
-                            if len(cur) == 0 {
-                                connReqStartMs[tagFd] = 0
-                            } else {
-                                connReqStartMs[tagFd] = nowMs
-                            }
-                            if ctx.upstreamFd >= 0 {
-                                ufdPipe = ctx.upstreamFd
-                                net.setNonBlocking(ufdPipe, true)
-                                net.setNoDelay(ufdPipe, true)
-                                proxyUpToClient[ufdPipe] = tagFd
-                                proxyClientToUp[tagFd] = ufdPipe
-                                proxyBytesSent[ufdPipe] = 0
-                                asyncio.loopAdd(loopId, ufdPipe, 1, ufdPipe)
-                                cur = ""
-                                break
-                            }
-                            if ctx.detached {
-                                detachedFd = true
-                                shouldClose = true
-                                break
-                            }
-                            if !ctx.keepAlive {
-                                shouldClose = true
-                                break
-                            }
-                        }
-                    }
-                    bufs[tagFd] = cur
-                }
-            }
-
-            if shouldClose {
-                asyncio.loopDel(loopId, tagFd)
-                if tlsConns.has(tagFd) {
-                    tlsConns[tagFd].close()
-                    tlsConns.delete(tagFd)
-                }
-                if !detachedFd {
-                    net.closeFd(tagFd)
-                }
-                bufs.delete(tagFd)
-                if connActiveMs.has(tagFd) { connActiveMs.delete(tagFd) }
-                if connReqStartMs.has(tagFd) { connReqStartMs.delete(tagFd) }
-                if h2Sessions.has(tagFd) { h2Sessions.delete(tagFd) }
-                if activeConnHandle != 0 { atomic.sub(activeConnHandle, 1) }
-            }
-        }
-
-        # Periodic Slowloris header/body timeout (408) and idle Keep-Alive timeout sweep
-        if (reqTimeoutMs > 0 || kaTimeoutMs > 0) && (nowMs - lastSweepMs >= sweepIntervalMs) {
-            lastSweepMs = nowMs
-            cKs = bufs.keys()
-            for ci in range(len(cKs)) {
-                cfd2 = cKs[ci]
-                if proxyClientToUp.has(cfd2) { continue }
-                reqSt = 0
-                if connReqStartMs.has(cfd2) { reqSt = connReqStartMs[cfd2] }
-                lastAct = nowMs
-                if connActiveMs.has(cfd2) { lastAct = connActiveMs[cfd2] }
-                timedOutSlow = reqTimeoutMs > 0 && reqSt > 0 && !h2Sessions.has(cfd2) && (nowMs - reqSt >= reqTimeoutMs)
-                timedOutIdle = kaTimeoutMs > 0 && (nowMs - lastAct >= kaTimeoutMs)
-                if timedOutSlow || timedOutIdle {
-                    if timedOutSlow {
-                        res408 = HttpResponse().problem(408, "Request Timeout", "Client failed to complete HTTP request headers or body before timeout").setKeepAlive(false)
-                        engine.applyBaseHeaders(res408)
-                        if tlsConns.has(cfd2) { tlsConns[cfd2].writeHttpResponse(res408) }
-                        else { res408.writeToFd(cfd2) }
-                    }
-                    asyncio.loopDel(loopId, cfd2)
-                    if tlsConns.has(cfd2) {
-                        tlsConns[cfd2].close()
-                        tlsConns.delete(cfd2)
-                    }
-                    net.closeFd(cfd2)
-                    bufs.delete(cfd2)
-                    if connActiveMs.has(cfd2) { connActiveMs.delete(cfd2) }
-                    if connReqStartMs.has(cfd2) { connReqStartMs.delete(cfd2) }
-                    if h2Sessions.has(cfd2) { h2Sessions.delete(cfd2) }
-                    if activeConnHandle != 0 { atomic.sub(activeConnHandle, 1) }
-                }
-            }
-        }
-    }
-
-    upKs = proxyUpToClient.keys()
-    for uki in range(len(upKs)) {
-        ukfd = upKs[uki]
-        asyncio.loopDel(loopId, ukfd)
-        net.closeFd(ukfd)
-    }
-    ks = bufs.keys()
-    for ki in range(len(ks)) {
-        kfd = ks[ki]
-        asyncio.loopDel(loopId, kfd)
-        if tlsConns.has(kfd) {
-            tlsConns[kfd].close()
-            tlsConns.delete(kfd)
-        }
-        net.closeFd(kfd)
-        if activeConnHandle != 0 { atomic.sub(activeConnHandle, 1) }
-    }
-    if listenRegistered {
-        asyncio.loopDel(loopId, listenFd)
-    }
-    asyncio.loopClose(loopId)
-    return handled
-}
-
-## Worker event loop executing an `AppEngine` on a non-blocking `asyncio` (`epoll`) reactor with HTTP/1.1 Keep-Alive, RFC 9113 HTTP/2 (`h2c` and `h2` over TLS), and native TLS 1.2/1.3 HTTPS.
+## Worker event loop executing an `AppEngine` on a non-blocking `IoPoller` reactor.
 ## @param listenFd Listening TCP socket descriptor.
 ## @param cfgJson Serialized `UpliftApp` configuration JSON.
 ## @param cancelHandle Shared server cancellation token handle.
@@ -1382,34 +58,6 @@ func runAppWorkerLoopEx(listenFd: int, cfgJson: str, cancelHandle: int, reqCount
 ## @returns Total requests handled by this worker.
 func runAppWorkerLoop(listenFd: int, cfgJson: str, cancelHandle: int, reqCountHandle: int) -> int {
     return runAppWorkerLoopEx(listenFd, cfgJson, cancelHandle, reqCountHandle, 0, 0)
-}
-
-## Worker wrapper opening its own `SO_REUSEPORT` listener for multi-core scaling with active connection and graceful drain tracking.
-## @param host Bind address.
-## @param port Bound port.
-## @param cfgJson Serialized `UpliftApp` configuration JSON.
-## @param cancelHandle Shared cancellation handle.
-## @param reqCountHandle Shared atomic request counter.
-## @param activeConnHandle Shared atomic active-connection counter handle.
-## @param drainingHandle Shared atomic draining flag handle.
-## @returns Requests handled by this worker.
-func runAppReusePortWorkerEx(host: str, port: int, cfgJson: str, cancelHandle: int, reqCountHandle: int, activeConnHandle: int, drainingHandle: int) -> int {
-    lfd = net.listenReuse(host, port, 2048)
-    if lfd < 0 { return 0 }
-    n = runAppWorkerLoopEx(lfd, cfgJson, cancelHandle, reqCountHandle, activeConnHandle, drainingHandle)
-    net.closeFd(lfd)
-    return n
-}
-
-## Worker wrapper opening its own `SO_REUSEPORT` listener for multi-core scaling.
-## @param host Bind address.
-## @param port Bound port.
-## @param cfgJson Serialized `UpliftApp` configuration JSON.
-## @param cancelHandle Shared cancellation handle.
-## @param reqCountHandle Shared atomic request counter.
-## @returns Requests handled by this worker.
-func runAppReusePortWorker(host: str, port: int, cfgJson: str, cancelHandle: int, reqCountHandle: int) -> int {
-    return runAppReusePortWorkerEx(host, port, cfgJson, cancelHandle, reqCountHandle, 0, 0)
 }
 
 ## Fluent, nestable route group for programmatic route registration on `UpliftApp` without magic handler IDs.
@@ -1421,10 +69,10 @@ class AppGroup {
     interceptors: List<str>
     rateLimitRpm: int
 
-    ## Initializes a scoped route group bound to `app`.
+    ## Initializes a route group bound to `app` with base `prefix`.
     ## @param app Parent `UpliftApp` instance.
-    ## @param prefix Normalized path prefix such as `/api/v1`.
-    ## @param groupTag Logical tag for OpenAPI grouping.
+    ## @param prefix Normalized route path prefix.
+    ## @param groupTag OpenAPI tag assigned to routes in this group.
     func init(app: UpliftApp, prefix: str, groupTag: str) {
         this.app = app
         this.prefix = prefix
@@ -1434,113 +82,112 @@ class AppGroup {
         this.rateLimitRpm = 0
     }
 
-    ## Sets the OpenAPI / telemetry tag for routes registered on this group.
+    ## Sets the OpenAPI tag for routes subsequently added to this group.
     ## @param t Tag name.
     ## @returns This `AppGroup` for fluent chaining.
     func tag(t: str) -> AppGroup {
-        this.groupTag = t
+        if t != "" { this.groupTag = t }
         return this
     }
 
-    ## Attaches a named `@middleware` middleware to every route in this group and its nested child groups.
-    ## @param name Middleware name declared with `@middleware("name")`.
+    ## Attaches a named `@middleware` function to every route in this group and nested subgroups.
+    ## @param name Registered `@middleware("name")` identifier.
     ## @returns This `AppGroup` for fluent chaining.
     func useMiddleware(name: str) -> AppGroup {
-        this.middlewares.push(name)
+        if name != "" { this.middlewares.push(name) }
         return this
     }
 
-    ## Concise alias for `useMiddleware(name)` attaching a named `@middleware` to every route in this group.
-    ## @param name Middleware name declared with `@middleware("name")`.
+    ## Shorthand alias for `useMiddleware(name)`.
+    ## @param name Registered `@middleware("name")` identifier.
     ## @returns This `AppGroup` for fluent chaining.
-    func use(name: str) -> AppGroup {
-        return this.useMiddleware(name)
-    }
+    func use(name: str) -> AppGroup { return this.useMiddleware(name) }
 
-    ## Attaches a named `@interceptor` / `@intercept.*` interceptor to every route in this group and its nested child groups.
-    ## @param name Interceptor name declared with `@interceptor("name")` or `@intercept.before/after/error("name")`.
+    ## Attaches a named `@interceptor` lifecycle pair to every route in this group and nested subgroups.
+    ## @param name Registered interceptor identifier.
     ## @returns This `AppGroup` for fluent chaining.
     func intercept(name: str) -> AppGroup {
-        this.interceptors.push(name)
+        if name != "" { this.interceptors.push(name) }
         return this
     }
 
-    ## Attaches a per-minute rate limit to every route in this group and its nested child groups.
-    ## @param rpm Requests per minute.
+    ## Sets a per-route requests-per-minute rate limit inherited by routes in this group.
+    ## @param rpm Requests per minute cap.
     ## @returns This `AppGroup` for fluent chaining.
     func rateLimit(rpm: int) -> AppGroup {
         this.rateLimitRpm = rpm
         return this
     }
 
-    ## Creates a nested child `AppGroup` inheriting this group's prefix, tag, middlewares, interceptors, and rate limit.
-    ## @param subPrefix Child path prefix such as `/users`.
-    ## @returns New nested `AppGroup`.
+    ## Creates a nested subgroup inheriting this group's prefix, tag, middlewares, interceptors, and rate limit.
+    ## @param subPrefix Additional path prefix segment(s).
+    ## @returns New child `AppGroup`.
     func group(subPrefix: str) -> AppGroup {
         child = AppGroup(this.app, normalizeMvcPath(this.prefix, subPrefix), this.groupTag)
-        for i in range(len(this.middlewares)) {
-            child.middlewares.push(this.middlewares[i])
-        }
-        for i in range(len(this.interceptors)) {
-            child.interceptors.push(this.interceptors[i])
-        }
+        for i in range(len(this.middlewares)) { child.middlewares.push(this.middlewares[i]) }
+        for i in range(len(this.interceptors)) { child.interceptors.push(this.interceptors[i]) }
         child.rateLimitRpm = this.rateLimitRpm
         return child
     }
 
-    ## Registers a route bound to an annotated handler name (`"funcName"` or `"Controller.method"`).
-    ## @param method HTTP verb.
-    ## @param subPath Sub-path appended to this group's prefix.
-    ## @param handlerKey Annotated callable key resolved via `reflect.callableId`.
+    ## Registers a route in this group resolved to compile-time function name `handlerKey`.
+    ## @param method Uppercase HTTP verb (`GET`, `POST`, `PUT`, `PATCH`, `DELETE`).
+    ## @param subPath Path relative to this group's prefix.
+    ## @param handlerKey Compile-time function name registered in `reflect`.
     ## @returns This `AppGroup` for fluent chaining.
     func route(method: str, subPath: str, handlerKey: str) -> AppGroup {
-        full = normalizeMvcPath(this.prefix, subPath)
-        cid = reflect.callableId(handlerKey)
-        sp = MvcRouteSpec("", handlerKey, method.toUpper(), full, 0, this.groupTag, "nil")
-        sp.callableId = cid
-        sp.rateLimitRpm = this.rateLimitRpm
-        for i in range(len(this.middlewares)) {
-            sp.middlewares.push(this.middlewares[i])
-        }
-        for i in range(len(this.interceptors)) {
-            sp.interceptors.push(this.interceptors[i])
-        }
-        this.app.extraRoutes.push(sp)
+        fullPath = normalizeMvcPath(this.prefix, subPath)
+        spec = MvcRouteSpec("", handlerKey, method.toUpper(), fullPath, 0, this.groupTag, "nil")
+        spec.callableId = reflect.callableId(handlerKey)
+        spec.rateLimitRpm = this.rateLimitRpm
+        for i in range(len(this.middlewares)) { spec.middlewares.push(this.middlewares[i]) }
+        for i in range(len(this.interceptors)) { spec.interceptors.push(this.interceptors[i]) }
+        this.app.extraRoutes.push(spec)
         return this
     }
 
-    ## Registers a `GET` route on this group.
-    ## @param subPath Sub-path pattern.
-    ## @param handlerKey Annotated handler key.
-    ## @returns This `AppGroup`.
+    ## Attaches a declarative `RequestSchema` to `method subPath` inside this group.
+    ## @param method HTTP verb.
+    ## @param subPath Route path relative to this group's prefix.
+    ## @param schema Declarative `RequestSchema`.
+    ## @returns This `AppGroup` for fluent chaining.
+    func validate(method: str, subPath: str, schema: RequestSchema) -> AppGroup {
+        this.app.validateRoute(method, normalizeMvcPath(this.prefix, subPath), schema)
+        return this
+    }
+
+    ## Registers a `GET` route inside this group.
+    ## @param subPath Path relative to group prefix.
+    ## @param handlerKey Function name.
+    ## @returns This `AppGroup` for fluent chaining.
     func get(subPath: str, handlerKey: str) -> AppGroup { return this.route("GET", subPath, handlerKey) }
 
-    ## Registers a `POST` route on this group.
-    ## @param subPath Sub-path pattern.
-    ## @param handlerKey Annotated handler key.
-    ## @returns This `AppGroup`.
+    ## Registers a `POST` route inside this group.
+    ## @param subPath Path relative to group prefix.
+    ## @param handlerKey Function name.
+    ## @returns This `AppGroup` for fluent chaining.
     func post(subPath: str, handlerKey: str) -> AppGroup { return this.route("POST", subPath, handlerKey) }
 
-    ## Registers a `PUT` route on this group.
-    ## @param subPath Sub-path pattern.
-    ## @param handlerKey Annotated handler key.
-    ## @returns This `AppGroup`.
+    ## Registers a `PUT` route inside this group.
+    ## @param subPath Path relative to group prefix.
+    ## @param handlerKey Function name.
+    ## @returns This `AppGroup` for fluent chaining.
     func put(subPath: str, handlerKey: str) -> AppGroup { return this.route("PUT", subPath, handlerKey) }
 
-    ## Registers a `PATCH` route on this group.
-    ## @param subPath Sub-path pattern.
-    ## @param handlerKey Annotated handler key.
-    ## @returns This `AppGroup`.
+    ## Registers a `PATCH` route inside this group.
+    ## @param subPath Path relative to group prefix.
+    ## @param handlerKey Function name.
+    ## @returns This `AppGroup` for fluent chaining.
     func patch(subPath: str, handlerKey: str) -> AppGroup { return this.route("PATCH", subPath, handlerKey) }
 
-    ## Registers a `DELETE` route on this group.
-    ## @param subPath Sub-path pattern.
-    ## @param handlerKey Annotated handler key.
-    ## @returns This `AppGroup`.
+    ## Registers a `DELETE` route inside this group.
+    ## @param subPath Path relative to group prefix.
+    ## @param handlerKey Function name.
+    ## @returns This `AppGroup` for fluent chaining.
     func delete(subPath: str, handlerKey: str) -> AppGroup { return this.route("DELETE", subPath, handlerKey) }
 }
 
-## High-level uplift web application combining `@route.group` / `@get` decorators, fluent `AppGroup`, native TLS 1.2/1.3 HTTPS, full CORS, gzip/deflate compression, CSRF protection, health checks, OpenAPI 3.1.0, SPA static serving, and multi-worker `SO_REUSEPORT` `asyncio`.
+## High-level ergonomic uplift web application orchestrating routes, validation, security middleware, observability, OpenAPI, TLS, HTTP/2, HTTP/3, and graceful shutdown.
 class UpliftApp {
     workerCount: int
     corsOrigin: str
@@ -1548,6 +195,7 @@ class UpliftApp {
     rateLimitMax: int
     rateLimitWindowMs: int
     maxBodyBytes: int
+    gracefulShutdownMs: int
     openApiPath: str
     docsPath: str
     apiTitle: str
@@ -1559,6 +207,7 @@ class UpliftApp {
     spaDir: str
     spaFallbackDir: str
     appConfig: Map<str, str>
+    routeSchemasMap: Map<str, str>
     extraRoutes: List<MvcRouteSpec>
     boundHost: str
     boundPort: int
@@ -1568,18 +217,22 @@ class UpliftApp {
     activeConnHandle: int
     drainingHandle: int
 
-    ## Creates a new `UpliftApp` with sensible defaults (1 worker, 1 MiB body limit).
+    ## Creates a new `UpliftApp` with sensible production defaults (CPU-scaled workers, 1 MiB max body, 5s graceful drain).
     func init() {
-        this.workerCount = 1
+        cpus = os.cpuCount()
+        if cpus < 1 { cpus = 1 }
+        if cpus > 16 { cpus = 16 }
+        this.workerCount = cpus
         this.corsOrigin = ""
         this.securityHeaders = false
         this.rateLimitMax = 0
         this.rateLimitWindowMs = 60000
         this.maxBodyBytes = 1048576
+        this.gracefulShutdownMs = 5000
         this.openApiPath = ""
         this.docsPath = ""
         this.apiTitle = "uplift API"
-        this.apiVersion = "0.1.0"
+        this.apiVersion = "1.0.0"
         this.apiDesc = ""
         this.apiServer = "http://127.0.0.1:8080"
         this.staticPrefix = ""
@@ -1587,8 +240,9 @@ class UpliftApp {
         this.spaDir = ""
         this.spaFallbackDir = ""
         this.appConfig = Map<str, str>()
+        this.routeSchemasMap = Map<str, str>()
         this.extraRoutes = List<MvcRouteSpec>()
-        this.boundHost = "127.0.0.1"
+        this.boundHost = ""
         this.boundPort = 0
         this.primaryListenFd = -1
         this.cancelHandle = cancel.new()
@@ -1597,74 +251,72 @@ class UpliftApp {
         this.drainingHandle = atomic.new(0)
     }
 
-    ## Sets the number of parallel `SO_REUSEPORT` `upflow` worker loops.
-    ## @param count Worker count (`>= 1`).
+    ## Sets the number of parallel worker threads (`SO_REUSEPORT` on Linux/macOS, single reactor on Windows).
+    ## @param count Positive worker thread count.
     ## @returns This `UpliftApp` for fluent chaining.
     func workers(count: int) -> UpliftApp {
         if count > 0 { this.workerCount = count }
         return this
     }
 
-    ## Stores an application-level key-value setting accessible from handlers via `c.config(key, fallback)`.
-    ## @param key Configuration key.
-    ## @param val Configuration value.
+    ## Stores an arbitrary key-value setting accessible inside handlers via `ctx.config(key, fallback)`.
+    ## @param key Setting name.
+    ## @param val Setting value.
     ## @returns This `UpliftApp` for fluent chaining.
     func set(key: str, val: str) -> UpliftApp {
         this.appConfig[key] = val
         return this
     }
 
-    ## Sets the maximum request body size in bytes.
-    ## @param bytes Maximum accepted payload size.
+    ## Sets the maximum accepted HTTP request payload size in bytes (`413 Payload Too Large` when exceeded).
+    ## @param bytes Payload cap in bytes.
     ## @returns This `UpliftApp` for fluent chaining.
     func maxBody(bytes: int) -> UpliftApp {
         if bytes > 0 { this.maxBodyBytes = bytes }
         return this
     }
 
-    ## Enables native TLS 1.2/1.3 HTTPS termination with PEM certificate chain and private key files (with ALPN `h2` and `http/1.1`).
-    ## @param certFile Path to PEM certificate chain file.
-    ## @param keyFile Path to PEM private key file.
+    ## Configures native TLS 1.2/1.3 HTTPS termination with `certFile` and `keyFile`.
+    ## @param certFile Path to PEM certificate chain.
+    ## @param keyFile Path to PEM private key.
     ## @returns This `UpliftApp` for fluent chaining.
-    func useTls(certFile: str, keyFile: str) -> UpliftApp {
-        return this.useTlsConfig(TlsConfig(certFile, keyFile))
-    }
+    func useTls(certFile: str, keyFile: str) -> UpliftApp { return this.useTlsConfig(TlsConfig(certFile, keyFile)) }
 
-    ## Enables native TLS 1.2/1.3 HTTPS termination using a full `TlsConfig` (custom min version, ALPN list, or mTLS CA).
-    ## @param cfg Configured `TlsConfig` instance.
+    ## Configures native TLS with full `TlsConfig` (mTLS CA, min version, ALPN).
+    ## @param cfg Configured `TlsConfig`.
     ## @returns This `UpliftApp` for fluent chaining.
     func useTlsConfig(cfg: TlsConfig) -> UpliftApp {
         this.appConfig["__tls_cfg"] = cfg.toJson()
         return this
     }
 
-    ## Enables CORS headers and automatic `OPTIONS` preflight responses for `origin`.
-    ## @param origin Allowed origin such as `*` or `https://app.example.com`.
+    ## Enables single-origin CORS headers and automatic `OPTIONS` preflight handling.
+    ## @param origin Allowed origin string (e.g. `*` or `https://app.example.com`).
     ## @returns This `UpliftApp` for fluent chaining.
     func useCors(origin: str) -> UpliftApp {
         this.corsOrigin = origin
-        this.appConfig["__cors_cfg"] = corsForOrigin(origin).toJson()
+        if this.appConfig.has("__cors_cfg") { this.appConfig.delete("__cors_cfg") }
         return this
     }
 
-    ## Enables full RFC-compliant CORS using a `CorsConfig` (multi-origin allowlist, wildcard subdomains, credentials, exposed headers, max-age).
-    ## @param cfg Configured `CorsConfig` instance.
+    ## Enables full RFC-compliant CORS using an explicit `CorsConfig`.
+    ## @param cfg Configured `CorsConfig`.
     ## @returns This `UpliftApp` for fluent chaining.
     func useCorsConfig(cfg: CorsConfig) -> UpliftApp {
         this.appConfig["__cors_cfg"] = cfg.toJson()
         return this
     }
 
-    ## Enables hardened security response headers (`HSTS`, `nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy`, `Permissions-Policy`).
+    ## Enables hardened default security headers (HSTS, nosniff, X-Frame-Options, Referrer-Policy, Permissions-Policy).
     ## @returns This `UpliftApp` for fluent chaining.
     func useSecurityHeaders() -> UpliftApp {
         this.securityHeaders = true
-        this.appConfig["__sec_cfg"] = SecurityHeadersConfig().toJson()
+        if this.appConfig.has("__sec_cfg") { this.appConfig.delete("__sec_cfg") }
         return this
     }
 
-    ## Enables customized security response headers (CSP, HSTS preload, X-Frame-Options, COOP/CORP, Referrer-Policy).
-    ## @param cfg Configured `SecurityHeadersConfig` instance.
+    ## Enables customized security headers via `SecurityHeadersConfig` (including CSP and COOP/CORP).
+    ## @param cfg Configured `SecurityHeadersConfig`.
     ## @returns This `UpliftApp` for fluent chaining.
     func useSecurityHeadersConfig(cfg: SecurityHeadersConfig) -> UpliftApp {
         this.securityHeaders = cfg.enabled
@@ -1672,8 +324,8 @@ class UpliftApp {
         return this
     }
 
-    ## Enables automatic `gzip` / `deflate` HTTP response compression for compressible responses >= `minBytes`.
-    ## @param minBytes Minimum payload size threshold in bytes (defaults to `256` when `<= 0`).
+    ## Enables automatic `gzip`/`deflate` response compression for compressible responses >= `minBytes`.
+    ## @param minBytes Minimum payload threshold in bytes (`<= 0` defaults to `256`).
     ## @returns This `UpliftApp` for fluent chaining.
     func useCompression(minBytes: int) -> UpliftApp {
         mb = minBytes
@@ -1682,8 +334,18 @@ class UpliftApp {
         return this
     }
 
-    ## Configures whether reverse-proxy forwarding headers (`X-Forwarded-For`, `X-Forwarded-Proto`, `X-Forwarded-Host`) are trusted.
-    ## @param enabled True when deployed behind a trusted reverse proxy such as nginx, Caddy, Envoy, or Cloudflare.
+    ## Enables automatic `ETag` generation and `If-None-Match` -> `304 Not Modified` conditional caching on `GET`/`HEAD` routes.
+    ## @param weak True to generate weak `W/"..."` ETags, false for strong `"..."` ETags.
+    ## @returns This `UpliftApp` for fluent chaining.
+    func useEtagCache(weak: bool) -> UpliftApp {
+        this.appConfig["__etag_enabled"] = "1"
+        if weak { this.appConfig["__etag_weak"] = "1" }
+        else { this.appConfig["__etag_weak"] = "0" }
+        return this
+    }
+
+    ## Enables trusting reverse-proxy forwarding headers (`X-Forwarded-For`, `X-Forwarded-Proto`, `X-Forwarded-Host`).
+    ## @param enabled True when deployed behind a trusted proxy.
     ## @returns This `UpliftApp` for fluent chaining.
     func useTrustProxy(enabled: bool) -> UpliftApp {
         if enabled { this.appConfig["__trust_proxy"] = "1" }
@@ -1691,120 +353,170 @@ class UpliftApp {
         return this
     }
 
-    ## Enables automatic `308 Permanent Redirect` from insecure HTTP requests to `https://<host>:<httpsPort><path>`.
-    ## @param httpsPort Target HTTPS port (`443` omits explicit port in Location URL).
+    ## Enables automatic `308 Permanent Redirect` from plaintext HTTP to HTTPS on `httpsPort`.
+    ## @param httpsPort Target HTTPS port (`443` omits explicit port suffix).
     ## @returns This `UpliftApp` for fluent chaining.
     func useHttpsRedirect(httpsPort: int) -> UpliftApp {
-        if httpsPort > 0 {
-            this.appConfig["__https_redirect_port"] = str(httpsPort)
-        }
+        p = httpsPort
+        if p <= 0 { p = 443 }
+        this.appConfig["__https_redirect_port"] = str(p)
         return this
     }
 
-    ## Enables double-submit cookie CSRF protection for state-changing requests (`POST`, `PUT`, `PATCH`, `DELETE`).
-    ## @param cookieName CSRF cookie name (defaults to `uplift_csrf` when empty).
-    ## @param headerName CSRF request header name (defaults to `x-csrf-token` when empty).
+    ## Enables double-submit cookie CSRF protection on state-changing HTTP methods (`POST`, `PUT`, `PATCH`, `DELETE`).
+    ## @param cookieName CSRF cookie name (defaults to `uplift_csrf`).
+    ## @param headerName CSRF request header name (defaults to `x-csrf-token`).
     ## @returns This `UpliftApp` for fluent chaining.
     func useCsrf(cookieName: str, headerName: str) -> UpliftApp {
         this.appConfig["__csrf_enabled"] = "1"
-        this.appConfig["__csrf_cookie"] = cookieName
-        this.appConfig["__csrf_header"] = headerName
+        if cookieName != "" { this.appConfig["__csrf_cookie"] = cookieName }
+        if headerName != "" { this.appConfig["__csrf_header"] = headerName }
         return this
     }
 
-    ## Enables automatic `X-Request-Id` generation and correlation header propagation on every response.
+    ## Enables automatic `X-Request-Id` generation and propagation on every request/response.
     ## @returns This `UpliftApp` for fluent chaining.
     func useRequestId() -> UpliftApp {
         this.appConfig["__req_id"] = "1"
         return this
     }
 
-    ## Enables structured request access logging (`[uplift] METHOD PATH STATUS LATENCYms ip=... rid=...`).
+    ## Enables plain single-line HTTP access logging to stdout.
     ## @returns This `UpliftApp` for fluent chaining.
     func useAccessLog() -> UpliftApp {
         this.appConfig["__access_log"] = "1"
         return this
     }
 
-    ## Enables structured development request logging with millisecond latency, `X-Request-Id` correlation, and optional ANSI terminal colors.
-    ## @param color True to emit ANSI color codes for HTTP methods and status codes.
+    ## Enables structured JSON access logging (compatible with Datadog, Loki, and Cloud Logging).
     ## @returns This `UpliftApp` for fluent chaining.
-    func useDevLogger(color: bool) -> UpliftApp {
+    func useJsonAccessLog() -> UpliftApp {
         this.appConfig["__access_log"] = "1"
-        this.appConfig["__req_id"] = "1"
-        if color {
-            this.appConfig["__access_log_color"] = "1"
-        } else {
-            this.appConfig["__access_log_color"] = "0"
-        }
+        this.appConfig["__access_log_json"] = "1"
         return this
     }
 
-    ## Enables RFC 7807 `application/problem+json` error formatting for framework-generated errors (`400`, `403`, `404`, `405`, `429`, `500`).
+    ## Enables developer access logging with optional ANSI colors and automatic `X-Request-Id`.
+    ## @param color True for ANSI colored terminal output.
+    ## @returns This `UpliftApp` for fluent chaining.
+    func useDevLogger(color: bool) -> UpliftApp {
+        this.appConfig["__req_id"] = "1"
+        this.appConfig["__access_log"] = "1"
+        if color { this.appConfig["__access_log_color"] = "1" }
+        else { this.appConfig["__access_log_color"] = "0" }
+        return this
+    }
+
+    ## Enables RFC 7807 `application/problem+json` error responses for framework-generated 4xx/5xx responses.
     ## @returns This `UpliftApp` for fluent chaining.
     func useProblemDetails() -> UpliftApp {
         this.appConfig["__problem_json"] = "1"
         return this
     }
 
-    ## Enables local developer mode: colored structured access logs, automatic `X-Request-Id`, and RFC 7807 `application/problem+json` errors.
+    ## Enables developer mode (colored access logs + `X-Request-Id` + RFC 7807 `application/problem+json` errors).
     ## @returns This `UpliftApp` for fluent chaining.
-    func useDevMode() -> UpliftApp {
-        return this.useDevLogger(true).useProblemDetails()
-    }
+    func useDevMode() -> UpliftApp { return this.useDevLogger(true).useProblemDetails() }
 
-    ## Configures the Slowloris HTTP header/body read timeout in milliseconds (`408 Request Timeout` when exceeded).
-    ## @param timeoutMs Request completion timeout in milliseconds (`> 0`).
+    ## Configures the Slowloris HTTP header/body completion timeout (`408 Request Timeout`).
+    ## @param timeoutMs Maximum duration in milliseconds to finish sending headers/body.
     ## @returns This `UpliftApp` for fluent chaining.
     func useRequestTimeout(timeoutMs: int) -> UpliftApp {
-        if timeoutMs > 0 {
-            this.appConfig["__req_timeout_ms"] = str(timeoutMs)
-        }
+        if timeoutMs > 0 { this.appConfig["__req_timeout_ms"] = str(timeoutMs) }
         return this
     }
 
-    ## Configures the idle HTTP/1.1 Keep-Alive connection timeout in milliseconds.
-    ## @param timeoutMs Idle keep-alive timeout in milliseconds (`> 0`).
+    ## Configures the idle HTTP/1.1 Keep-Alive connection timeout.
+    ## @param timeoutMs Maximum idle duration in milliseconds before closing the socket.
     ## @returns This `UpliftApp` for fluent chaining.
     func useKeepAliveTimeout(timeoutMs: int) -> UpliftApp {
-        if timeoutMs > 0 {
-            this.appConfig["__ka_timeout_ms"] = str(timeoutMs)
-        }
+        if timeoutMs > 0 { this.appConfig["__ka_timeout_ms"] = str(timeoutMs) }
         return this
     }
 
-    ## Mounts built-in Kubernetes-style liveness and readiness JSON endpoints (for example `/healthz` and `/readyz`).
-    ## @param livePath Liveness probe path (or empty string to omit).
-    ## @param readyPath Readiness probe path (or empty string to omit).
+    ## Configures the graceful drain deadline in milliseconds used when `SIGTERM`/`SIGINT` arrives.
+    ## @param graceMs Maximum drain wait time in milliseconds.
+    ## @returns This `UpliftApp` for fluent chaining.
+    func useGracefulShutdown(graceMs: int) -> UpliftApp {
+        if graceMs >= 0 { this.gracefulShutdownMs = graceMs }
+        return this
+    }
+
+    ## Mounts Kubernetes-style liveness and readiness probe endpoints.
+    ## @param livePath Liveness endpoint path (e.g. `/healthz`).
+    ## @param readyPath Readiness endpoint path (e.g. `/readyz`).
     ## @returns This `UpliftApp` for fluent chaining.
     func useHealthChecks(livePath: str, readyPath: str) -> UpliftApp {
-        this.appConfig["__health_live"] = livePath
-        this.appConfig["__health_ready"] = readyPath
+        if livePath != "" { this.appConfig["__health_live"] = livePath }
+        if readyPath != "" { this.appConfig["__health_ready"] = readyPath }
         return this
     }
 
-    ## Advertises RFC 7838 HTTP/3 (`h3`) endpoint availability via the `Alt-Svc` header on all HTTP/1.1 and HTTP/2 responses.
-    ## @param port UDP port serving HTTP/3 / QUIC v1 (e.g. `443`).
-    ## @param maxAgeSec Cache duration in seconds (default `86400` when `<= 0`).
+    ## Mounts a Prometheus text-format metrics endpoint (defaults to `/metrics` when empty).
+    ## @param path Scrape endpoint path (e.g. `/metrics`).
+    ## @returns This `UpliftApp` for fluent chaining.
+    func useMetrics(path: str) -> UpliftApp {
+        p = path
+        if p == "" { p = "/metrics" }
+        this.appConfig["__metrics_path"] = p
+        return this
+    }
+
+    ## Advertises RFC 7838 `Alt-Svc` for HTTP/3 (`h3`) on UDP `port`.
+    ## @param port UDP port serving HTTP/3.
+    ## @param maxAgeSec Cache duration in seconds.
     ## @returns This `UpliftApp` for fluent chaining.
     func useHttp3AltSvc(port: int, maxAgeSec: int) -> UpliftApp {
         this.appConfig["__h3_altsvc"] = h3AltSvcHeader(port, maxAgeSec)
         return this
     }
 
-    ## Enables a global fixed-window rate limiter across clients.
-    ## @param maxReqs Maximum requests allowed per window.
+    ## Enables global fixed-window rate limiting (`429 Too Many Requests` + `Retry-After`).
+    ## @param maxReqs Maximum requests per window.
     ## @param windowMs Window duration in milliseconds.
     ## @returns This `UpliftApp` for fluent chaining.
     func useRateLimit(maxReqs: int, windowMs: int) -> UpliftApp {
         this.rateLimitMax = maxReqs
         this.rateLimitWindowMs = windowMs
+        if this.appConfig.has("__rl_mode") { this.appConfig.delete("__rl_mode") }
         return this
     }
 
-    ## Mounts live OpenAPI 3.1.0 JSON at `specPath` and an interactive monochrome HTML viewer at `docsPath`.
-    ## @param specPath Path for OpenAPI JSON (for example `/openapi.json`).
-    ## @param docsPath Path for HTML docs viewer (for example `/docs`), or empty string to omit.
+    ## Enables global token-bucket rate limiting with smooth burst absorption and `Retry-After` headers.
+    ## @param capacity Maximum burst capacity in tokens.
+    ## @param refillPerSec Sustained refill rate per second.
+    ## @returns This `UpliftApp` for fluent chaining.
+    func useTokenBucketRateLimit(capacity: int, refillPerSec: int) -> UpliftApp {
+        this.appConfig["__rl_mode"] = "1"
+        this.appConfig["__rl_p1"] = str(capacity)
+        this.appConfig["__rl_p2"] = str(refillPerSec)
+        return this
+    }
+
+    ## Enables global sliding-window counter rate limiting with `Retry-After` headers.
+    ## @param maxReqs Maximum weighted requests per window.
+    ## @param windowMs Window duration in milliseconds.
+    ## @returns This `UpliftApp` for fluent chaining.
+    func useSlidingWindowRateLimit(maxReqs: int, windowMs: int) -> UpliftApp {
+        this.appConfig["__rl_mode"] = "2"
+        this.appConfig["__rl_p1"] = str(maxReqs)
+        this.appConfig["__rl_p2"] = str(windowMs)
+        return this
+    }
+
+    ## Attaches a declarative `RequestSchema` to `method routePath` for automatic RFC 7807 `422` validation and OpenAPI 3.1 schema export.
+    ## @param method Uppercase HTTP verb (`GET`, `POST`, etc.).
+    ## @param routePath Route pattern (e.g. `/api/users/:id`).
+    ## @param schema Configured `RequestSchema`.
+    ## @returns This `UpliftApp` for fluent chaining.
+    func validateRoute(method: str, routePath: str, schema: RequestSchema) -> UpliftApp {
+        this.routeSchemasMap[method.toUpper() + " " + routePath] = schema.toJson()
+        return this
+    }
+
+    ## Enables built-in OpenAPI 3.1.0 specification and interactive docs HTML endpoints.
+    ## @param specPath URL path serving the JSON spec (e.g. `/openapi.json`).
+    ## @param docsPath URL path serving the interactive docs HTML (e.g. `/docs`).
     ## @returns This `UpliftApp` for fluent chaining.
     func useOpenApi(specPath: str, docsPath: str) -> UpliftApp {
         this.openApiPath = specPath
@@ -1812,11 +524,11 @@ class UpliftApp {
         return this
     }
 
-    ## Sets fallback OpenAPI info metadata (overridden by `@apiInfo` when declared).
+    ## Sets fallback OpenAPI 3.1.0 info metadata.
     ## @param title API title.
-    ## @param version Semantic version.
-    ## @param description High-level summary.
-    ## @param serverUrl Server base URL.
+    ## @param version Semantic version string.
+    ## @param description API description.
+    ## @param serverUrl Base server URL.
     ## @returns This `UpliftApp` for fluent chaining.
     func openApiInfo(title: str, version: str, description: str, serverUrl: str) -> UpliftApp {
         this.apiTitle = title
@@ -1826,9 +538,9 @@ class UpliftApp {
         return this
     }
 
-    ## Mounts zero-copy `sendfile(2)` static file serving under URL `prefix` from filesystem directory `dir`.
-    ## @param prefix URL prefix such as `/static`.
-    ## @param dir Root directory on disk.
+    ## Mounts a static directory on URL `prefix` with Range (`206`/`416`), ETag (`304`), and `sendfile(2)` support.
+    ## @param prefix URL mount prefix (e.g. `/static`).
+    ## @param dir Local filesystem directory path.
     ## @returns This `UpliftApp` for fluent chaining.
     func useStatic(prefix: str, dir: str) -> UpliftApp {
         this.staticPrefix = prefix
@@ -1836,9 +548,9 @@ class UpliftApp {
         return this
     }
 
-    ## Mounts zero-copy SPA static bundle serving with automatic primary-to-fallback failover and ETag `304`.
-    ## @param primaryDir Primary SPA bundle directory.
-    ## @param fallbackDir Optional read-only fallback bundle directory.
+    ## Mounts a Single-Page Application directory with optional self-healing fallback directory.
+    ## @param primaryDir Primary SPA build directory.
+    ## @param fallbackDir Fallback SPA directory, or empty string.
     ## @returns This `UpliftApp` for fluent chaining.
     func useStaticSpa(primaryDir: str, fallbackDir: str) -> UpliftApp {
         this.spaDir = primaryDir
@@ -1849,31 +561,22 @@ class UpliftApp {
     ## Creates a fluent `AppGroup` rooted at `prefix` for programmatic route registration and nesting.
     ## @param prefix Path prefix such as `/api/v1`.
     ## @returns New `AppGroup`.
-    func group(prefix: str) -> AppGroup {
-        return AppGroup(this, normalizeMvcPath("", prefix), "default")
-    }
+    func group(prefix: str) -> AppGroup { return AppGroup(this, normalizeMvcPath("", prefix), "default") }
 
-    ## Builds the serialized worker configuration JSON string.
+    ## Builds the serialized worker configuration JSON string including any registered route validation schemas.
     ## @returns Serialized config JSON string.
     func buildConfigJson() -> str {
+        if len(this.routeSchemasMap.keys()) > 0 {
+            so = json.object()
+            sks = this.routeSchemasMap.keys()
+            for i in range(len(sks)) { so.setStr(sks[i], this.routeSchemasMap[sks[i]]) }
+            this.appConfig["__route_schemas"] = so.stringify()
+        }
         return encodeAppWorkerConfig(
-            this.corsOrigin,
-            this.securityHeaders,
-            this.rateLimitMax,
-            this.rateLimitWindowMs,
-            this.maxBodyBytes,
-            this.openApiPath,
-            this.docsPath,
-            this.apiTitle,
-            this.apiVersion,
-            this.apiDesc,
-            this.apiServer,
-            this.staticPrefix,
-            this.staticDir,
-            this.spaDir,
-            this.spaFallbackDir,
-            this.appConfig,
-            this.extraRoutes
+            this.corsOrigin, this.securityHeaders, this.rateLimitMax, this.rateLimitWindowMs,
+            this.maxBodyBytes, this.openApiPath, this.docsPath, this.apiTitle, this.apiVersion,
+            this.apiDesc, this.apiServer, this.staticPrefix, this.staticDir, this.spaDir,
+            this.spaFallbackDir, this.appConfig, this.extraRoutes
         )
     }
 
@@ -1882,11 +585,10 @@ class UpliftApp {
     ## @returns Resulting `HttpResponse`.
     func handle(req: HttpRequest) -> HttpResponse {
         eng = AppEngine(this.buildConfigJson())
-        ctx = eng.execute(-1, req, 0)
-        return ctx.res
+        return eng.execute(-1, req, 0).res
     }
 
-    ## Decodes an RFC 9114 HTTP/3 request stream (`HEADERS` + `DATA`), runs it through the full `UpliftApp` middleware/router pipeline, and encodes an HTTP/3 response stream.
+    ## Decodes an RFC 9114 HTTP/3 request stream (`HEADERS` + `DATA`), runs it through the full `UpliftApp` pipeline, and encodes an HTTP/3 response stream.
     ## @param streamBytes Wire-encoded RFC 9114 HTTP/3 request stream bytes.
     ## @returns Wire-encoded RFC 9114 HTTP/3 response stream bytes.
     func handleHttp3Stream(streamBytes: str) -> str {
@@ -1894,8 +596,7 @@ class UpliftApp {
         if !req.valid {
             return h3EncodeResponseStream(HttpResponse().status(400).json("{\"error\":\"malformed http3 stream\"}"))
         }
-        res = this.handle(req)
-        return h3EncodeResponseStream(res)
+        return h3EncodeResponseStream(this.handle(req))
     }
 
     ## Binds the TCP listen socket on `host:port` (pass `0` for an OS-assigned ephemeral port).
@@ -1912,8 +613,8 @@ class UpliftApp {
         return this.boundPort
     }
 
-    ## Runs the multi-worker `SO_REUSEPORT` `asyncio` server until cancelled or terminated by SIGINT/SIGTERM.
-    ## @param watchSignals True to install OS signal watchers.
+    ## Runs the multi-worker `SO_REUSEPORT` `asyncio` server until cancelled or gracefully drained on SIGINT/SIGTERM.
+    ## @param watchSignals True to install OS signal watchers triggering graceful in-flight draining.
     ## @returns Cumulative requests handled across all workers.
     func serveBlocking(watchSignals: bool) -> int {
         if this.primaryListenFd < 0 { return -1 }
@@ -1929,7 +630,7 @@ class UpliftApp {
                 wf = up runAppWorkerLoopEx(this.primaryListenFd, cfgJson, this.cancelHandle, this.reqCountHandle, this.activeConnHandle, this.drainingHandle)
                 while !cancel.isCancelled(this.cancelHandle) {
                     if signal.received(signal.sigInt()) || signal.received(signal.sigTerm()) {
-                        cancel.triggerReason(this.cancelHandle, "signal")
+                        this.stopGraceful(this.gracefulShutdownMs, "signal")
                         break
                     }
                     time.sleepMs(10)
@@ -1938,7 +639,6 @@ class UpliftApp {
             }
             return runAppWorkerLoopEx(this.primaryListenFd, cfgJson, this.cancelHandle, this.reqCountHandle, this.activeConnHandle, this.drainingHandle)
         }
-
         flows = List<UpFlow<int>>()
         flows.push(up runAppWorkerLoopEx(this.primaryListenFd, cfgJson, this.cancelHandle, this.reqCountHandle, this.activeConnHandle, this.drainingHandle))
         for wi in range(1, this.workerCount) {
@@ -1947,16 +647,14 @@ class UpliftApp {
         if watchSignals {
             while !cancel.isCancelled(this.cancelHandle) {
                 if signal.received(signal.sigInt()) || signal.received(signal.sigTerm()) {
-                    cancel.triggerReason(this.cancelHandle, "signal")
+                    this.stopGraceful(this.gracefulShutdownMs, "signal")
                     break
                 }
                 time.sleepMs(15)
             }
         }
         total = 0
-        for fi in range(len(flows)) {
-            total += down flows[fi]
-        }
+        for fi in range(len(flows)) { total += down flows[fi] }
         return total
     }
 
@@ -1965,27 +663,21 @@ class UpliftApp {
     ## @param port Listen port.
     ## @returns Total requests handled, or `-1` on bind failure.
     func listen(host: str, port: int) -> int {
-        out {
-            this.close()
-        }
+        out { this.close() }
         if this.bind(host, port) < 0 { return -1 }
         return this.serveBlocking(true)
     }
 
     ## Triggers cooperative shutdown of all running workers.
     ## @param reason Shutdown reason string.
-    func stop(reason: str) -> nil {
-        cancel.triggerReason(this.cancelHandle, reason)
-    }
+    func stop(reason: str) -> nil { cancel.triggerReason(this.cancelHandle, reason) }
 
     ## Initiates graceful shutdown: stops accepting new connections immediately, waits up to `graceMs` for in-flight requests to drain, then cancels workers.
     ## @param graceMs Maximum drain wait duration in milliseconds.
     ## @param reason Shutdown reason string.
     ## @returns True if all in-flight connections drained cleanly before `graceMs`, false if forced after deadline.
     func stopGraceful(graceMs: int, reason: str) -> bool {
-        if this.drainingHandle != 0 {
-            atomic.store(this.drainingHandle, 1)
-        }
+        if this.drainingHandle != 0 { atomic.store(this.drainingHandle, 1) }
         deadlineMs = time.nowMs() + graceMs
         if graceMs > 0 {
             while this.activeConnHandle != 0 && atomic.load(this.activeConnHandle) > 0 {
@@ -2003,9 +695,7 @@ class UpliftApp {
 
     ## Returns the total number of requests handled across all workers.
     ## @returns Atomic counter value.
-    func totalRequests() -> int {
-        return atomic.load(this.reqCountHandle)
-    }
+    func totalRequests() -> int { return atomic.load(this.reqCountHandle) }
 
     ## Returns the number of currently open client connections across all workers.
     ## @returns Atomic active connection count.
@@ -2014,37 +704,18 @@ class UpliftApp {
         return atomic.load(this.activeConnHandle)
     }
 
-    ## Closes native listen socket, cancellation token, and atomic counter resources idempotently (enables `with App() as app { ... }`).
+    ## Closes native listen socket, cancellation token, and atomic counter resources idempotently.
     func close() -> nil {
-        if this.primaryListenFd >= 0 {
-            net.closeFd(this.primaryListenFd)
-            this.primaryListenFd = -1
-        }
-        if this.cancelHandle != 0 {
-            cancel.free(this.cancelHandle)
-            this.cancelHandle = 0
-        }
-        if this.reqCountHandle != 0 {
-            atomic.free(this.reqCountHandle)
-            this.reqCountHandle = 0
-        }
-        if this.activeConnHandle != 0 {
-            atomic.free(this.activeConnHandle)
-            this.activeConnHandle = 0
-        }
-        if this.drainingHandle != 0 {
-            atomic.free(this.drainingHandle)
-            this.drainingHandle = 0
-        }
+        if this.primaryListenFd >= 0 { net.closeFd(this.primaryListenFd); this.primaryListenFd = -1 }
+        if this.cancelHandle != 0 { cancel.free(this.cancelHandle); this.cancelHandle = 0 }
+        if this.reqCountHandle != 0 { atomic.free(this.reqCountHandle); this.reqCountHandle = 0 }
+        if this.activeConnHandle != 0 { atomic.free(this.activeConnHandle); this.activeConnHandle = 0 }
+        if this.drainingHandle != 0 { atomic.free(this.drainingHandle); this.drainingHandle = 0 }
     }
 
     ## Deterministic scope-exit destructor ensuring app handles are reclaimed cleanly.
-    func deinit() {
-        this.close()
-    }
+    func deinit() { this.close() }
 
     ## Alias for `close()` kept for backward compatibility.
-    func release() -> nil {
-        this.close()
-    }
+    func release() -> nil { this.close() }
 }

@@ -350,3 +350,254 @@ func compressHttpResponse(req: HttpRequest, res: HttpResponse, minBytes: int) ->
     res.header("Vary", "Accept-Encoding")
     return true
 }
+
+## Result of bounded HTTP payload decompression with explicit compression-bomb signaling.
+class DecompressResult {
+    ok: bool
+    tooLarge: bool
+    data: str
+    error: str
+
+    ## Initializes a bounded decompression result.
+    ## @param ok True when decompression succeeded within all safety limits.
+    ## @param tooLarge True when aborted due to output byte limit or compression-bomb ratio limit.
+    ## @param data Decompressed payload bytes when `ok == true`.
+    ## @param error Diagnostic error message when `ok == false`.
+    func init(ok: bool, tooLarge: bool, data: str, error: str) {
+        this.ok = ok
+        this.tooLarge = tooLarge
+        this.data = data
+        this.error = error
+    }
+}
+
+## Bit-level LSB-first reader for bounded RFC 1951 Deflate decompression.
+class DeflateBitReader {
+    data: str
+    bytePos: int
+    bitBuf: int
+    bitCount: int
+    eof: bool
+
+    ## Initializes a bit reader over `raw` starting at `startOffset`.
+    ## @param raw Compressed byte buffer.
+    ## @param startOffset Byte index where raw Deflate stream begins.
+    func init(raw: str, startOffset: int) {
+        this.data = raw
+        this.bytePos = startOffset
+        this.bitBuf = 0
+        this.bitCount = 0
+        this.eof = false
+    }
+
+    ## Reads `numBits` bits in LSB-first order.
+    ## @param numBits Number of bits to read (`0..24`).
+    ## @returns Unsigned integer value of the read bits.
+    func readBits(numBits: int) -> int {
+        while this.bitCount < numBits {
+            if this.bytePos >= len(this.data) {
+                this.eof = true
+                return 0
+            }
+            this.bitBuf = this.bitBuf | ((this.data.byteAt(this.bytePos) & 255) << this.bitCount)
+            this.bytePos += 1
+            this.bitCount += 8
+        }
+        val = this.bitBuf & ((1 << numBits) - 1)
+        this.bitBuf = this.bitBuf >> numBits
+        this.bitCount -= numBits
+        return val
+    }
+
+    ## Reads a single fixed-Huffman literal/length symbol (`0..287`) per RFC 1951 section 3.2.6.
+    ## @returns Decoded symbol code or `-1` on EOF/invalid bitstream.
+    func readFixedLitLen() -> int {
+        code = 0
+        for bits in range(1, 10) {
+            b = this.readBits(1)
+            if this.eof { return -1 }
+            code = (code << 1) | b
+            if bits == 7 && code >= 0 && code <= 23 {
+                return 256 + code
+            }
+            if bits == 8 {
+                if code >= 48 && code <= 191 { return code - 48 }
+                if code >= 192 && code <= 199 { return 280 + (code - 192) }
+            }
+            if bits == 9 && code >= 400 && code <= 511 {
+                return 144 + (code - 400)
+            }
+        }
+        return -1
+    }
+
+    ## Reads a 5-bit MSB-first fixed-Huffman distance code (`0..29`).
+    ## @returns Distance symbol index or `-1` on EOF.
+    func readFixedDist() -> int {
+        code = 0
+        for _ in range(5) {
+            b = this.readBits(1)
+            if this.eof { return -1 }
+            code = (code << 1) | b
+        }
+        return code
+    }
+}
+
+## Computes the effective byte cap for bounded decompression combining `maxOutBytes` and `maxExpansionRatio`.
+## @param compressedLen Input compressed byte count.
+## @param maxOutBytes Absolute maximum output size in bytes.
+## @param maxRatio Maximum allowed expansion ratio (e.g. `50` blocks >50x zip bombs; `0` disables ratio check).
+## @returns Effective upper byte limit for decompressed output.
+func computeDecompressCap(compressedLen: int, maxOutBytes: int, maxRatio: int) -> int {
+    cap = maxOutBytes
+    if cap <= 0 { cap = 1048576 }
+    if maxRatio > 0 && compressedLen > 0 {
+        ratioCap = compressedLen * maxRatio
+        if ratioCap < 1024 { ratioCap = 1024 }
+        if ratioCap < cap { cap = ratioCap }
+    }
+    return cap
+}
+
+## Safely decompresses an RFC 1951 raw Deflate stream (stored + fixed Huffman) with strict output size and expansion-ratio bomb guards.
+## @param raw Raw Deflate byte stream.
+## @param startOffset Byte index within `raw` where the Deflate stream starts.
+## @param maxOutBytes Maximum allowed decompressed output length in bytes.
+## @param maxRatio Maximum allowed expansion ratio (`0` disables ratio limit).
+## @returns `DecompressResult` indicating success or bomb/corruption rejection.
+func httpDeflateDecompressBounded(raw: str, startOffset: int, maxOutBytes: int, maxRatio: int) -> DecompressResult {
+    cap = computeDecompressCap(len(raw) - startOffset, maxOutBytes, maxRatio)
+    br = DeflateBitReader(raw, startOffset)
+    out = List<int>()
+    lenBases = [3, 4, 5, 6, 7, 8, 9, 10, 11, 13, 15, 17, 19, 23, 27, 31, 35, 43, 51, 59, 67, 83, 99, 115, 131, 163, 195, 227, 258]
+    lenExtra = [0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 2, 2, 3, 3, 3, 3, 4, 4, 4, 4, 5, 5, 5, 5, 0]
+    distBases = [1, 2, 3, 4, 5, 7, 9, 13, 17, 25, 33, 49, 65, 97, 129, 193, 257, 385, 513, 769, 1025, 1537, 2049, 3073, 4097, 6145, 8193, 12289, 16385, 24577]
+    distExtra = [0, 0, 0, 0, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 6, 6, 7, 7, 8, 8, 9, 9, 10, 10, 11, 11, 12, 12, 13, 13]
+
+    done = false
+    while !done {
+        bfinal = br.readBits(1)
+        btype = br.readBits(2)
+        if br.eof { return DecompressResult(false, false, "", "truncated deflate header") }
+        if btype == 0 {
+            br.bitBuf = 0
+            br.bitCount = 0
+            if br.bytePos + 4 > len(raw) { return DecompressResult(false, false, "", "truncated stored block") }
+            slen = (raw.byteAt(br.bytePos) & 255) | ((raw.byteAt(br.bytePos + 1) & 255) << 8)
+            br.bytePos += 4
+            if len(out) + slen > cap {
+                return DecompressResult(false, true, "", "compression bomb: output limit exceeded")
+            }
+            if br.bytePos + slen > len(raw) { return DecompressResult(false, false, "", "truncated stored payload") }
+            for i in range(slen) {
+                out.push(raw.byteAt(br.bytePos + i) & 255)
+            }
+            br.bytePos += slen
+        } else if btype == 1 {
+            while true {
+                sym = br.readFixedLitLen()
+                if sym < 0 { return DecompressResult(false, false, "", "corrupt fixed huffman stream") }
+                if sym < 256 {
+                    if len(out) + 1 > cap {
+                        return DecompressResult(false, true, "", "compression bomb: output limit exceeded")
+                    }
+                    out.push(sym)
+                } else if sym == 256 {
+                    break
+                } else {
+                    li = sym - 257
+                    if li < 0 || li >= 29 { return DecompressResult(false, false, "", "invalid length symbol") }
+                    mlen = lenBases[li]
+                    if lenExtra[li] > 0 { mlen = mlen + br.readBits(lenExtra[li]) }
+                    di = br.readFixedDist()
+                    if di < 0 || di >= 30 { return DecompressResult(false, false, "", "invalid distance symbol") }
+                    dist = distBases[di]
+                    if distExtra[di] > 0 { dist = dist + br.readBits(distExtra[di]) }
+                    if br.eof || dist <= 0 || dist > len(out) {
+                        return DecompressResult(false, false, "", "invalid back-reference distance")
+                    }
+                    if len(out) + mlen > cap {
+                        return DecompressResult(false, true, "", "compression bomb: expansion limit exceeded")
+                    }
+                    for _ in range(mlen) {
+                        out.push(out[len(out) - dist])
+                    }
+                }
+            }
+        } else {
+            return DecompressResult(false, false, "", "unsupported deflate block type")
+        }
+        if bfinal == 1 { done = true }
+    }
+    sb = StrBuf()
+    for i in range(len(out)) {
+        sb.appendByte(byte(out[i]))
+    }
+    return DecompressResult(true, false, sb.str(), "")
+}
+
+## Safely decompresses an RFC 1952 Gzip payload with header validation, CRC-32 check, and compression-bomb limits.
+## @param raw Gzip-encoded payload bytes.
+## @param maxOutBytes Maximum permitted decompressed byte size.
+## @param maxRatio Maximum permitted expansion ratio (`0` disables ratio limit).
+## @returns `DecompressResult` with `tooLarge == true` if a compression bomb is detected.
+func httpGzipDecompressBounded(raw: str, maxOutBytes: int, maxRatio: int) -> DecompressResult {
+    n = len(raw)
+    if n < 18 { return DecompressResult(false, false, "", "truncated gzip stream") }
+    if (raw.byteAt(0) & 255) != 31 || (raw.byteAt(1) & 255) != 139 || (raw.byteAt(2) & 255) != 8 {
+        return DecompressResult(false, false, "", "invalid gzip magic")
+    }
+    flg = raw.byteAt(3) & 255
+    pos = 10
+    if (flg & 4) != 0 {
+        if pos + 2 > n { return DecompressResult(false, false, "", "truncated gzip extra") }
+        xlen = (raw.byteAt(pos) & 255) | ((raw.byteAt(pos + 1) & 255) << 8)
+        pos = pos + 2 + xlen
+    }
+    if (flg & 8) != 0 {
+        while pos < n && (raw.byteAt(pos) & 255) != 0 { pos += 1 }
+        pos += 1
+    }
+    if (flg & 16) != 0 {
+        while pos < n && (raw.byteAt(pos) & 255) != 0 { pos += 1 }
+        pos += 1
+    }
+    if (flg & 2) != 0 { pos += 2 }
+    if pos >= n - 8 { return DecompressResult(false, false, "", "invalid gzip header length") }
+    # Guard against declared ISIZE bomb before inflating
+    isize = (raw.byteAt(n - 4) & 255) | ((raw.byteAt(n - 3) & 255) << 8) | ((raw.byteAt(n - 2) & 255) << 16) | ((raw.byteAt(n - 1) & 255) << 24)
+    cap = computeDecompressCap(n, maxOutBytes, maxRatio)
+    if isize > cap {
+        return DecompressResult(false, true, "", "compression bomb: gzip ISIZE exceeds safety cap")
+    }
+    res = httpDeflateDecompressBounded(raw, pos, maxOutBytes, maxRatio)
+    if !res.ok { return res }
+    expCrc = (raw.byteAt(n - 8) & 255) | ((raw.byteAt(n - 7) & 255) << 8) | ((raw.byteAt(n - 6) & 255) << 16) | ((raw.byteAt(n - 5) & 255) << 24)
+    if httpCrc32(res.data) != expCrc {
+        return DecompressResult(false, false, "", "gzip crc32 mismatch")
+    }
+    return res
+}
+
+## Safely decompresses an RFC 1950 Zlib (`deflate`) payload with header validation, Adler-32 check, and compression-bomb limits.
+## @param raw Zlib-encoded payload bytes.
+## @param maxOutBytes Maximum permitted decompressed byte size.
+## @param maxRatio Maximum permitted expansion ratio (`0` disables ratio limit).
+## @returns `DecompressResult` with `tooLarge == true` if a compression bomb is detected.
+func httpZlibDecompressBounded(raw: str, maxOutBytes: int, maxRatio: int) -> DecompressResult {
+    n = len(raw)
+    if n < 6 { return DecompressResult(false, false, "", "truncated zlib stream") }
+    cmf = raw.byteAt(0) & 255
+    flg = raw.byteAt(1) & 255
+    if (cmf & 15) != 8 || (((cmf << 8) | flg) % 31) != 0 {
+        return DecompressResult(false, false, "", "invalid zlib header")
+    }
+    res = httpDeflateDecompressBounded(raw, 2, maxOutBytes, maxRatio)
+    if !res.ok { return res }
+    expAdler = ((raw.byteAt(n - 4) & 255) << 24) | ((raw.byteAt(n - 3) & 255) << 16) | ((raw.byteAt(n - 2) & 255) << 8) | (raw.byteAt(n - 1) & 255)
+    if httpAdler32(res.data) != expAdler {
+        return DecompressResult(false, false, "", "zlib adler32 mismatch")
+    }
+    return res
+}

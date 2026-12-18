@@ -464,6 +464,108 @@ func verifyCsrfRequest(req: HttpRequest, cookieName: str, headerName: str) -> bo
     return crypto.constEq(cTok, hTok)
 }
 
+## Generates a stateless HMAC-SHA256 CSRF Synchronizer token bound to `sessionId` (`<nonce>.<hmac_hex>`).
+## @param sessionId Authenticated session identifier.
+## @param secret Server CSRF signing secret.
+## @returns Signed synchronizer token string.
+func generateSynchronizerCsrfToken(sessionId: str, secret: str) -> str {
+    nonce = crypto.randomHex(16)
+    mac = crypto.hmacSha256(secret, sessionId + ":" + nonce)
+    return nonce + "." + mac
+}
+
+## Verifies a CSRF Synchronizer token against `sessionId` and `secret` using constant-time MAC comparison.
+## @param token Candidate synchronizer token (`<nonce>.<hmac_hex>`).
+## @param sessionId Active session identifier bound to the request.
+## @param secret Server CSRF signing secret.
+## @returns True if the token is well-formed and authentic for `sessionId`.
+func verifySynchronizerCsrfToken(token: str, sessionId: str, secret: str) -> bool {
+    if token == "" || sessionId == "" || secret == "" { return false }
+    dot = token.indexOf(".")
+    if dot < 8 || dot + 1 >= len(token) { return false }
+    nonce = token.readN(0, dot).toStr()
+    mac = token.readN(dot + 1, len(token) - dot - 1).toStr()
+    expected = crypto.hmacSha256(secret, sessionId + ":" + nonce)
+    return crypto.constEq(mac, expected)
+}
+
+## Computes a strong SHA-256 based RFC 9110 `ETag` (`"<16-hex>"`) for `body`.
+## @param body Response body bytes.
+## @returns Quoted strong ETag string.
+func computeStrongEtag(body: str) -> str {
+    digest = crypto.sha256(body)
+    if len(digest) > 16 { digest = digest.readN(0, 16).toStr() }
+    return "\"" + digest + "\""
+}
+
+## Computes a weak SHA-256 based RFC 9110 `ETag` (`W/"<len>-<12-hex>"`) for `body`.
+## @param body Response body bytes.
+## @returns Quoted weak ETag string.
+func computeWeakEtag(body: str) -> str {
+    digest = crypto.sha256(body)
+    if len(digest) > 12 { digest = digest.readN(0, 12).toStr() }
+    return "W/\"" + str(len(body)) + "-" + digest + "\""
+}
+
+## Strips optional weak validator prefix (`W/`) for RFC 9110 Section 8.8.3.2 weak ETag comparison.
+## @param tag Raw ETag token.
+## @returns Normalized quoted entity tag string.
+func normalizeWeakTag(tag: str) -> str {
+    t = tag.trim()
+    if t.startsWith("W/") || t.startsWith("w/") {
+        return t.readN(2, len(t) - 2).toStr().trim()
+    }
+    return t
+}
+
+## Checks whether an incoming HTTP `If-None-Match` header matches `etag` per RFC 9110 weak comparison rules (including `*` and comma lists).
+## @param ifNoneMatch Raw `If-None-Match` request header value.
+## @param etag Current representation's `ETag` header value.
+## @returns True if the client's cached copy matches `etag`.
+func etagMatchesIfNoneMatch(ifNoneMatch: str, etag: str) -> bool {
+    raw = ifNoneMatch.trim()
+    if raw == "" || etag.trim() == "" { return false }
+    if raw == "*" { return true }
+    target = normalizeWeakTag(etag)
+    parts = raw.split(",")
+    for i in range(len(parts)) {
+        cand = normalizeWeakTag(parts[i])
+        if cand == "*" || (cand != "" && cand == target) {
+            return true
+        }
+    }
+    return false
+}
+
+## Computes and attaches an `ETag` header on cacheable `GET`/`HEAD` 200 responses and converts matching `If-None-Match` requests into `304 Not Modified`.
+## @param req Parsed HTTP request.
+## @param res Outbound `HttpResponse` builder.
+## @param weak True to emit a weak `W/"..."` ETag, false for strong `"..."` ETag.
+## @returns True if the response was converted to `304 Not Modified`.
+func applyEtagCache(req: HttpRequest, res: HttpResponse, weak: bool) -> bool {
+    if res.statusCode != 200 || res.staticFilePath != "" || res.isStreaming { return false }
+    if req.method != "GET" && req.method != "HEAD" { return false }
+    tag = ""
+    for i in range(len(res.headerKeys)) {
+        if res.headerKeys[i].toLower() == "etag" {
+            tag = res.headerVals[i]
+            break
+        }
+    }
+    if tag == "" {
+        if weak { tag = computeWeakEtag(res.body) }
+        else { tag = computeStrongEtag(res.body) }
+        res.etag(tag)
+    }
+    inm = req.headerOr("if-none-match", "")
+    if inm != "" && etagMatchesIfNoneMatch(inm, tag) {
+        res.status(304)
+        res.body = ""
+        return true
+    }
+    return false
+}
+
 ## Resolves the originating client IP address, honoring `X-Forwarded-For` and `X-Real-IP` only when `trustProxy` is true.
 ## @param req Parsed HTTP request.
 ## @param trustProxy True when running behind a trusted reverse proxy such as nginx, Caddy, or Envoy.

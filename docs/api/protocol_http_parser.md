@@ -255,6 +255,52 @@ Finds the byte offset of the HTTP header terminator `\r\n\r\n` using zero-copy S
 
 **Returns:** Byte offset of the first `\r` in `\r\n\r\n`, or `-1` if incomplete.
 
+### `isValidHeaderNameSpan`
+
+```up
+func isValidHeaderNameSpan(sp: StrSpan) -> bool
+```
+
+Validates that a raw HTTP header name contains only RFC 9110 tchar bytes (no whitespace, control chars, or CRLF).
+
+| Parameter | Description |
+| --- | --- |
+| `sp` | Span containing the candidate header name. |
+
+**Returns:** True if every byte is a valid HTTP token character.
+
+### `isSafeHeaderValueSpan`
+
+```up
+func isSafeHeaderValueSpan(sp: StrSpan) -> bool
+```
+
+Validates that a raw HTTP header value contains no bare CR, LF, or NUL control bytes (prevents CRLF injection).
+
+| Parameter | Description |
+| --- | --- |
+| `sp` | Span containing the candidate header value. |
+
+**Returns:** True if free of CR, LF, and NUL bytes.
+
+### `parseHttpHeaders`
+
+```up
+func parseHttpHeaders(sp: StrSpan, startPos: int, hdrEnd: int, req: HttpRequest) -> bool
+```
+
+Parses HTTP/1.1 header lines between `startPos` and `hdrEnd` with RFC 9112 request smuggling protections.
+Rejects simultaneous `Content-Length` + `Transfer-Encoding`, conflicting duplicate `Content-Length`, obs-fold, whitespace before `:`, and CRLF/NUL injection.
+
+| Parameter | Description |
+| --- | --- |
+| `sp` | Full zero-copy span over the raw request buffer. |
+| `startPos` | Byte offset of the first header line. |
+| `hdrEnd` | Byte offset of `\r\n\r\n`. |
+| `req` | Destination HttpRequest to populate. |
+
+**Returns:** True if all header lines are valid and non-conflicting.
+
 ### `parseHttpRequest`
 
 ```up
@@ -262,6 +308,7 @@ func parseHttpRequest(raw: str, maxBodyBytes: int) -> HttpRequest
 ```
 
 Parses an HTTP/1.1 request from a raw buffer using zero-copy StrSpan and readN views.
+Enforces RFC 9112 request smuggling protections (`CL`+`TE` rejection, duplicate `CL` mismatch, strict header syntax).
 
 | Parameter | Description |
 | --- | --- |

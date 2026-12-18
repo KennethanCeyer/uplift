@@ -6,6 +6,38 @@ Zero-copy HTTP/1.1 response builder and single-syscall writev(2) wire serializer
 
 ## Classes
 
+### `ProblemFieldError`
+
+```up
+class ProblemFieldError
+```
+
+Structured per-field validation error item embedded inside an RFC 7807 `422 Unprocessable Entity` ProblemDetails response.
+
+#### Fields
+
+| Field | Declaration |
+| --- | --- |
+| `location` | `location: str` |
+| `field` | `field: str` |
+| `code` | `code: str` |
+| `message` | `message: str` |
+
+#### `init`
+
+```up
+func init(location: str, field: str, code: str, message: str)
+```
+
+Initializes a field-level validation error entry.
+
+| Parameter | Description |
+| --- | --- |
+| `location` | Request section (`path`, `query`, `header`, or `body`). |
+| `field` | Field or parameter name that failed validation. |
+| `code` | Machine-readable validation error code (e.g. `required`, `min`, `pattern`). |
+| `message` | Human-readable diagnostic explanation. |
+
 ### `ProblemDetails`
 
 ```up
@@ -25,6 +57,7 @@ Structured RFC 7807 / RFC 9457 Problem Details payload builder for `application/
 | `instance` | `instance: str` |
 | `requestId` | `requestId: str` |
 | `extensions` | `extensions: Map<str,str>` |
+| `fieldErrors` | `fieldErrors: List<ProblemFieldError>` |
 
 #### `init`
 
@@ -36,7 +69,7 @@ Creates a new RFC 7807 Problem Details record with default `type = "about:blank"
 
 | Parameter | Description |
 | --- | --- |
-| `statusCode` | HTTP status code (for example `400`, `404`, `413`, `429`, `500`). |
+| `statusCode` | HTTP status code (for example `400`, `404`, `413`, `422`, `429`, `500`). |
 | `title` | Short human-readable summary of the problem type (defaults to `statusReason(statusCode)` when empty). |
 | `detail` | Human-readable explanation specific to this occurrence. |
 
@@ -94,6 +127,23 @@ Attaches a custom string extension member to the RFC 7807 JSON object.
 | --- | --- |
 | `key` | Extension member name. |
 | `val` | Extension string value. |
+
+**Returns:** This `ProblemDetails` for fluent chaining.
+
+#### `withFieldError`
+
+```up
+func withFieldError(location: str, field: str, code: str, message: str) -> ProblemDetails
+```
+
+Appends a structured per-field validation error for RFC 7807 `422 Unprocessable Entity` responses.
+
+| Parameter | Description |
+| --- | --- |
+| `location` | Parameter location (`path`, `query`, `header`, or `body`). |
+| `field` | Field or parameter name. |
+| `code` | Short machine-readable rule code. |
+| `message` | Human-readable error explanation. |
 
 **Returns:** This `ProblemDetails` for fluent chaining.
 
@@ -169,7 +219,36 @@ Sets the numeric HTTP status code.
 func header(key: str, val: str) -> HttpResponse
 ```
 
-Appends a custom HTTP response header.
+Appends a custom HTTP response header, neutralizing any embedded CR, LF, or NUL bytes against header injection.
+
+| Parameter | Description |
+| --- | --- |
+| `key` | Header field name. |
+| `val` | Header field value. |
+
+**Returns:** This response for fluent chaining.
+
+#### `hasHeader`
+
+```up
+func hasHeader(key: str) -> bool
+```
+
+Checks whether a custom response header with name `key` (case-insensitive) has already been set.
+
+| Parameter | Description |
+| --- | --- |
+| `key` | Header field name. |
+
+**Returns:** True if `key` exists in `headerKeys`.
+
+#### `setHeader`
+
+```up
+func setHeader(key: str, val: str) -> HttpResponse
+```
+
+Sets or replaces an existing response header (case-insensitive), neutralizing CR/LF/NUL injection bytes.
 
 | Parameter | Description |
 | --- | --- |
@@ -184,7 +263,7 @@ Appends a custom HTTP response header.
 func contentType(ct: str) -> HttpResponse
 ```
 
-Sets the `Content-Type` header value.
+Sets the `Content-Type` header value, neutralizing any CR/LF/NUL bytes.
 
 | Parameter | Description |
 | --- | --- |
@@ -450,6 +529,34 @@ Writes response headers and body to a client socket using a single zero-copy `wr
 **Returns:** Total bytes written, or negative on socket error.
 
 ## Functions
+
+### `sanitizeHttpHeaderName`
+
+```up
+func sanitizeHttpHeaderName(raw: str) -> str
+```
+
+Strips CR, LF, NUL, and invalid token bytes from an outbound HTTP header name to prevent CRLF header injection.
+
+| Parameter | Description |
+| --- | --- |
+| `raw` | Candidate header name string. |
+
+**Returns:** Sanitized header name containing only safe RFC 9110 tchar bytes.
+
+### `sanitizeHttpHeaderValue`
+
+```up
+func sanitizeHttpHeaderValue(raw: str) -> str
+```
+
+Strips CR (`\r`), LF (`\n`), and NUL (`\0`) bytes from an outbound HTTP header value to prevent HTTP response splitting.
+
+| Parameter | Description |
+| --- | --- |
+| `raw` | Candidate header value string. |
+
+**Returns:** Sanitized single-line header value string.
 
 ### `toHexLower`
 

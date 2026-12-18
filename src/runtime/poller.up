@@ -1,0 +1,241 @@
+##! Cross-platform I/O event poller (`epoll` on Linux, `kqueue` on macOS, `WSAPoll` on Windows) and connection timeout wheel for idle Keep-Alive and Slowloris (`408`) eviction.
+
+import net
+import asyncio
+import atomic
+import HttpResponse from protocol.http_codec
+
+## Reusable OS-abstracted reactor poller wrapping `asyncio.loopNew`/`loopAdd`/`loopDel`/`loopWait`/`loopClose` (`epoll`/`kqueue`/`WSAPoll`).
+class IoPoller {
+    loopId: int
+    closed: bool
+
+    ## Initializes a new OS event loop poller with capacity `maxEvents`.
+    ## @param maxEvents Maximum events returned per `poll()` syscall (e.g. `256` or `512`).
+    func init(maxEvents: int) {
+        cap = maxEvents
+        if cap <= 0 { cap = 512 }
+        this.loopId = asyncio.loopNew(cap)
+        this.closed = this.loopId == 0
+    }
+
+    ## Returns true if the underlying OS event poller was successfully created and remains open.
+    ## @returns True if open.
+    func isOpen() -> bool { return !this.closed && this.loopId != 0 }
+
+    ## Registers a socket or wakeup descriptor for readability notifications (`flags = 1`) tagged with `fd`.
+    ## @param fd File descriptor to watch.
+    ## @param flags Event interest bitmask (`1` = readable).
+    func add(fd: int, flags: int) -> nil {
+        if this.isOpen() && fd >= 0 {
+            asyncio.loopAdd(this.loopId, fd, flags, fd)
+        }
+    }
+
+    ## Removes a descriptor from the OS event poller.
+    ## @param fd File descriptor to unwatch.
+    func remove(fd: int) -> nil {
+        if this.isOpen() && fd >= 0 {
+            asyncio.loopDel(this.loopId, fd)
+        }
+    }
+
+    ## Blocks until at least one watched descriptor becomes ready or `timeoutMs` elapses.
+    ## @param timeoutMs Poll timeout in milliseconds (`0` for non-blocking hot poll).
+    ## @returns Number of ready events available via `eventTag`/`eventFlags`.
+    func poll(timeoutMs: int) -> int {
+        if !this.isOpen() { return 0 }
+        return asyncio.loopWait(this.loopId, timeoutMs)
+    }
+
+    ## Returns the tagged descriptor for ready event index `idx`.
+    ## @param idx Zero-based ready event index.
+    ## @returns Registered descriptor tag.
+    func eventTag(idx: int) -> int { return asyncio.loopEventTag(this.loopId, idx) }
+
+    ## Returns the event bitmask (`1`=readable, `4`=error/hangup) for ready event index `idx`.
+    ## @param idx Zero-based ready event index.
+    ## @returns OS event flags bitmask.
+    func eventFlags(idx: int) -> int { return asyncio.loopEventFlags(this.loopId, idx) }
+
+    ## Releases the underlying OS event loop handle idempotently.
+    func close() -> nil {
+        if !this.closed && this.loopId != 0 {
+            asyncio.loopClose(this.loopId)
+            this.closed = true
+            this.loopId = 0
+        }
+    }
+
+    ## Deterministic destructor ensuring OS poller handles never leak.
+    func deinit() { this.close() }
+}
+
+## Ensures dense per-fd parallel arrays have capacity for `fd`.
+## @param modes Per-fd protocol mode array.
+## @param activeMs Per-fd last activity timestamp array.
+## @param fd Target file descriptor index.
+func ensurePollerFdCapacity(modes: List<int>, activeMs: List<int>, fd: int) -> nil {
+    if fd < 0 { return }
+    cur = len(modes)
+    if fd < cur { return }
+    target = fd + 64
+    while cur < target {
+        modes.push(0)
+        activeMs.push(0)
+        cur += 1
+    }
+}
+
+## Per-worker connection state and timeout wheel managing active descriptors, Slowloris header/body deadlines, and idle Keep-Alive sweeps.
+class ConnTimeoutWheel {
+    fdModes: List<int>
+    fdActiveMs: List<int>
+    activeFds: List<int>
+    reqStartMs: Map<int, int>
+    keepAliveMs: int
+    requestTimeoutMs: int
+    sweepIntervalMs: int
+    lastSweepMs: int
+    activeConnHandle: int
+
+    ## Initializes a connection timeout wheel for a single event-loop worker.
+    ## @param keepAliveMs Idle keep-alive timeout in milliseconds (`0` disables).
+    ## @param requestTimeoutMs Slowloris partial header/body timeout in milliseconds (`0` disables).
+    ## @param nowMs Current monotonic/wall timestamp in milliseconds.
+    ## @param activeConnHandle Optional shared atomic gauge handle for active connections (`0` if unused).
+    func init(keepAliveMs: int, requestTimeoutMs: int, nowMs: int, activeConnHandle: int) {
+        this.fdModes = List<int>()
+        this.fdActiveMs = List<int>()
+        this.activeFds = List<int>()
+        this.reqStartMs = Map<int, int>()
+        this.keepAliveMs = keepAliveMs
+        this.requestTimeoutMs = requestTimeoutMs
+        this.sweepIntervalMs = 1000
+        if requestTimeoutMs > 0 && requestTimeoutMs < 4000 {
+            this.sweepIntervalMs = requestTimeoutMs / 4
+            if this.sweepIntervalMs < 20 { this.sweepIntervalMs = 20 }
+        }
+        if keepAliveMs > 0 && keepAliveMs < 4000 {
+            cand = keepAliveMs / 4
+            if cand < 20 { cand = 20 }
+            if cand < this.sweepIntervalMs { this.sweepIntervalMs = cand }
+        }
+        this.lastSweepMs = nowMs
+        this.activeConnHandle = activeConnHandle
+    }
+
+    ## Registers an accepted client descriptor into both `poller` and this timeout wheel.
+    ## @param poller Active `IoPoller` instance.
+    ## @param cfd Accepted client socket descriptor.
+    ## @param initMode Protocol mode (`1`=HTTP, `2`=TCP echo, `3`=WS, `5`=HTTP/2).
+    ## @param nowMs Current timestamp in milliseconds.
+    func track(poller: IoPoller, cfd: int, initMode: int, nowMs: int) -> nil {
+        ensurePollerFdCapacity(this.fdModes, this.fdActiveMs, cfd)
+        this.fdModes[cfd] = initMode
+        this.fdActiveMs[cfd] = nowMs
+        this.activeFds.push(cfd)
+        poller.add(cfd, 1)
+        if this.activeConnHandle != 0 { atomic.add(this.activeConnHandle, 1) }
+    }
+
+    ## Returns the active protocol mode for `fd` (`0` if untracked or closed).
+    ## @param fd Client socket descriptor.
+    ## @returns Protocol mode integer.
+    func modeOf(fd: int) -> int {
+        if fd < 0 || fd >= len(this.fdModes) { return 0 }
+        return this.fdModes[fd]
+    }
+
+    ## Updates the protocol mode for tracked descriptor `fd`.
+    ## @param fd Client socket descriptor.
+    ## @param mode New protocol mode.
+    func setMode(fd: int, mode: int) -> nil {
+        if fd >= 0 && fd < len(this.fdModes) { this.fdModes[fd] = mode }
+    }
+
+    ## Updates the last-activity timestamp for `fd`.
+    ## @param fd Client socket descriptor.
+    ## @param nowMs Current timestamp in milliseconds.
+    func touch(fd: int, nowMs: int) -> nil {
+        if this.keepAliveMs > 0 && fd >= 0 && fd < len(this.fdActiveMs) {
+            this.fdActiveMs[fd] = nowMs
+        }
+    }
+
+    ## Marks the start of an incomplete HTTP request on `fd` for Slowloris timeout tracking.
+    ## @param fd Client socket descriptor.
+    ## @param nowMs Timestamp when first partial bytes arrived.
+    func markPartialRequest(fd: int, nowMs: int) -> nil {
+        if this.requestTimeoutMs > 0 && !this.reqStartMs.has(fd) {
+            this.reqStartMs[fd] = nowMs
+        }
+    }
+
+    ## Clears Slowloris partial-request tracking once a request completes or upgrades.
+    ## @param fd Client socket descriptor.
+    func clearPartialRequest(fd: int) -> nil {
+        if len(this.reqStartMs) > 0 && this.reqStartMs.has(fd) {
+            this.reqStartMs.delete(fd)
+        }
+    }
+
+    ## Removes `fd` from `poller`, closes the OS socket, clears timeout state, and decrements active connection gauge.
+    ## @param poller Active `IoPoller`.
+    ## @param fd Client socket descriptor to close.
+    func closeFd(poller: IoPoller, fd: int) -> nil {
+        poller.remove(fd)
+        net.closeFd(fd)
+        if fd >= 0 && fd < len(this.fdModes) && this.fdModes[fd] != 0 {
+            this.fdModes[fd] = 0
+            if this.activeConnHandle != 0 { atomic.sub(this.activeConnHandle, 1) }
+        }
+        this.clearPartialRequest(fd)
+    }
+
+    ## Sweeps expired Slowloris (`408 Request Timeout`) and idle Keep-Alive connections if `sweepIntervalMs` has elapsed.
+    ## Returns list of expired file descriptors so the caller can purge associated read buffers / H2 / TLS maps.
+    ## @param poller Active `IoPoller`.
+    ## @param nowMs Current timestamp in milliseconds.
+    ## @param cancelCountHandle Optional atomic counter incremented on `408` evictions.
+    ## @returns List of closed client descriptors.
+    func sweepExpired(poller: IoPoller, nowMs: int, cancelCountHandle: int) -> List<int> {
+        expired = List<int>()
+        if (this.keepAliveMs <= 0 && this.requestTimeoutMs <= 0) || (nowMs - this.lastSweepMs < this.sweepIntervalMs) {
+            return expired
+        }
+        this.lastSweepMs = nowMs
+        kept = List<int>()
+        for ki in range(len(this.activeFds)) {
+            kfd = this.activeFds[ki]
+            if kfd >= 0 && kfd < len(this.fdModes) && this.fdModes[kfd] != 0 {
+                slowTimedOut = this.requestTimeoutMs > 0 && this.fdModes[kfd] == 1 && len(this.reqStartMs) > 0 && this.reqStartMs.has(kfd) && (nowMs - this.reqStartMs[kfd] >= this.requestTimeoutMs)
+                idleTimedOut = this.keepAliveMs > 0 && (nowMs - this.fdActiveMs[kfd] >= this.keepAliveMs)
+                if slowTimedOut || idleTimedOut {
+                    if slowTimedOut {
+                        HttpResponse().problem(408, "Request Timeout", "Client failed to complete HTTP request headers or body before timeout").setKeepAlive(false).writeToFd(kfd)
+                        if cancelCountHandle != 0 { atomic.add(cancelCountHandle, 1) }
+                    }
+                    this.closeFd(poller, kfd)
+                    expired.push(kfd)
+                } else {
+                    kept.push(kfd)
+                }
+            }
+        }
+        this.activeFds = kept
+        return expired
+    }
+
+    ## Closes all remaining tracked client descriptors during worker shutdown.
+    ## @param poller Active `IoPoller`.
+    func closeAll(poller: IoPoller) -> nil {
+        for ki in range(len(this.activeFds)) {
+            kfd = this.activeFds[ki]
+            if kfd >= 0 && kfd < len(this.fdModes) && this.fdModes[kfd] != 0 {
+                this.closeFd(poller, kfd)
+            }
+        }
+        this.activeFds = List<int>()
+    }
+}

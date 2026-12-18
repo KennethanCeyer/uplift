@@ -1,0 +1,545 @@
+##! Multi-worker `UpliftApp` non-blocking I/O reactor (`IoPoller`), HTTP/1.1 Keep-Alive, RFC 9113 flow-controlled HTTP/2 (`h2c`/`h2`), TLS 1.2/1.3 HTTPS, reverse-proxy streaming pipes, Slowloris timeouts, and graceful in-flight draining.
+
+import net
+import time
+import cancel
+import atomic
+import parseHttpRequest from protocol.http_parser
+import HttpResponse from protocol.http_codec
+import H2Session, h2IsPreface, h2IsPartialPreface, h2DecodeFrame, h2EncodeSettings, h2EncodeSettingsAck, h2EncodePingAck, h2EncodeGoaway, h2EncodeRstStream, h2EncodeResponseFrames, h2cUpgradeResponse, h2ReadU32 from protocol.http2
+import TlsServerContext, TlsConn from protocol.tls
+import IoPoller from runtime.poller
+import AppEngine from app.pipeline
+
+## Writes raw bytes either over an active `TlsConn` or directly to a plaintext socket descriptor.
+## @param fd Plaintext socket descriptor.
+## @param tlsConns Active per-fd TLS connection map.
+## @param data Raw bytes to write.
+## @returns Bytes written, or negative on error.
+func appWriteWire(fd: int, tlsConns: Map<int, TlsConn>, data: str) -> int {
+    if tlsConns.has(fd) { return tlsConns[fd].writeAll(data) }
+    return net.writeAllFd(fd, data)
+}
+
+## Processes buffered RFC 9113 HTTP/2 frames on `tagFd` (plaintext `h2c` or TLS `h2`) through `AppEngine` with full SETTINGS, HPACK dynamic table, WINDOW_UPDATE flow control, CONTINUATION, RST_STREAM, and GOAWAY handling.
+## @param tagFd Connected HTTP/2 client socket descriptor.
+## @param sess Per-connection H2Session state.
+## @param rawBuf Buffered raw bytes to parse.
+## @param engine Worker-local AppEngine instance.
+## @param cancelHandle Server cooperative cancellation handle.
+## @param reqCounter Single-element counter box incremented per completed HTTP/2 stream.
+## @param tlsConns Active TLS connection map (empty for plaintext `h2c`).
+## @returns Remaining unconsumed bytes (or `"__CLOSE__"` to terminate the connection).
+func processAppH2BufferTransport(tagFd: int, sess: H2Session, rawBuf: str, engine: AppEngine, cancelHandle: int, reqCounter: List<int>, tlsConns: Map<int, TlsConn>) -> str {
+    cur = rawBuf
+    if sess.awaitingPreface {
+        if h2IsPartialPreface(cur) { return cur }
+        if h2IsPreface(cur) {
+            sess.awaitingPreface = false
+            if len(cur) > 24 { cur = cur.readN(24, len(cur) - 24).toStr() }
+            else { cur = "" }
+        } else {
+            sess.awaitingPreface = false
+        }
+    }
+    isTls = tlsConns.has(tagFd)
+    while len(cur) >= 9 {
+        fr = h2DecodeFrame(cur, sess.maxFrameSize)
+        if !fr.valid {
+            appWriteWire(tagFd, tlsConns, h2EncodeGoaway(sess.lastStreamId, 1))
+            return "__CLOSE__"
+        }
+        if !fr.complete { break }
+        if fr.consumedBytes >= len(cur) { cur = "" }
+        else { cur = cur.readN(fr.consumedBytes, len(cur) - fr.consumedBytes).toStr() }
+
+        if fr.frameType == 4 {
+            sErr = sess.onSettings(fr.flags, fr.payload)
+            if sErr != 0 {
+                appWriteWire(tagFd, tlsConns, h2EncodeGoaway(sess.lastStreamId, sErr))
+                return "__CLOSE__"
+            }
+            if (fr.flags & 1) == 0 && appWriteWire(tagFd, tlsConns, h2EncodeSettingsAck()) < 0 { return "__CLOSE__" }
+        } else if fr.frameType == 6 {
+            if (fr.flags & 1) == 0 && appWriteWire(tagFd, tlsConns, h2EncodePingAck(fr.payload)) < 0 { return "__CLOSE__" }
+        } else if fr.frameType == 8 {
+            wErr = sess.onWindowUpdate(fr.streamId, fr.payload)
+            if wErr != 0 {
+                if fr.streamId == 0 {
+                    appWriteWire(tagFd, tlsConns, h2EncodeGoaway(sess.lastStreamId, wErr))
+                    return "__CLOSE__"
+                }
+                appWriteWire(tagFd, tlsConns, h2EncodeRstStream(fr.streamId, wErr))
+            } else {
+                flushed = ""
+                if fr.streamId == 0 { flushed = sess.flushAllPendingStreams() }
+                else { flushed = sess.flushPendingStream(fr.streamId) }
+                if len(flushed) > 0 && appWriteWire(tagFd, tlsConns, flushed) < 0 { return "__CLOSE__" }
+            }
+        } else if fr.frameType == 7 {
+            sess.onGoaway(fr.payload)
+            return "__CLOSE__"
+        } else if fr.frameType == 3 {
+            rc = 0
+            if len(fr.payload) >= 4 { rc = h2ReadU32(fr.payload, 0) }
+            sess.onResetWithError(fr.streamId, rc)
+        } else if fr.frameType == 1 || fr.frameType == 9 || fr.frameType == 0 {
+            if fr.frameType == 0 && len(fr.payload) > 0 {
+                wu = sess.replenishRecvWindows(fr.streamId, len(fr.payload))
+                if len(wu) > 0 { appWriteWire(tagFd, tlsConns, wu) }
+            }
+            req = sess.onHeaders(0, 0, "")
+            if fr.frameType == 1 { req = sess.onHeaders(fr.streamId, fr.flags, fr.payload) }
+            else if fr.frameType == 9 { req = sess.onContinuation(fr.streamId, fr.flags, fr.payload) }
+            else { req = sess.onData(fr.streamId, fr.flags, fr.payload) }
+            if req.complete {
+                if isTls { req.headers["x-uplift-tls"] = "1" }
+                ctx = engine.execute(-1, req, cancelHandle)
+                wire = sess.encodeFlowControlledResponse(fr.streamId, ctx.res)
+                if appWriteWire(tagFd, tlsConns, wire) < 0 { return "__CLOSE__" }
+                reqCounter[0] = reqCounter[0] + 1
+            }
+        }
+    }
+    return cur
+}
+
+## Processes buffered RFC 9113 HTTP/2 frames on plaintext `tagFd` through `AppEngine`.
+## @param tagFd Connected HTTP/2 client socket descriptor.
+## @param sess Per-connection H2Session state.
+## @param rawBuf Buffered raw bytes to parse.
+## @param engine Worker-local AppEngine instance.
+## @param cancelHandle Server cooperative cancellation handle.
+## @param reqCounter Single-element counter box incremented per completed HTTP/2 stream.
+## @returns Remaining unconsumed bytes (or `"__CLOSE__"` to terminate the connection).
+func processAppH2BufferImpl(tagFd: int, sess: H2Session, rawBuf: str, engine: AppEngine, cancelHandle: int, reqCounter: List<int>) -> str {
+    return processAppH2BufferTransport(tagFd, sess, rawBuf, engine, cancelHandle, reqCounter, Map<int, TlsConn>())
+}
+
+## Mutable per-worker state holding active client buffers, TLS/HTTP2 sessions, reverse-proxy pipes, and timeout tracking.
+class AppWorkerState {
+    poller: IoPoller
+    engine: AppEngine
+    bufs: Map<int, str>
+    connActiveMs: Map<int, int>
+    connReqStartMs: Map<int, int>
+    h2Sessions: Map<int, H2Session>
+    tlsConns: Map<int, TlsConn>
+    proxyUpToClient: Map<int, int>
+    proxyClientToUp: Map<int, int>
+    proxyBytesSent: Map<int, int>
+    h2ReqBox: List<int>
+    handled: int
+    reqCountHandle: int
+    activeConnHandle: int
+    drainingHandle: int
+    cancelHandle: int
+
+    ## Initializes a clean worker state bound to `poller` and `engine`.
+    ## @param poller Active `IoPoller`.
+    ## @param engine Worker-local `AppEngine`.
+    ## @param cancelHandle Shared cancellation token handle.
+    ## @param reqCountHandle Shared atomic handled-request counter handle.
+    ## @param activeConnHandle Shared atomic active-connection gauge handle.
+    ## @param drainingHandle Shared atomic draining flag handle.
+    func init(poller: IoPoller, engine: AppEngine, cancelHandle: int, reqCountHandle: int, activeConnHandle: int, drainingHandle: int) {
+        this.poller = poller
+        this.engine = engine
+        this.bufs = Map<int, str>()
+        this.connActiveMs = Map<int, int>()
+        this.connReqStartMs = Map<int, int>()
+        this.h2Sessions = Map<int, H2Session>()
+        this.tlsConns = Map<int, TlsConn>()
+        this.proxyUpToClient = Map<int, int>()
+        this.proxyClientToUp = Map<int, int>()
+        this.proxyBytesSent = Map<int, int>()
+        this.h2ReqBox = [0]
+        this.handled = 0
+        this.reqCountHandle = reqCountHandle
+        this.activeConnHandle = activeConnHandle
+        this.drainingHandle = drainingHandle
+        this.cancelHandle = cancelHandle
+    }
+
+    ## Closes and cleans up all per-fd maps for client descriptor `fd`.
+    ## @param fd Client socket descriptor.
+    ## @param detached True when ownership was handed off (skips `net.closeFd`).
+    func closeClient(fd: int, detached: bool) -> nil {
+        this.poller.remove(fd)
+        if this.tlsConns.has(fd) {
+            this.tlsConns[fd].close()
+            this.tlsConns.delete(fd)
+        }
+        if !detached { net.closeFd(fd) }
+        if this.bufs.has(fd) {
+            this.bufs.delete(fd)
+            if this.activeConnHandle != 0 { atomic.sub(this.activeConnHandle, 1) }
+        }
+        if this.connActiveMs.has(fd) { this.connActiveMs.delete(fd) }
+        if this.connReqStartMs.has(fd) { this.connReqStartMs.delete(fd) }
+        if this.h2Sessions.has(fd) { this.h2Sessions.delete(fd) }
+    }
+
+    ## Accepts all queued incoming connections from `listenFd`, performing optional TLS handshake and ALPN `h2` setup.
+    ## @param listenFd Non-blocking listening socket descriptor.
+    ## @param useTlsMode True when native TLS is enabled.
+    ## @param tlsCtxOpt Active `TlsServerContext`, or `nil`.
+    ## @param nowMs Current millisecond timestamp.
+    func acceptClients(listenFd: int, useTlsMode: bool, tlsCtxOpt: TlsServerContext?, nowMs: int) -> nil {
+        while true {
+            cfd = net.acceptNb(listenFd)
+            if cfd < 0 { break }
+            net.setNoDelay(cfd, true)
+            if useTlsMode && tlsCtxOpt != nil {
+                tcOpt = tlsCtxOpt.accept(cfd)
+                if tcOpt == nil {
+                    net.closeFd(cfd)
+                    continue
+                }
+                tc = tcOpt.expect("tlsConn")
+                this.tlsConns[cfd] = tc
+                if tc.alpnProtocol() == "h2" {
+                    h2s = H2Session()
+                    h2s.awaitingPreface = true
+                    this.h2Sessions[cfd] = h2s
+                    if tc.writeAll(h2EncodeSettings(128, 65535, 16384)) < 0 {
+                        tc.close()
+                        this.tlsConns.delete(cfd)
+                        this.h2Sessions.delete(cfd)
+                        net.closeFd(cfd)
+                        continue
+                    }
+                }
+            }
+            this.bufs[cfd] = ""
+            this.connActiveMs[cfd] = nowMs
+            this.connReqStartMs[cfd] = nowMs
+            if this.activeConnHandle != 0 { atomic.add(this.activeConnHandle, 1) }
+            this.poller.add(cfd, 1)
+        }
+    }
+
+    ## Pumps upstream reverse-proxy socket bytes into the paired client socket and tears down both ends on EOF/error.
+    ## @param upFd Ready upstream descriptor.
+    ## @param flags OS poller event flags.
+    func handleProxyUpstream(upFd: int, flags: int) -> nil {
+        cfdPeer = this.proxyUpToClient[upFd]
+        pClosed = (flags & 4) != 0 && (flags & 1) == 0
+        if !pClosed {
+            while true {
+                pChunk = net.readFd(upFd, 65536)
+                prc = net.lastStatus()
+                if prc > 0 {
+                    if appWriteWire(cfdPeer, this.tlsConns, pChunk) < 0 { pClosed = true; break }
+                    this.proxyBytesSent[upFd] = this.proxyBytesSent[upFd] + prc
+                } else if prc == -2 {
+                    break
+                } else {
+                    pClosed = true
+                    break
+                }
+            }
+        }
+        if pClosed {
+            if this.proxyBytesSent[upFd] == 0 {
+                appWriteWire(cfdPeer, this.tlsConns, "HTTP/1.1 502 Bad Gateway\r\nContent-Type: application/json; charset=utf-8\r\nContent-Length: 35\r\nConnection: close\r\n\r\n{\"error\":\"Empty upstream response\"}")
+            }
+            this.poller.remove(upFd)
+            net.closeFd(upFd)
+            this.proxyUpToClient.delete(upFd)
+            this.proxyBytesSent.delete(upFd)
+            if this.proxyClientToUp.has(cfdPeer) { this.proxyClientToUp.delete(cfdPeer) }
+            this.closeClient(cfdPeer, false)
+        }
+    }
+
+    ## Detects client disconnect while streaming a reverse-proxy upstream pipe and closes both sockets cleanly.
+    ## @param cfd Ready client descriptor.
+    ## @param flags OS poller event flags.
+    func handleProxyClient(cfd: int, flags: int) -> nil {
+        ufdPeer = this.proxyClientToUp[cfd]
+        cClosed = (flags & 4) != 0
+        if !cClosed {
+            dropChunk = net.readFd(cfd, 4096)
+            crc = net.lastStatus()
+            if len(dropChunk) == 0 && (crc == 0 || crc == -1) { cClosed = true }
+        }
+        if cClosed {
+            this.poller.remove(ufdPeer)
+            net.closeFd(ufdPeer)
+            if this.proxyUpToClient.has(ufdPeer) { this.proxyUpToClient.delete(ufdPeer) }
+            if this.proxyBytesSent.has(ufdPeer) { this.proxyBytesSent.delete(ufdPeer) }
+            this.proxyClientToUp.delete(cfd)
+            this.closeClient(cfd, false)
+        }
+    }
+
+    ## Parses and dispatches complete HTTP/1.1 requests (and `h2c` upgrades / proxy pipes) from buffered wire bytes `cur`.
+    ## @param tagFd Client descriptor.
+    ## @param cur Accumulated unread wire bytes.
+    ## @param isTlsFd True when executing over TLS.
+    ## @param isDraining True when graceful shutdown drain is active.
+    ## @param nowMs Current millisecond timestamp.
+    ## @returns Remaining unread bytes (or `"__CLOSE__"` / `"__DETACH__"`).
+    func drainHttp1Buffer(tagFd: int, cur: str, isTlsFd: bool, isDraining: bool, nowMs: int) -> str {
+        rem = cur
+        while len(rem) > 0 {
+            req = parseHttpRequest(rem, this.engine.maxBodyBytes)
+            if !req.valid {
+                errRes = HttpResponse().setKeepAlive(false)
+                if req.payloadTooLarge {
+                    errRes.problem(413, "Payload Too Large", "Request exceeds configured maximum body limit (" + str(this.engine.maxBodyBytes) + " bytes)")
+                } else if this.engine.useProblemJson {
+                    errRes.problem(400, "Bad Request", "Malformed HTTP request")
+                } else {
+                    errRes.status(400).json("{\"error\":\"Malformed HTTP request\"}")
+                }
+                this.engine.applyBaseHeaders(errRes)
+                if isTlsFd { this.tlsConns[tagFd].writeHttpResponse(errRes) }
+                else { errRes.writeToFd(tagFd) }
+                return "__CLOSE__"
+            }
+            if !req.complete { break }
+            if req.consumedBytes >= len(rem) { rem = "" }
+            else { rem = rem.readN(req.consumedBytes, len(rem) - req.consumedBytes).toStr() }
+            if isTlsFd { req.headers["x-uplift-tls"] = "1" }
+            if !isTlsFd && req.headers.has("upgrade") && req.headers["upgrade"].toLower() == "h2c" {
+                sessUp = H2Session()
+                sessUp.lastStreamId = 1
+                sessUp.awaitingPreface = true
+                this.h2Sessions[tagFd] = sessUp
+                req.version = "HTTP/2.0"
+                ctxUp = this.engine.execute(-1, req, this.cancelHandle)
+                wireUp = h2cUpgradeResponse() + h2EncodeSettings(128, 65535, 16384) + h2EncodeResponseFrames(1, ctxUp.res)
+                if net.writeAllFd(tagFd, wireUp) < 0 { return "__CLOSE__" }
+                this.handled += 1
+                if this.reqCountHandle != 0 { atomic.add(this.reqCountHandle, 1) }
+                this.connReqStartMs[tagFd] = 0
+                return rem
+            }
+            execFd = tagFd
+            if isTlsFd { execFd = -1 }
+            ctx = this.engine.execute(execFd, req, this.cancelHandle)
+            if isDraining || (this.drainingHandle != 0 && atomic.load(this.drainingHandle) != 0) { ctx.keepAlive = false }
+            if !ctx.written {
+                ctx.res.setKeepAlive(ctx.keepAlive)
+                if isTlsFd {
+                    if this.tlsConns[tagFd].writeHttpResponse(ctx.res) < 0 { return "__CLOSE__" }
+                } else {
+                    ctx.res.writeToFd(tagFd)
+                }
+            }
+            this.handled += 1
+            if this.reqCountHandle != 0 { atomic.add(this.reqCountHandle, 1) }
+            if len(rem) == 0 { this.connReqStartMs[tagFd] = 0 }
+            else { this.connReqStartMs[tagFd] = nowMs }
+            if ctx.upstreamFd >= 0 {
+                ufdPipe = ctx.upstreamFd
+                net.setNonBlocking(ufdPipe, true)
+                net.setNoDelay(ufdPipe, true)
+                this.proxyUpToClient[ufdPipe] = tagFd
+                this.proxyClientToUp[tagFd] = ufdPipe
+                this.proxyBytesSent[ufdPipe] = 0
+                this.poller.add(ufdPipe, 1)
+                return ""
+            }
+            if ctx.detached { return "__DETACH__" }
+            if !ctx.keepAlive { return "__CLOSE__" }
+        }
+        return rem
+    }
+
+    ## Reads available bytes from client `tagFd` (TLS or plaintext) and dispatches HTTP/2 or HTTP/1.1 frames.
+    ## @param tagFd Ready client descriptor.
+    ## @param isDraining True when graceful shutdown drain is active.
+    ## @param nowMs Current millisecond timestamp.
+    func handleClientReadable(tagFd: int, isDraining: bool, nowMs: int) -> nil {
+        isTlsFd = this.tlsConns.has(tagFd)
+        chunk = ""
+        rc = 0
+        if isTlsFd {
+            tconn = this.tlsConns[tagFd]
+            chunk = tconn.read(65536)
+            rc = tconn.lastStatus()
+            while rc > 0 && tconn.hasPending() {
+                more = tconn.read(65536)
+                if tconn.lastStatus() > 0 { chunk = chunk + more }
+                else { break }
+            }
+        } else {
+            chunk = net.readFd(tagFd, 65536)
+            rc = net.lastStatus()
+        }
+        if rc == -2 { return }
+        if rc <= 0 {
+            this.closeClient(tagFd, false)
+            return
+        }
+        this.connActiveMs[tagFd] = nowMs
+        cur = this.bufs[tagFd]
+        if len(cur) == 0 {
+            cur = chunk
+            if !this.connReqStartMs.has(tagFd) || this.connReqStartMs[tagFd] == 0 { this.connReqStartMs[tagFd] = nowMs }
+        } else {
+            cur = cur + chunk
+        }
+        if this.h2Sessions.has(tagFd) {
+            this.h2ReqBox[0] = 0
+            remH2 = processAppH2BufferTransport(tagFd, this.h2Sessions[tagFd], cur, this.engine, this.cancelHandle, this.h2ReqBox, this.tlsConns)
+            this.handled += this.h2ReqBox[0]
+            if this.reqCountHandle != 0 && this.h2ReqBox[0] > 0 { atomic.add(this.reqCountHandle, this.h2ReqBox[0]) }
+            if remH2 == "__CLOSE__" { this.closeClient(tagFd, false); return }
+            this.bufs[tagFd] = remH2
+            this.connReqStartMs[tagFd] = 0
+            return
+        }
+        if h2IsPartialPreface(cur) { this.bufs[tagFd] = cur; return }
+        if h2IsPreface(cur) {
+            sess = H2Session()
+            this.h2Sessions[tagFd] = sess
+            if appWriteWire(tagFd, this.tlsConns, h2EncodeSettings(128, 65535, 16384)) < 0 { this.closeClient(tagFd, false); return }
+            remAfter = ""
+            if len(cur) > 24 { remAfter = cur.readN(24, len(cur) - 24).toStr() }
+            this.h2ReqBox[0] = 0
+            remH2 = processAppH2BufferTransport(tagFd, sess, remAfter, this.engine, this.cancelHandle, this.h2ReqBox, this.tlsConns)
+            this.handled += this.h2ReqBox[0]
+            if this.reqCountHandle != 0 && this.h2ReqBox[0] > 0 { atomic.add(this.reqCountHandle, this.h2ReqBox[0]) }
+            if remH2 == "__CLOSE__" { this.closeClient(tagFd, false); return }
+            this.bufs[tagFd] = remH2
+            this.connReqStartMs[tagFd] = 0
+            return
+        }
+        rem1 = this.drainHttp1Buffer(tagFd, cur, isTlsFd, isDraining, nowMs)
+        if rem1 == "__CLOSE__" { this.closeClient(tagFd, false); return }
+        if rem1 == "__DETACH__" { this.closeClient(tagFd, true); return }
+        this.bufs[tagFd] = rem1
+    }
+
+    ## Evicts clients exceeding Slowloris header/body timeout (`408`) or idle Keep-Alive timeout.
+    ## @param nowMs Current millisecond timestamp.
+    func sweepExpired(nowMs: int) -> nil {
+        reqTimeoutMs = this.engine.requestTimeoutMs
+        kaTimeoutMs = this.engine.keepAliveTimeoutMs
+        cKs = this.bufs.keys()
+        for ci in range(len(cKs)) {
+            cfd2 = cKs[ci]
+            if this.proxyClientToUp.has(cfd2) { continue }
+            reqSt = 0
+            if this.connReqStartMs.has(cfd2) { reqSt = this.connReqStartMs[cfd2] }
+            lastAct = nowMs
+            if this.connActiveMs.has(cfd2) { lastAct = this.connActiveMs[cfd2] }
+            timedOutSlow = reqTimeoutMs > 0 && reqSt > 0 && !this.h2Sessions.has(cfd2) && (nowMs - reqSt >= reqTimeoutMs)
+            timedOutIdle = kaTimeoutMs > 0 && (nowMs - lastAct >= kaTimeoutMs)
+            if timedOutSlow || timedOutIdle {
+                if timedOutSlow {
+                    res408 = HttpResponse().problem(408, "Request Timeout", "Client failed to complete HTTP request headers or body before timeout").setKeepAlive(false)
+                    this.engine.applyBaseHeaders(res408)
+                    if this.tlsConns.has(cfd2) { this.tlsConns[cfd2].writeHttpResponse(res408) }
+                    else { res408.writeToFd(cfd2) }
+                }
+                this.closeClient(cfd2, false)
+            }
+        }
+    }
+
+    ## Closes all remaining proxy upstream sockets and client connections during worker teardown.
+    func closeAll() -> nil {
+        upKs = this.proxyUpToClient.keys()
+        for uki in range(len(upKs)) {
+            this.poller.remove(upKs[uki])
+            net.closeFd(upKs[uki])
+        }
+        ks = this.bufs.keys()
+        for ki in range(len(ks)) { this.closeClient(ks[ki], false) }
+    }
+}
+
+## Worker event loop executing an `AppEngine` on a non-blocking `IoPoller` with HTTP/1.1 Keep-Alive, RFC 9113 flow-controlled HTTP/2, TLS 1.2/1.3, Slowloris `408`, payload `413`, and graceful in-flight draining.
+## @param listenFd Listening TCP socket descriptor.
+## @param cfgJson Serialized `UpliftApp` configuration JSON.
+## @param cancelHandle Shared server cancellation token handle.
+## @param reqCountHandle Shared atomic handled-request counter handle.
+## @param activeConnHandle Shared atomic active-connection counter handle (`0` if unused).
+## @param drainingHandle Shared atomic draining flag handle (`1` stops accepting new sockets while draining active requests), or `0`.
+## @returns Total requests handled by this worker.
+func runAppWorkerLoopEx(listenFd: int, cfgJson: str, cancelHandle: int, reqCountHandle: int, activeConnHandle: int, drainingHandle: int) -> int {
+    engine = AppEngine(cfgJson)
+    engine.metrics.bindAtomics(activeConnHandle, reqCountHandle)
+    useTlsMode = engine.tlsConfig.enabled
+    tlsCtxOpt: TlsServerContext? = nil
+    if useTlsMode {
+        sctx = TlsServerContext(engine.tlsConfig)
+        if !sctx.isValid() { return 0 }
+        tlsCtxOpt = sctx
+    }
+    out {
+        if tlsCtxOpt != nil { tlsCtxOpt.close() }
+    }
+    poller = IoPoller(1024)
+    if !poller.isOpen() { return 0 }
+    out { poller.close() }
+    poller.add(listenFd, 1)
+    listenRegistered = true
+
+    st = AppWorkerState(poller, engine, cancelHandle, reqCountHandle, activeConnHandle, drainingHandle)
+    sweepIntervalMs = 500
+    if engine.requestTimeoutMs > 0 && engine.requestTimeoutMs < 2000 {
+        sweepIntervalMs = engine.requestTimeoutMs / 4
+        if sweepIntervalMs < 20 { sweepIntervalMs = 20 }
+    }
+    if engine.keepAliveTimeoutMs > 0 && engine.keepAliveTimeoutMs < 2000 {
+        candSw = engine.keepAliveTimeoutMs / 4
+        if candSw < 20 { candSw = 20 }
+        if candSw < sweepIntervalMs { sweepIntervalMs = candSw }
+    }
+    lastSweepMs = time.nowMs()
+
+    while !cancel.isCancelled(cancelHandle) {
+        isDraining = drainingHandle != 0 && atomic.load(drainingHandle) != 0
+        if isDraining && listenRegistered {
+            poller.remove(listenFd)
+            listenRegistered = false
+        }
+        if isDraining && len(st.bufs) == 0 && len(st.proxyUpToClient) == 0 { break }
+        nEv = poller.poll(20)
+        nowMs = time.nowMs()
+        for i in range(nEv) {
+            tagFd = poller.eventTag(i)
+            flags = poller.eventFlags(i)
+            if tagFd == listenFd {
+                if !isDraining { st.acceptClients(listenFd, useTlsMode, tlsCtxOpt, nowMs) }
+            } else if st.proxyUpToClient.has(tagFd) {
+                st.handleProxyUpstream(tagFd, flags)
+            } else if st.proxyClientToUp.has(tagFd) {
+                st.handleProxyClient(tagFd, flags)
+            } else if st.bufs.has(tagFd) {
+                if (flags & 4) != 0 && (flags & 1) == 0 { st.closeClient(tagFd, false) }
+                else { st.handleClientReadable(tagFd, isDraining, nowMs) }
+            }
+        }
+        if (engine.requestTimeoutMs > 0 || engine.keepAliveTimeoutMs > 0) && (nowMs - lastSweepMs >= sweepIntervalMs) {
+            lastSweepMs = nowMs
+            st.sweepExpired(nowMs)
+        }
+    }
+    st.closeAll()
+    if listenRegistered { poller.remove(listenFd) }
+    return st.handled
+}
+
+## Worker wrapper opening its own `SO_REUSEPORT` listener for multi-core scaling with active connection and graceful drain tracking.
+## @param host Bind address.
+## @param port Bound port.
+## @param cfgJson Serialized `UpliftApp` configuration JSON.
+## @param cancelHandle Shared cancellation handle.
+## @param reqCountHandle Shared atomic request counter.
+## @param activeConnHandle Shared atomic active-connection counter handle.
+## @param drainingHandle Shared atomic draining flag handle.
+## @returns Requests handled by this worker.
+func runAppReusePortWorkerEx(host: str, port: int, cfgJson: str, cancelHandle: int, reqCountHandle: int, activeConnHandle: int, drainingHandle: int) -> int {
+    lfd = net.listenReuse(host, port, 2048)
+    if lfd < 0 { return 0 }
+    n = runAppWorkerLoopEx(lfd, cfgJson, cancelHandle, reqCountHandle, activeConnHandle, drainingHandle)
+    net.closeFd(lfd)
+    return n
+}

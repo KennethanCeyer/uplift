@@ -4,6 +4,78 @@ import json
 import net
 import statusReason from core.types
 
+## Strips CR, LF, NUL, and invalid token bytes from an outbound HTTP header name to prevent CRLF header injection.
+## @param raw Candidate header name string.
+## @returns Sanitized header name containing only safe RFC 9110 tchar bytes.
+func sanitizeHttpHeaderName(raw: str) -> str {
+    n = len(raw)
+    if n == 0 { return "" }
+    sp = raw.readN(0, n)
+    clean = true
+    for i in range(n) {
+        b = sp.byteAt(i)
+        if b <= 32 || b >= 127 || b == 58 {
+            clean = false
+            break
+        }
+    }
+    if clean { return raw }
+    sb = StrBuf()
+    for i in range(n) {
+        b = sp.byteAt(i)
+        if b > 32 && b < 127 && b != 58 {
+            sb.appendByte(byte(b))
+        }
+    }
+    return sb.str()
+}
+
+## Strips CR (`\r`), LF (`\n`), and NUL (`\0`) bytes from an outbound HTTP header value to prevent HTTP response splitting.
+## @param raw Candidate header value string.
+## @returns Sanitized single-line header value string.
+func sanitizeHttpHeaderValue(raw: str) -> str {
+    n = len(raw)
+    if n == 0 { return "" }
+    sp = raw.readN(0, n)
+    clean = true
+    for i in range(n) {
+        b = sp.byteAt(i)
+        if b == 0 || b == 10 || b == 13 {
+            clean = false
+            break
+        }
+    }
+    if clean { return raw }
+    sb = StrBuf()
+    for i in range(n) {
+        b = sp.byteAt(i)
+        if b != 0 && b != 10 && b != 13 {
+            sb.appendByte(byte(b))
+        }
+    }
+    return sb.str()
+}
+
+## Structured per-field validation error item embedded inside an RFC 7807 `422 Unprocessable Entity` ProblemDetails response.
+class ProblemFieldError {
+    location: str
+    field: str
+    code: str
+    message: str
+
+    ## Initializes a field-level validation error entry.
+    ## @param location Request section (`path`, `query`, `header`, or `body`).
+    ## @param field Field or parameter name that failed validation.
+    ## @param code Machine-readable validation error code (e.g. `required`, `min`, `pattern`).
+    ## @param message Human-readable diagnostic explanation.
+    func init(location: str, field: str, code: str, message: str) {
+        this.location = location
+        this.field = field
+        this.code = code
+        this.message = message
+    }
+}
+
 ## Structured RFC 7807 / RFC 9457 Problem Details payload builder for `application/problem+json` error responses.
 class ProblemDetails {
     typeUri: str
@@ -13,9 +85,10 @@ class ProblemDetails {
     instance: str
     requestId: str
     extensions: Map<str, str>
+    fieldErrors: List<ProblemFieldError>
 
     ## Creates a new RFC 7807 Problem Details record with default `type = "about:blank"`.
-    ## @param statusCode HTTP status code (for example `400`, `404`, `413`, `429`, `500`).
+    ## @param statusCode HTTP status code (for example `400`, `404`, `413`, `422`, `429`, `500`).
     ## @param title Short human-readable summary of the problem type (defaults to `statusReason(statusCode)` when empty).
     ## @param detail Human-readable explanation specific to this occurrence.
     func init(statusCode: int, title: str, detail: str) {
@@ -28,6 +101,7 @@ class ProblemDetails {
         this.instance = ""
         this.requestId = ""
         this.extensions = Map<str, str>()
+        this.fieldErrors = List<ProblemFieldError>()
     }
 
     ## Sets the RFC 7807 `type` URI reference identifying the problem type.
@@ -63,6 +137,17 @@ class ProblemDetails {
         return this
     }
 
+    ## Appends a structured per-field validation error for RFC 7807 `422 Unprocessable Entity` responses.
+    ## @param location Parameter location (`path`, `query`, `header`, or `body`).
+    ## @param field Field or parameter name.
+    ## @param code Short machine-readable rule code.
+    ## @param message Human-readable error explanation.
+    ## @returns This `ProblemDetails` for fluent chaining.
+    func withFieldError(location: str, field: str, code: str, message: str) -> ProblemDetails {
+        this.fieldErrors.push(ProblemFieldError(location, field, code, message))
+        return this
+    }
+
     ## Serializes this Problem Details object into an RFC 7807 compliant JSON string.
     ## @returns Serialized `application/problem+json` body string.
     func toJson() -> str {
@@ -73,6 +158,19 @@ class ProblemDetails {
         if this.detail != "" { p.setStr("detail", this.detail) }
         if this.instance != "" { p.setStr("instance", this.instance) }
         if this.requestId != "" { p.setStr("requestId", this.requestId) }
+        if len(this.fieldErrors) > 0 {
+            arr = json.array()
+            for i in range(len(this.fieldErrors)) {
+                fe = this.fieldErrors[i]
+                eo = json.object()
+                eo.setStr("location", fe.location)
+                eo.setStr("field", fe.field)
+                eo.setStr("code", fe.code)
+                eo.setStr("message", fe.message)
+                arr.push(eo)
+            }
+            p.set("errors", arr)
+        }
         ks = this.extensions.keys()
         for i in range(len(ks)) {
             k = ks[i]
@@ -130,21 +228,54 @@ class HttpResponse {
         return this
     }
 
-    ## Appends a custom HTTP response header.
+    ## Appends a custom HTTP response header, neutralizing any embedded CR, LF, or NUL bytes against header injection.
     ## @param key Header field name.
     ## @param val Header field value.
     ## @returns This response for fluent chaining.
     func header(key: str, val: str) -> HttpResponse {
-        this.headerKeys.push(key)
-        this.headerVals.push(val)
+        safeK = sanitizeHttpHeaderName(key)
+        if safeK == "" { return this }
+        this.headerKeys.push(safeK)
+        this.headerVals.push(sanitizeHttpHeaderValue(val))
         return this
     }
 
-    ## Sets the `Content-Type` header value.
+    ## Checks whether a custom response header with name `key` (case-insensitive) has already been set.
+    ## @param key Header field name.
+    ## @returns True if `key` exists in `headerKeys`.
+    func hasHeader(key: str) -> bool {
+        lk = key.toLower()
+        for i in range(len(this.headerKeys)) {
+            if this.headerKeys[i].toLower() == lk { return true }
+        }
+        return false
+    }
+
+    ## Sets or replaces an existing response header (case-insensitive), neutralizing CR/LF/NUL injection bytes.
+    ## @param key Header field name.
+    ## @param val Header field value.
+    ## @returns This response for fluent chaining.
+    func setHeader(key: str, val: str) -> HttpResponse {
+        safeK = sanitizeHttpHeaderName(key)
+        if safeK == "" { return this }
+        safeV = sanitizeHttpHeaderValue(val)
+        lk = safeK.toLower()
+        for i in range(len(this.headerKeys)) {
+            if this.headerKeys[i].toLower() == lk {
+                this.headerVals[i] = safeV
+                return this
+            }
+        }
+        this.headerKeys.push(safeK)
+        this.headerVals.push(safeV)
+        return this
+    }
+
+    ## Sets the `Content-Type` header value, neutralizing any CR/LF/NUL bytes.
     ## @param ct MIME media type string.
     ## @returns This response for fluent chaining.
     func contentType(ct: str) -> HttpResponse {
-        this.contentTypeVal = ct
+        this.contentTypeVal = sanitizeHttpHeaderValue(ct)
         return this
     }
 

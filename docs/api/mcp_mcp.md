@@ -295,6 +295,21 @@ Handles a single parsed JSON-RPC 2.0 request object and returns the serialized J
 
 **Returns:** Serialized JSON response string or empty string for notifications.
 
+#### `handlePromptsRequest`
+
+```up
+func handlePromptsRequest(req: Json, method: str) -> str
+```
+
+Handles MCP `prompts/list` and `prompts/get` JSON-RPC 2.0 requests.
+
+| Parameter | Description |
+| --- | --- |
+| `req` | Parsed JSON-RPC request object. |
+| `method` | Method string (`prompts/list` or `prompts/get`). |
+
+**Returns:** Serialized JSON-RPC response string.
+
 #### `handleRawMessage`
 
 ```up

@@ -2,7 +2,7 @@
 
 Source: `src/protocol/socket.up`
 
-RFC 6455 WebSocket handshake and frame codec plus ergonomic TCP and UDP socket wrappers.
+RFC 6455 WebSocket handshake, frame codec, fragmentation reassembly, presence hub, and ergonomic TCP/UDP socket wrappers.
 
 ## Enums
 
@@ -47,7 +47,7 @@ High-level WebSocket message category returned by `WsConn.recv()` and `WsConn.po
 class WsFrame
 ```
 
-Decoded RFC 6455 WebSocket frame with completion status and unmasked payload.
+Decoded RFC 6455 WebSocket frame with completion status, RSV bits, and unmasked payload.
 
 #### Fields
 
@@ -56,6 +56,7 @@ Decoded RFC 6455 WebSocket frame with completion status and unmasked payload.
 | `valid` | `valid: bool` |
 | `complete` | `complete: bool` |
 | `fin` | `fin: bool` |
+| `rsv` | `rsv: int` |
 | `opcode` | `opcode: int` |
 | `masked` | `masked: bool` |
 | `payload` | `payload: str` |
@@ -274,7 +275,6 @@ Decoded high-level WebSocket message carrying payload data, kind, sender metadat
 | `opcode` | `opcode: int` |
 | `data` | `data: str` |
 | `senderId` | `senderId: str` |
-| `room` | `room: str` |
 
 #### `init`
 
@@ -286,9 +286,9 @@ Initializes a decoded WebSocket message.
 
 | Parameter | Description |
 | --- | --- |
-| `opcode` | Numeric RFC 6455 opcode (`1`=Text, `2`=Binary, `8`=Close, `9`=Ping, `10`=Pong). |
-| `data` | Unmasked message payload bytes or UTF-8 text. |
-| `senderId` | Logical sender connection ID. |
+| `opcode` | Raw RFC 6455 opcode. |
+| `data` | Unmasked payload bytes or text. |
+| `senderId` | Logical connection ID of the peer that sent this message. |
 
 #### `isText`
 
@@ -296,7 +296,7 @@ Initializes a decoded WebSocket message.
 func isText() -> bool
 ```
 
-Returns true if this message is a UTF-8 text message.
+Returns true if this message is a UTF-8 text frame.
 
 **Returns:** True for text frames.
 
@@ -306,7 +306,7 @@ Returns true if this message is a UTF-8 text message.
 func isBinary() -> bool
 ```
 
-Returns true if this message is a binary payload message.
+Returns true if this message is a binary frame.
 
 **Returns:** True for binary frames.
 
@@ -316,7 +316,7 @@ Returns true if this message is a binary payload message.
 func isClose() -> bool
 ```
 
-Returns true if this message represents a Close control frame.
+Returns true if this message is a Close control frame.
 
 **Returns:** True for close frames.
 
@@ -326,9 +326,9 @@ Returns true if this message represents a Close control frame.
 func asJson() -> Json
 ```
 
-Parses the text payload as a `Json` tree.
+Parses the message payload as structured JSON.
 
-**Returns:** Parsed `Json` value (inspect `.isValid()`).
+**Returns:** Parsed `Json` value (`isValid() == false` if payload is not valid JSON).
 
 #### `jsonStr`
 
@@ -336,13 +336,13 @@ Parses the text payload as a `Json` tree.
 func jsonStr(key: str) -> str
 ```
 
-Extracts a string field from a JSON object message payload, returning empty string when absent or invalid.
+Reads a top-level string field from a JSON message payload (empty string if missing or invalid JSON).
 
 | Parameter | Description |
 | --- | --- |
-| `key` | Top-level JSON field name. |
+| `key` | Top-level JSON property name. |
 
-**Returns:** String value or empty string.
+**Returns:** Extracted string value or empty string.
 
 #### `jsonInt`
 
@@ -350,13 +350,13 @@ Extracts a string field from a JSON object message payload, returning empty stri
 func jsonInt(key: str) -> int
 ```
 
-Extracts an integer field from a JSON object message payload, returning `0` when absent or invalid.
+Reads a top-level integer field from a JSON message payload (`0` if missing or invalid JSON).
 
 | Parameter | Description |
 | --- | --- |
-| `key` | Top-level JSON field name. |
+| `key` | Top-level JSON property name. |
 
-**Returns:** Integer value or `0`.
+**Returns:** Extracted integer value or `0`.
 
 #### `jsonBool`
 
@@ -364,13 +364,13 @@ Extracts an integer field from a JSON object message payload, returning `0` when
 func jsonBool(key: str) -> bool
 ```
 
-Extracts a boolean field from a JSON object message payload, returning `false` when absent or invalid.
+Reads a top-level boolean field from a JSON message payload (`false` if missing or invalid JSON).
 
 | Parameter | Description |
 | --- | --- |
-| `key` | Top-level JSON field name. |
+| `key` | Top-level JSON property name. |
 
-**Returns:** Boolean value or `false`.
+**Returns:** Extracted boolean value or `false`.
 
 ### `WsConn`
 
@@ -378,7 +378,7 @@ Extracts a boolean field from a JSON object message payload, returning `false` w
 class WsConn
 ```
 
-High-level RFC 6455 WebSocket connection with buffered framing, structured payload senders, automatic Ping/Pong, and RAII `with` lifecycle support.
+High-level RFC 6455 WebSocket connection with buffered framing, multi-frame fragmentation reassembly, automatic Ping/Pong, close code tracking, and RAII `with` lifecycle support.
 
 #### Fields
 
@@ -390,6 +390,12 @@ High-level RFC 6455 WebSocket connection with buffered framing, structured paylo
 | `meta` | `meta: Map<str,str>` |
 | `readBuf` | `readBuf: str` |
 | `maxFrameBytes` | `maxFrameBytes: int` |
+| `maxMessageBytes` | `maxMessageBytes: int` |
+| `fragActive` | `fragActive: bool` |
+| `fragOpcode` | `fragOpcode: int` |
+| `fragBuf` | `fragBuf: str` |
+| `lastCloseCode` | `lastCloseCode: int` |
+| `lastCloseReason` | `lastCloseReason: str` |
 
 #### `init`
 
@@ -410,11 +416,25 @@ Wraps an upgraded WebSocket TCP file descriptor with a logical connection ID.
 func setMaxFrameBytes(maxBytes: int) -> WsConn
 ```
 
-Configures the maximum permitted WebSocket frame payload/buffer size in bytes (`1009 Message Too Big` when exceeded).
+Configures the maximum permitted single WebSocket frame payload/buffer size in bytes (`1009 Message Too Big` when exceeded).
 
 | Parameter | Description |
 | --- | --- |
 | `maxBytes` | Maximum frame size in bytes (`> 0`). |
+
+**Returns:** This `WsConn` for fluent chaining.
+
+#### `setMaxMessageBytes`
+
+```up
+func setMaxMessageBytes(maxBytes: int) -> WsConn
+```
+
+Configures the maximum permitted total reassembled fragmented message size in bytes (`1009 Message Too Big` when exceeded).
+
+| Parameter | Description |
+| --- | --- |
+| `maxBytes` | Maximum total message bytes (`> 0`). |
 
 **Returns:** This `WsConn` for fluent chaining.
 
@@ -546,7 +566,7 @@ Sends a structured `{"event":...,"data":...}` JSON envelope frame.
 func sendRawFrame(preEncodedFrame: str) -> int
 ```
 
-Writes a pre-encoded RFC 6455 wire frame directly without re-framing (used by `WsHub` multi-recipient casts).
+Writes a pre-encoded RFC 6455 wire frame directly without re-framing.
 
 | Parameter | Description |
 | --- | --- |
@@ -597,6 +617,16 @@ Sends an RFC 6455 Close control frame with numeric status code (e.g. `1000`) and
 
 **Returns:** Bytes written, or `-1` on error.
 
+#### `popBufferedFrame`
+
+```up
+func popBufferedFrame() -> WsFrame
+```
+
+Pops a complete frame from `this.readBuf` if already buffered.
+
+**Returns:** Decoded `WsFrame` (`complete == false` when more bytes are needed).
+
 #### `recvFrame`
 
 ```up
@@ -614,10 +644,9 @@ Returns an incomplete `WsFrame` on non-blocking `EAGAIN`, and marks the connecti
 func recv() -> WsMessage?
 ```
 
-Receives the next application `WsMessage` (`Text` or `Binary`), automatically answering `Ping` with `Pong` and closing cleanly on `Close` or EOF.
-Returns `nil` when the peer closes cleanly or when a non-blocking socket currently has no complete frame (`isOpen()` distinguishes the two).
+Receives the next complete application `WsMessage` (`Text` or `Binary`), reassembling RFC 6455 fragmented sequences, auto-answering interleaved `Ping` frames with `Pong`, and validating close/protocol rules.
 
-**Returns:** Next `WsMessage`, or `nil` on close/EAGAIN.
+**Returns:** Next complete `WsMessage`, or `nil` on close/EAGAIN.
 
 #### `pollMessages`
 
@@ -625,7 +654,7 @@ Returns `nil` when the peer closes cleanly or when a non-blocking socket current
 func pollMessages(maxBatch: int) -> List<WsMessage>
 ```
 
-Drains up to `maxBatch` coalesced WebSocket messages from the socket in a single non-blocking reactor turn, auto-handling Ping/Pong and Close frames.
+Drains up to `maxBatch` coalesced WebSocket messages from the socket in a single non-blocking reactor turn, auto-handling Ping/Pong, fragmentation, and Close frames.
 
 | Parameter | Description |
 | --- | --- |
@@ -639,7 +668,7 @@ Drains up to `maxBatch` coalesced WebSocket messages from the socket in a single
 func close()
 ```
 
-Sends a graceful Close frame when open and closes the underlying socket descriptor idempotently (enables `with WsConn(...) as ws { ... }`).
+Closes the underlying socket descriptor idempotently (enables `with WsConn(...) as ws { ... }`).
 
 #### `deinit`
 
@@ -655,7 +684,7 @@ Deterministic scope-exit destructor ensuring WebSocket descriptors are never lea
 class WsHub
 ```
 
-Multi-room WebSocket presence and fan-out hub supporting join/leave lifecycle, unicast, broadcast, broadcast-except, roomcast, roomcast-except, and deduplicated multicast with single-encode wire framing and RAII `with` support.
+Multi-room WebSocket presence and fan-out hub supporting join/leave lifecycle, unicast, broadcast, roomcast, multicast, and RAII `with` support.
 
 #### Fields
 
@@ -693,7 +722,7 @@ Registers a `WsConn` in the hub by its ID without transferring sole object owner
 func connectFd(connId: str, fd: int) -> str
 ```
 
-Registers a raw WebSocket file descriptor directly under `connId` (zero-object-allocation path for epoll reactors).
+Registers a raw WebSocket file descriptor directly under `connId`.
 
 | Parameter | Description |
 | --- | --- |
@@ -708,7 +737,7 @@ Registers a raw WebSocket file descriptor directly under `connId` (zero-object-a
 func disconnect(connId: str) -> List<str>
 ```
 
-Removes `connId` from all joined rooms and unregisters it from the hub (safe inside `out { hub.disconnect(ws.id) }`).
+Removes `connId` from all joined rooms and unregisters it from the hub.
 
 | Parameter | Description |
 | --- | --- |
@@ -727,7 +756,7 @@ Adds a registered connection to `room` idempotently.
 | Parameter | Description |
 | --- | --- |
 | `connId` | Registered connection identifier. |
-| `room` | Logical room or channel name (e.g. `"room:general"`, `"doc:42"`). |
+| `room` | Logical room or channel name. |
 
 **Returns:** True if newly joined, false if not connected or already a member.
 
@@ -857,7 +886,7 @@ Returns the number of members currently joined to `room`.
 func deliverWireFrame(targetIds: List<str>, excludeId: str, wireFrame: str) -> int
 ```
 
-Internal helper transmitting a pre-encoded wire frame to `targetIds`, skipping `excludeId`, deduplicating recipients, and pruning dead peers.
+Transmits a pre-encoded wire frame to `targetIds`, skipping `excludeId`, deduplicating recipients, and pruning dead peers.
 
 | Parameter | Description |
 | --- | --- |
@@ -873,14 +902,7 @@ Internal helper transmitting a pre-encoded wire frame to `targetIds`, skipping `
 func unicast(targetId: str, payload: str) -> bool
 ```
 
-Unicast: sends a UTF-8 text payload to one specific connection ID.
-
-| Parameter | Description |
-| --- | --- |
-| `targetId` | Recipient connection ID. |
-| `payload` | UTF-8 text payload. |
-
-**Returns:** True if delivered, false if unknown or peer disconnected.
+Unicast text payload to one connection ID.
 
 #### `unicastBinary`
 
@@ -888,14 +910,7 @@ Unicast: sends a UTF-8 text payload to one specific connection ID.
 func unicastBinary(targetId: str, payload: str) -> bool
 ```
 
-Unicast: sends a binary payload to one specific connection ID.
-
-| Parameter | Description |
-| --- | --- |
-| `targetId` | Recipient connection ID. |
-| `payload` | Raw binary payload bytes. |
-
-**Returns:** True if delivered.
+Unicast binary payload to one connection ID.
 
 #### `unicastJson`
 
@@ -903,14 +918,7 @@ Unicast: sends a binary payload to one specific connection ID.
 func unicastJson(targetId: str, val: Json) -> bool
 ```
 
-Unicast: serializes `val` as JSON and sends it to one connection ID.
-
-| Parameter | Description |
-| --- | --- |
-| `targetId` | Recipient connection ID. |
-| `val` | Structured `Json` payload. |
-
-**Returns:** True if delivered.
+Unicast JSON value to one connection ID.
 
 #### `unicastEvent`
 
@@ -918,15 +926,7 @@ Unicast: serializes `val` as JSON and sends it to one connection ID.
 func unicastEvent(targetId: str, eventName: str, dataPayload: str) -> bool
 ```
 
-Unicast: sends a structured `{"event":...,"data":...}` envelope to one connection ID.
-
-| Parameter | Description |
-| --- | --- |
-| `targetId` | Recipient connection ID. |
-| `eventName` | Event type name. |
-| `dataPayload` | Pre-encoded JSON or text data. |
-
-**Returns:** True if delivered.
+Unicast structured event envelope to one connection ID.
 
 #### `broadcast`
 
@@ -934,13 +934,7 @@ Unicast: sends a structured `{"event":...,"data":...}` envelope to one connectio
 func broadcast(payload: str) -> int
 ```
 
-Broadcast: sends a UTF-8 text payload to every connected client in the hub (single-encode fast path).
-
-| Parameter | Description |
-| --- | --- |
-| `payload` | UTF-8 text payload. |
-
-**Returns:** Number of recipients delivered.
+Broadcast text payload to all registered connections.
 
 #### `broadcastBinary`
 
@@ -948,13 +942,7 @@ Broadcast: sends a UTF-8 text payload to every connected client in the hub (sing
 func broadcastBinary(payload: str) -> int
 ```
 
-Broadcast: sends a binary payload to every connected client in the hub.
-
-| Parameter | Description |
-| --- | --- |
-| `payload` | Raw binary payload bytes. |
-
-**Returns:** Number of recipients delivered.
+Broadcast binary payload to all registered connections.
 
 #### `broadcastJson`
 
@@ -962,13 +950,7 @@ Broadcast: sends a binary payload to every connected client in the hub.
 func broadcastJson(val: Json) -> int
 ```
 
-Broadcast: serializes `val` once and sends it to every connected client.
-
-| Parameter | Description |
-| --- | --- |
-| `val` | Structured `Json` payload. |
-
-**Returns:** Number of recipients delivered.
+Broadcast JSON value to all registered connections.
 
 #### `broadcastEvent`
 
@@ -976,14 +958,7 @@ Broadcast: serializes `val` once and sends it to every connected client.
 func broadcastEvent(eventName: str, dataPayload: str) -> int
 ```
 
-Broadcast: sends a structured `{"event":...,"data":...}` envelope to every connected client.
-
-| Parameter | Description |
-| --- | --- |
-| `eventName` | Event type name. |
-| `dataPayload` | Pre-encoded JSON or text data. |
-
-**Returns:** Number of recipients delivered.
+Broadcast structured event envelope to all registered connections.
 
 #### `broadcastExcept`
 
@@ -991,14 +966,7 @@ Broadcast: sends a structured `{"event":...,"data":...}` envelope to every conne
 func broadcastExcept(excludeId: str, payload: str) -> int
 ```
 
-Broadcast-except: sends a UTF-8 text payload to every connected client except `excludeId`.
-
-| Parameter | Description |
-| --- | --- |
-| `excludeId` | Sender connection ID to exclude. |
-| `payload` | UTF-8 text payload. |
-
-**Returns:** Number of recipients delivered.
+Broadcast text payload excluding `excludeId`.
 
 #### `broadcastExceptEvent`
 
@@ -1006,15 +974,7 @@ Broadcast-except: sends a UTF-8 text payload to every connected client except `e
 func broadcastExceptEvent(excludeId: str, eventName: str, dataPayload: str) -> int
 ```
 
-Broadcast-except: sends a structured event envelope to every connected client except `excludeId`.
-
-| Parameter | Description |
-| --- | --- |
-| `excludeId` | Sender connection ID to exclude. |
-| `eventName` | Event type name. |
-| `dataPayload` | Pre-encoded JSON or text data. |
-
-**Returns:** Number of recipients delivered.
+Broadcast event envelope excluding `excludeId`.
 
 #### `roomcast`
 
@@ -1022,14 +982,7 @@ Broadcast-except: sends a structured event envelope to every connected client ex
 func roomcast(room: str, payload: str) -> int
 ```
 
-Roomcast: sends a UTF-8 text payload to every member currently joined to `room` (single-encode fast path).
-
-| Parameter | Description |
-| --- | --- |
-| `room` | Target room name. |
-| `payload` | UTF-8 text payload. |
-
-**Returns:** Number of room members delivered.
+Roomcast text payload to all members of `room`.
 
 #### `roomcastBinary`
 
@@ -1037,14 +990,7 @@ Roomcast: sends a UTF-8 text payload to every member currently joined to `room` 
 func roomcastBinary(room: str, payload: str) -> int
 ```
 
-Roomcast: sends a binary payload to every member currently joined to `room`.
-
-| Parameter | Description |
-| --- | --- |
-| `room` | Target room name. |
-| `payload` | Raw binary payload bytes. |
-
-**Returns:** Number of room members delivered.
+Roomcast binary payload to all members of `room`.
 
 #### `roomcastJson`
 
@@ -1052,14 +998,7 @@ Roomcast: sends a binary payload to every member currently joined to `room`.
 func roomcastJson(room: str, val: Json) -> int
 ```
 
-Roomcast: serializes `val` once and sends it to every member of `room`.
-
-| Parameter | Description |
-| --- | --- |
-| `room` | Target room name. |
-| `val` | Structured `Json` payload. |
-
-**Returns:** Number of room members delivered.
+Roomcast JSON value to all members of `room`.
 
 #### `roomcastEvent`
 
@@ -1067,15 +1006,7 @@ Roomcast: serializes `val` once and sends it to every member of `room`.
 func roomcastEvent(room: str, eventName: str, dataPayload: str) -> int
 ```
 
-Roomcast: sends a structured event envelope to every member of `room`.
-
-| Parameter | Description |
-| --- | --- |
-| `room` | Target room name. |
-| `eventName` | Event type name. |
-| `dataPayload` | Pre-encoded JSON or text data. |
-
-**Returns:** Number of room members delivered.
+Roomcast event envelope to all members of `room`.
 
 #### `roomcastExcept`
 
@@ -1083,15 +1014,7 @@ Roomcast: sends a structured event envelope to every member of `room`.
 func roomcastExcept(room: str, excludeId: str, payload: str) -> int
 ```
 
-Roomcast-except: sends a UTF-8 text payload to every member of `room` except `excludeId` (standard chat/presence echo-free fan-out).
-
-| Parameter | Description |
-| --- | --- |
-| `room` | Target room name. |
-| `excludeId` | Sender connection ID to exclude. |
-| `payload` | UTF-8 text payload. |
-
-**Returns:** Number of room members delivered.
+Roomcast text payload to `room` excluding `excludeId`.
 
 #### `roomcastExceptEvent`
 
@@ -1099,16 +1022,7 @@ Roomcast-except: sends a UTF-8 text payload to every member of `room` except `ex
 func roomcastExceptEvent(room: str, excludeId: str, eventName: str, dataPayload: str) -> int
 ```
 
-Roomcast-except: sends a structured event envelope to every member of `room` except `excludeId`.
-
-| Parameter | Description |
-| --- | --- |
-| `room` | Target room name. |
-| `excludeId` | Sender connection ID to exclude. |
-| `eventName` | Event type name. |
-| `dataPayload` | Pre-encoded JSON or text data. |
-
-**Returns:** Number of room members delivered.
+Roomcast event envelope to `room` excluding `excludeId`.
 
 #### `multicast`
 
@@ -1116,14 +1030,7 @@ Roomcast-except: sends a structured event envelope to every member of `room` exc
 func multicast(targetIds: List<str>, payload: str) -> int
 ```
 
-Multicast: sends a UTF-8 text payload to an explicit list of connection IDs with automatic deduplication.
-
-| Parameter | Description |
-| --- | --- |
-| `targetIds` | Recipient connection IDs. |
-| `payload` | UTF-8 text payload. |
-
-**Returns:** Number of unique recipients delivered.
+Multicast text payload to deduplicated `targetIds`.
 
 #### `multicastEvent`
 
@@ -1131,15 +1038,7 @@ Multicast: sends a UTF-8 text payload to an explicit list of connection IDs with
 func multicastEvent(targetIds: List<str>, eventName: str, dataPayload: str) -> int
 ```
 
-Multicast: sends a structured event envelope to an explicit list of connection IDs with automatic deduplication.
-
-| Parameter | Description |
-| --- | --- |
-| `targetIds` | Recipient connection IDs. |
-| `eventName` | Event type name. |
-| `dataPayload` | Pre-encoded JSON or text data. |
-
-**Returns:** Number of unique recipients delivered.
+Multicast event envelope to deduplicated `targetIds`.
 
 #### `multicastRooms`
 
@@ -1147,15 +1046,7 @@ Multicast: sends a structured event envelope to an explicit list of connection I
 func multicastRooms(roomList: List<str>, excludeId: str, payload: str) -> int
 ```
 
-Multi-room multicast: delivers a payload once to every unique member across multiple `roomList` rooms, optionally skipping `excludeId`.
-
-| Parameter | Description |
-| --- | --- |
-| `roomList` | Target room names. |
-| `excludeId` | Optional connection ID to skip (empty string for none). |
-| `payload` | UTF-8 text payload. |
-
-**Returns:** Number of unique recipients delivered.
+Multicast text payload across multiple rooms with deduplication and optional `excludeId`.
 
 #### `openSession`
 
@@ -1163,14 +1054,7 @@ Multi-room multicast: delivers a payload once to every unique member across mult
 func openSession(conn: WsConn, initialRoom: str) -> WsSession
 ```
 
-Opens a RAII `WsSession` binding `conn` to this hub and optionally joining `initialRoom` (use with `with hub.openSession(ws, "lobby") as sess { ... }`).
-
-| Parameter | Description |
-| --- | --- |
-| `conn` | Active `WsConn` handle. |
-| `initialRoom` | Optional room to join immediately, or empty string. |
-
-**Returns:** Scoped `WsSession` guard.
+Opens a RAII `WsSession` binding `conn` to this hub and optionally joining `initialRoom`.
 
 #### `close`
 
@@ -1178,7 +1062,7 @@ Opens a RAII `WsSession` binding `conn` to this hub and optionally joining `init
 func close()
 ```
 
-Clears all room memberships and connection registrations idempotently (enables `with WsHub() as hub { ... }`).
+Clears all room memberships and connection registrations idempotently.
 
 ### `WsSession`
 
@@ -1186,7 +1070,7 @@ Clears all room memberships and connection registrations idempotently (enables `
 class WsSession
 ```
 
-RAII session guard connecting a `WsConn` to a `WsHub` and guaranteeing automatic `disconnect` + `close` on block exit, early return, or thrown error.
+RAII session guard connecting a `WsConn` to a `WsHub` and guaranteeing automatic `disconnect` + `close` on exit.
 
 #### Fields
 
@@ -1204,12 +1088,6 @@ func init(hub: WsHub, conn: WsConn, initialRoom: str)
 
 Registers `conn` in `hub` and joins `initialRoom` when non-empty.
 
-| Parameter | Description |
-| --- | --- |
-| `hub` | Owning `WsHub` instance. |
-| `conn` | Active `WsConn` instance. |
-| `initialRoom` | Optional initial room name, or empty string. |
-
 #### `id`
 
 ```up
@@ -1217,8 +1095,6 @@ func id() -> str
 ```
 
 Returns this session's logical connection identifier.
-
-**Returns:** Connection ID string.
 
 #### `isOpen`
 
@@ -1228,8 +1104,6 @@ func isOpen() -> bool
 
 Returns true while the session and underlying connection remain open.
 
-**Returns:** True if open.
-
 #### `join`
 
 ```up
@@ -1237,12 +1111,6 @@ func join(room: str) -> bool
 ```
 
 Joins `room` in the hub for this session.
-
-| Parameter | Description |
-| --- | --- |
-| `room` | Target room name. |
-
-**Returns:** True if newly joined.
 
 #### `leave`
 
@@ -1252,12 +1120,6 @@ func leave(room: str) -> bool
 
 Leaves `room` in the hub for this session.
 
-| Parameter | Description |
-| --- | --- |
-| `room` | Target room name. |
-
-**Returns:** True if removed.
-
 #### `rooms`
 
 ```up
@@ -1265,8 +1127,6 @@ func rooms() -> List<str>
 ```
 
 Returns the list of rooms this session currently belongs to.
-
-**Returns:** List of room names.
 
 #### `reply`
 
@@ -1276,12 +1136,6 @@ func reply(payload: str) -> int
 
 Sends a direct text reply back to this session's client.
 
-| Parameter | Description |
-| --- | --- |
-| `payload` | UTF-8 text payload. |
-
-**Returns:** Bytes written, or `-1` on error.
-
 #### `replyJson`
 
 ```up
@@ -1289,12 +1143,6 @@ func replyJson(val: Json) -> int
 ```
 
 Sends a structured `Json` reply back to this session's client.
-
-| Parameter | Description |
-| --- | --- |
-| `val` | Structured `Json` value. |
-
-**Returns:** Bytes written, or `-1` on error.
 
 #### `replyMap`
 
@@ -1304,12 +1152,6 @@ func replyMap(fields: Map<str,str>) -> int
 
 Sends a `Map<str, str>` encoded as JSON back to this session's client.
 
-| Parameter | Description |
-| --- | --- |
-| `fields` | String key-value map. |
-
-**Returns:** Bytes written, or `-1` on error.
-
 #### `replyEvent`
 
 ```up
@@ -1317,13 +1159,6 @@ func replyEvent(eventName: str, dataPayload: str) -> int
 ```
 
 Sends a structured `{"event":...,"data":...}` reply back to this session's client.
-
-| Parameter | Description |
-| --- | --- |
-| `eventName` | Event type name. |
-| `dataPayload` | Pre-encoded JSON or text payload. |
-
-**Returns:** Bytes written, or `-1` on error.
 
 #### `roomcast`
 
@@ -1333,13 +1168,6 @@ func roomcast(room: str, payload: str) -> int
 
 Roomcasts `payload` to every member in `room` including this session.
 
-| Parameter | Description |
-| --- | --- |
-| `room` | Target room name. |
-| `payload` | UTF-8 text payload. |
-
-**Returns:** Recipients delivered.
-
 #### `roomcastOthers`
 
 ```up
@@ -1347,13 +1175,6 @@ func roomcastOthers(room: str, payload: str) -> int
 ```
 
 Roomcasts `payload` to every member in `room` excluding this session.
-
-| Parameter | Description |
-| --- | --- |
-| `room` | Target room name. |
-| `payload` | UTF-8 text payload. |
-
-**Returns:** Recipients delivered.
 
 #### `broadcast`
 
@@ -1363,12 +1184,6 @@ func broadcast(payload: str) -> int
 
 Broadcasts `payload` to every connection in the hub including this session.
 
-| Parameter | Description |
-| --- | --- |
-| `payload` | UTF-8 text payload. |
-
-**Returns:** Recipients delivered.
-
 #### `broadcastOthers`
 
 ```up
@@ -1376,12 +1191,6 @@ func broadcastOthers(payload: str) -> int
 ```
 
 Broadcasts `payload` to every connection in the hub excluding this session.
-
-| Parameter | Description |
-| --- | --- |
-| `payload` | UTF-8 text payload. |
-
-**Returns:** Recipients delivered.
 
 #### `recv`
 
@@ -1391,8 +1200,6 @@ func recv() -> WsMessage?
 
 Receives the next application `WsMessage` from this session's connection.
 
-**Returns:** Next `WsMessage`, or `nil` on close/EAGAIN.
-
 #### `pollMessages`
 
 ```up
@@ -1400,12 +1207,6 @@ func pollMessages(maxBatch: int) -> List<WsMessage>
 ```
 
 Drains up to `maxBatch` coalesced WebSocket messages from this session in a single turn.
-
-| Parameter | Description |
-| --- | --- |
-| `maxBatch` | Maximum messages to read in one batch. |
-
-**Returns:** List of decoded `WsMessage` items.
 
 #### `close`
 
@@ -1431,12 +1232,6 @@ Computes the RFC 6455 `Sec-WebSocket-Accept` header value from a client `Sec-Web
 
 **Returns:** Base64-encoded SHA-1 digest of `clientKey + RFC 6455 GUID`.
 
-**Example:**
-
-```up
-acc = wsComputeAcceptKey("dGhlIHNhbXBsZSBub25jZQ==")
-```
-
 ### `wsHandshakeResponse`
 
 ```up
@@ -1461,11 +1256,28 @@ Encodes a payload into an unmasked RFC 6455 server-to-client WebSocket frame.
 
 | Parameter | Description |
 | --- | --- |
-| `opcode` | Numeric RFC 6455 opcode (1=Text, 2=Binary, 8=Close, 9=Ping, 10=Pong). |
+| `opcode` | Numeric RFC 6455 opcode (0=Continuation, 1=Text, 2=Binary, 8=Close, 9=Ping, 10=Pong). |
 | `payload` | Payload bytes to frame. |
 | `fin` | True if this is the final fragment of a message. |
 
 **Returns:** Wire-formatted WebSocket frame bytes.
+
+### `wsEncodeClientFrame`
+
+```up
+func wsEncodeClientFrame(opcode: int, payload: str, fin: bool, maskKey4: str) -> str
+```
+
+Encodes a client-to-server masked RFC 6455 WebSocket frame using a 4-byte XOR masking key.
+
+| Parameter | Description |
+| --- | --- |
+| `opcode` | Numeric RFC 6455 opcode. |
+| `payload` | Unmasked payload bytes. |
+| `fin` | True if this is the final fragment of a message. |
+| `maskKey4` | 4-byte XOR masking key. |
+
+**Returns:** Wire-formatted masked frame bytes.
 
 ### `wsDecodeFrame`
 
@@ -1515,7 +1327,7 @@ Encodes a list of strings into a JSON array string for WebSocket payloads.
 func wsEncodeEventJson(eventName: str, dataPayload: str) -> str
 ```
 
-Encodes a named real-time event envelope `{"event":"...","data":...}` where JSON objects/arrays embed directly and plain strings are JSON-escaped.
+Encodes a named real-time event envelope `{"event":"...","data":...}`.
 
 | Parameter | Description |
 | --- | --- |

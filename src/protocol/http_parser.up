@@ -356,7 +356,109 @@ func findHeaderEnd(sp: StrSpan) -> int {
     return -1
 }
 
+## Validates that a raw HTTP header name contains only RFC 9110 tchar bytes (no whitespace, control chars, or CRLF).
+## @param sp Span containing the candidate header name.
+## @returns True if every byte is a valid HTTP token character.
+func isValidHeaderNameSpan(sp: StrSpan) -> bool {
+    n = len(sp)
+    if n == 0 { return false }
+    for i in range(n) {
+        b = sp.byteAt(i)
+        if b <= 32 || b >= 127 || b == 58 { return false }
+    }
+    return true
+}
+
+## Validates that a raw HTTP header value contains no bare CR, LF, or NUL control bytes (prevents CRLF injection).
+## @param sp Span containing the candidate header value.
+## @returns True if free of CR, LF, and NUL bytes.
+func isSafeHeaderValueSpan(sp: StrSpan) -> bool {
+    n = len(sp)
+    for i in range(n) {
+        b = sp.byteAt(i)
+        if b == 0 || b == 10 || b == 13 { return false }
+    }
+    return true
+}
+
+## Parses HTTP/1.1 header lines between `startPos` and `hdrEnd` with RFC 9112 request smuggling protections.
+## Rejects simultaneous `Content-Length` + `Transfer-Encoding`, conflicting duplicate `Content-Length`, obs-fold, whitespace before `:`, and CRLF/NUL injection.
+## @param sp Full zero-copy span over the raw request buffer.
+## @param startPos Byte offset of the first header line.
+## @param hdrEnd Byte offset of `\r\n\r\n`.
+## @param req Destination HttpRequest to populate.
+## @returns True if all header lines are valid and non-conflicting.
+func parseHttpHeaders(sp: StrSpan, startPos: int, hdrEnd: int, req: HttpRequest) -> bool {
+    hasUpgrade = false
+    hasContentLength = false
+    hasTransferEncoding = false
+    pos = startPos
+    while pos < hdrEnd {
+        nl = sp.indexOfByte(13, pos)
+        if nl < 0 || nl > hdrEnd { return false }
+        if nl + 1 >= len(sp) || sp.byteAt(nl + 1) != 10 { return false }
+        # Reject obs-fold (lines starting with SP or HTAB) and empty lines
+        firstB = sp.byteAt(pos)
+        if firstB == 32 || firstB == 9 { return false }
+        colon = sp.indexOfByte(58, pos)
+        if colon <= pos || colon >= nl { return false }
+        # Reject whitespace immediately before colon (RFC 9112 Section 5.1)
+        if sp.byteAt(colon - 1) == 32 || sp.byteAt(colon - 1) == 9 { return false }
+        keySp = sp.readN(pos, colon - pos)
+        if !isValidHeaderNameSpan(keySp) { return false }
+        vs = colon + 1
+        ve = nl
+        while vs < ve && (sp.byteAt(vs) == 32 || sp.byteAt(vs) == 9) { vs += 1 }
+        while ve > vs && (sp.byteAt(ve - 1) == 32 || sp.byteAt(ve - 1) == 9) { ve -= 1 }
+        valSp = sp.readN(vs, ve - vs)
+        if !isSafeHeaderValueSpan(valSp) { return false }
+        if keySp.eqIgnoreCase("content-length") {
+            clStr = valSp.toStr()
+            parsedCl = parseStrictNonNegInt(clStr)
+            if parsedCl < 0 { return false }
+            if hasContentLength && req.contentLength != parsedCl { return false }
+            hasContentLength = true
+            req.contentLength = parsedCl
+            req.headers["content-length"] = clStr
+        } else if keySp.eqIgnoreCase("connection") {
+            vLow = valSp.toStr().toLower()
+            req.headers["connection"] = vLow
+            if vLow.contains("close") { req.keepAlive = false }
+            else if vLow.contains("keep-alive") { req.keepAlive = true }
+            if vLow.contains("upgrade") { hasUpgrade = true }
+        } else if keySp.eqIgnoreCase("transfer-encoding") {
+            vLow2 = valSp.toStr().toLower()
+            hasTransferEncoding = true
+            req.headers["transfer-encoding"] = vLow2
+            if vLow2.contains("chunked") { req.isChunked = true }
+        } else if keySp.eqIgnoreCase("upgrade") {
+            vLow3 = valSp.toStr().toLower()
+            req.headers["upgrade"] = vLow3
+            if vLow3 == "websocket" { req.isWebSocketUpgrade = true }
+        } else if keySp.eqIgnoreCase("sec-websocket-key") {
+            req.wsKey = valSp.toStr()
+            req.headers["sec-websocket-key"] = req.wsKey
+        } else if keySp.eqIgnoreCase("range") {
+            rVal = valSp.toStr()
+            req.headers["range"] = rVal
+            parseRangeHeader(rVal, req)
+        } else {
+            req.headers[keySp.toStr().toLower()] = valSp.toStr()
+        }
+        pos = nl + 2
+    }
+    # RFC 9112 Section 6.3: reject messages containing both Transfer-Encoding and Content-Length (request smuggling)
+    if hasTransferEncoding && hasContentLength {
+        return false
+    }
+    if req.isWebSocketUpgrade && !hasUpgrade {
+        req.isWebSocketUpgrade = false
+    }
+    return true
+}
+
 ## Parses an HTTP/1.1 request from a raw buffer using zero-copy StrSpan and readN views.
+## Enforces RFC 9112 request smuggling protections (`CL`+`TE` rejection, duplicate `CL` mismatch, strict header syntax).
 ## @param raw Raw bytes accumulated from a client socket.
 ## @param maxBodyBytes Maximum permitted request body length in bytes.
 ## @returns Parsed HttpRequest indicating completeness, validity, and consumed byte length.
@@ -394,6 +496,7 @@ func parseHttpRequest(raw: str, maxBodyBytes: int) -> HttpRequest {
     if sp2 <= sp1 + 1 || sp2 >= lineEnd { return req }
 
     methSp = sp.readN(0, sp1)
+    if !isValidHeaderNameSpan(methSp) { return req }
     if methSp.eqStr("GET") { req.method = "GET" }
     else if methSp.eqStr("POST") { req.method = "POST" }
     else if methSp.eqStr("PUT") { req.method = "PUT" }
@@ -404,6 +507,7 @@ func parseHttpRequest(raw: str, maxBodyBytes: int) -> HttpRequest {
     else { req.method = methSp.toStr() }
 
     targetSp = sp.readN(sp1 + 1, sp2 - sp1 - 1)
+    if !isSafeHeaderValueSpan(targetSp) { return req }
     qIdx = targetSp.indexOfByte(63, 0)
     if qIdx >= 0 {
         req.path = targetSp.readN(0, qIdx).toStr()
@@ -424,56 +528,8 @@ func parseHttpRequest(raw: str, maxBodyBytes: int) -> HttpRequest {
         return req
     }
 
-    # Parse headers zero-copy via StrSpan
-    hasUpgrade = false
-    pos = lineEnd + 2
-    while pos < hdrEnd {
-        nl = sp.indexOfByte(13, pos)
-        if nl < 0 || nl > hdrEnd { break }
-        colon = sp.indexOfByte(58, pos)
-        if colon > pos && colon < nl {
-            ks = pos
-            ke = colon
-            while ks < ke && (sp.byteAt(ks) == 32 || sp.byteAt(ks) == 9) { ks += 1 }
-            while ke > ks && (sp.byteAt(ke - 1) == 32 || sp.byteAt(ke - 1) == 9) { ke -= 1 }
-            vs = colon + 1
-            ve = nl
-            while vs < ve && (sp.byteAt(vs) == 32 || sp.byteAt(vs) == 9) { vs += 1 }
-            while ve > vs && (sp.byteAt(ve - 1) == 32 || sp.byteAt(ve - 1) == 9) { ve -= 1 }
-            keySp = sp.readN(ks, ke - ks)
-            valSp = sp.readN(vs, ve - vs)
-            if keySp.eqIgnoreCase("content-length") {
-                req.contentLength = valSp.toInt()
-                req.headers["content-length"] = valSp.toStr()
-            } else if keySp.eqIgnoreCase("connection") {
-                vLow = valSp.toStr().toLower()
-                req.headers["connection"] = vLow
-                if vLow.contains("close") { req.keepAlive = false }
-                else if vLow.contains("keep-alive") { req.keepAlive = true }
-                if vLow.contains("upgrade") { hasUpgrade = true }
-            } else if keySp.eqIgnoreCase("transfer-encoding") {
-                vLow2 = valSp.toStr().toLower()
-                req.headers["transfer-encoding"] = vLow2
-                if vLow2.contains("chunked") { req.isChunked = true }
-            } else if keySp.eqIgnoreCase("upgrade") {
-                vLow3 = valSp.toStr().toLower()
-                req.headers["upgrade"] = vLow3
-                if vLow3 == "websocket" { req.isWebSocketUpgrade = true }
-            } else if keySp.eqIgnoreCase("sec-websocket-key") {
-                req.wsKey = valSp.toStr()
-                req.headers["sec-websocket-key"] = req.wsKey
-            } else if keySp.eqIgnoreCase("range") {
-                rVal = valSp.toStr()
-                req.headers["range"] = rVal
-                parseRangeHeader(rVal, req)
-            } else {
-                req.headers[keySp.toStr().toLower()] = valSp.toStr()
-            }
-        }
-        pos = nl + 2
-    }
-    if req.isWebSocketUpgrade && !hasUpgrade {
-        req.isWebSocketUpgrade = false
+    if !parseHttpHeaders(sp, lineEnd + 2, hdrEnd, req) {
+        return req
     }
 
     bodyStart = hdrEnd + 4
@@ -501,9 +557,7 @@ func parseHttpRequest(raw: str, maxBodyBytes: int) -> HttpRequest {
         return req
     }
 
-    if req.contentLength < 0 {
-        return req
-    }
+    if req.contentLength < 0 { return req }
     if req.contentLength > maxBodyBytes {
         req.payloadTooLarge = true
         return req

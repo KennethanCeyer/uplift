@@ -300,13 +300,29 @@ Resolves the effective rate limit (RPM) for `clsName`, falling back to parent gr
 
 **Returns:** Requests-per-minute limit, or `0` if unlimited.
 
+#### `registerLifecycleAndControllers`
+
+```up
+func registerLifecycleAndControllers(records: List<AnnotationRecord>, routeFuncs: Map<str,int>, interceptorClasses: Map<str,str>)
+```
+
+Discovers `@route.group`, `@routeGroup`, `@controller`, `@middleware`, `@use`, `@interceptor`, `@intercept`, `@before`, `@after`, `@apiTag`, `@rateLimit`, `@apiSummary`, and HTTP verb decorators from `records`.
+Pass 1 helper: registers `@controller`/`@routeGroup`, `@interceptor`, `@middleware`, and global `@before`/`@after` annotations.
+
+| Parameter | Description |
+| --- | --- |
+| `records` | Parsed `AnnotationRecord` list. |
+| `records` | Parsed `AnnotationRecord` list. |
+| `routeFuncs` | Map of top-level function names annotated with HTTP verbs. |
+| `interceptorClasses` | Map of interceptor class names to registered interceptor identifiers. |
+
 #### `registerFromRecords`
 
 ```up
 func registerFromRecords(records: List<AnnotationRecord>, baseHandlerId: int) -> int
 ```
 
-Discovers `@route.group`, `@routeGroup`, `@controller`, `@middleware`, `@use`, `@interceptor`, `@intercept`, `@before`, `@after`, `@apiTag`, `@rateLimit`, `@apiSummary`, and HTTP verb decorators from `records`.
+Discovers all controllers, route groups, middlewares, interceptors, lifecycle hooks, and routes from `records`.
 
 | Parameter | Description |
 | --- | --- |

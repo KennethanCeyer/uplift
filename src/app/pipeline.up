@@ -1,0 +1,634 @@
+##! Compiled worker-local HTTP application pipeline (`AppEngine`) executing middleware, security guards, schema validation, routing, interceptors, ETag/compression, static/SPA serving, Prometheus `/metrics`, and structured access logs.
+
+import json
+import file
+import time
+import reflect
+import HttpRequest from protocol.http_parser
+import HttpResponse from protocol.http_codec
+import compressHttpResponse from protocol.compression
+import TlsConfig, parseTlsConfigJson from protocol.tls
+import Router from routing.router
+import RateLimiter, TokenBucketRateLimiter, SlidingWindowRateLimiter from middleware.middleware
+import CorsConfig, SecurityHeadersConfig, corsForOrigin, parseCorsConfigJson, parseSecurityHeadersConfigJson, applyCors, applySecurityHeaders, verifyCsrfRequest, buildHttpsRedirectUrl, applyEtagCache from middleware.web_security
+import sanitizeStaticPath, serveStaticFileZeroCopy from runtime.static_files
+import MvcRegistry, MvcRouteSpec from mvc.mvc
+import OpenApiGenerator from mvc.openapi
+import Context from app.context
+import RequestSchema, parseRequestSchemaJson from app.validation
+import PrometheusMetrics, formatAccessLogLineImpl, formatJsonAccessLogLine from app.observability
+import appPopulateStaticResponse, appTryServeSpaFromRoot, appTryServeSpaInProcess from app.static_spa
+
+## Serializes `UpliftApp` runtime configuration to Sendable JSON passed across `upflow` worker threads.
+## @param corsOrigin Legacy single-origin CORS string.
+## @param securityHeaders True when default security headers are enabled.
+## @param rateLimitMax Global rate-limit request quota (`0` disables).
+## @param rateLimitWindowMs Global rate-limit window in milliseconds.
+## @param maxBodyBytes Maximum HTTP request body size in bytes.
+## @param openApiPath OpenAPI 3.1 JSON spec path.
+## @param docsPath Interactive Swagger/OpenAPI docs HTML path.
+## @param apiTitle OpenAPI title.
+## @param apiVersion OpenAPI version.
+## @param apiDesc OpenAPI description.
+## @param apiServer OpenAPI server URL.
+## @param staticPrefix Static mount URL prefix.
+## @param staticDir Static root directory.
+## @param spaDir Primary SPA directory.
+## @param spaFallbackDir Fallback SPA directory.
+## @param appConfig Arbitrary key-value configuration map.
+## @param extraRoutes Programmatically registered `MvcRouteSpec` list.
+## @returns Compact JSON configuration string.
+func encodeAppWorkerConfig(
+    corsOrigin: str,
+    securityHeaders: bool,
+    rateLimitMax: int,
+    rateLimitWindowMs: int,
+    maxBodyBytes: int,
+    openApiPath: str,
+    docsPath: str,
+    apiTitle: str,
+    apiVersion: str,
+    apiDesc: str,
+    apiServer: str,
+    staticPrefix: str,
+    staticDir: str,
+    spaDir: str,
+    spaFallbackDir: str,
+    appConfig: Map<str, str>,
+    extraRoutes: List<MvcRouteSpec>
+) -> str {
+    root = json.object()
+    root.setStr("corsOrigin", corsOrigin)
+    root.setBool("securityHeaders", securityHeaders)
+    root.setInt("rateLimitMax", rateLimitMax)
+    root.setInt("rateLimitWindowMs", rateLimitWindowMs)
+    root.setInt("maxBodyBytes", maxBodyBytes)
+    root.setStr("openApiPath", openApiPath)
+    root.setStr("docsPath", docsPath)
+    root.setStr("apiTitle", apiTitle)
+    root.setStr("apiVersion", apiVersion)
+    root.setStr("apiDesc", apiDesc)
+    root.setStr("apiServer", apiServer)
+    root.setStr("staticPrefix", staticPrefix)
+    root.setStr("staticDir", staticDir)
+    root.setStr("spaDir", spaDir)
+    root.setStr("spaFallbackDir", spaFallbackDir)
+
+    cfgObj = json.object()
+    ks = appConfig.keys()
+    for i in range(len(ks)) { cfgObj.setStr(ks[i], appConfig[ks[i]]) }
+    root.set("appConfig", cfgObj)
+
+    exArr = json.array()
+    for i in range(len(extraRoutes)) {
+        rt = extraRoutes[i]
+        ro = json.object()
+        ro.setStr("method", rt.method)
+        ro.setStr("path", rt.path)
+        ro.setInt("callableId", rt.callableId)
+        ro.setStr("tag", rt.tag)
+        ro.setStr("action", rt.action)
+        ro.setInt("rateLimitRpm", rt.rateLimitRpm)
+        mws = json.array()
+        for mi in range(len(rt.middlewares)) { mws.pushStr(rt.middlewares[mi]) }
+        ro.set("middlewares", mws)
+        ics = json.array()
+        for ii in range(len(rt.interceptors)) { ics.pushStr(rt.interceptors[ii]) }
+        ro.set("interceptors", ics)
+        exArr.push(ro)
+    }
+    root.set("extraRoutes", exArr)
+    return root.stringify()
+}
+
+## Compiled worker-local runtime engine executing routes, schema validation, middleware, CORS, security headers, CSRF, ETag, compression, rate limits, health checks, Prometheus `/metrics`, OpenAPI, and static/SPA delivery.
+class AppEngine {
+    registry: MvcRegistry
+    router: Router
+    specByHandlerId: Map<int, MvcRouteSpec>
+    routeLimiters: Map<int, RateLimiter>
+    routeSchemas: Map<str, RequestSchema>
+    globalLimiter: RateLimiter
+    tokenLimiter: TokenBucketRateLimiter
+    slidingLimiter: SlidingWindowRateLimiter
+    rateLimitMode: int
+    hasGlobalLimit: bool
+    corsOrigin: str
+    corsConfig: CorsConfig
+    securityHeaders: bool
+    secConfig: SecurityHeadersConfig
+    tlsConfig: TlsConfig
+    compressMinBytes: int
+    enableEtag: bool
+    etagWeak: bool
+    trustProxy: bool
+    httpsRedirectPort: int
+    enableCsrf: bool
+    csrfCookieName: str
+    csrfHeaderName: str
+    enableRequestId: bool
+    enableAccessLog: bool
+    devColorLog: bool
+    jsonAccessLog: bool
+    useProblemJson: bool
+    requestTimeoutMs: int
+    keepAliveTimeoutMs: int
+    healthLivePath: str
+    healthReadyPath: str
+    metricsPath: str
+    metrics: PrometheusMetrics
+    reqSeq: int
+    maxBodyBytes: int
+    openApiPath: str
+    docsPath: str
+    openApiJson: str
+    docsHtml: str
+    staticPrefix: str
+    staticDir: str
+    spaDir: str
+    spaFallbackDir: str
+    appConfig: Map<str, str>
+
+    ## Builds a worker-local `AppEngine` from serialized configuration JSON and compile-time `reflect` annotations.
+    ## @param cfgJson Serialized configuration JSON produced by `encodeAppWorkerConfig`.
+    func init(cfgJson: str) {
+        this.registry = MvcRegistry()
+        this.registry.registerFromReflect(1000)
+        this.router = Router()
+        this.specByHandlerId = Map<int, MvcRouteSpec>()
+        this.routeLimiters = Map<int, RateLimiter>()
+        this.routeSchemas = Map<str, RequestSchema>()
+        this.globalLimiter = RateLimiter(1000, 60000)
+        this.tokenLimiter = TokenBucketRateLimiter(1000, 100)
+        this.slidingLimiter = SlidingWindowRateLimiter(1000, 60000)
+        this.rateLimitMode = 0
+        this.hasGlobalLimit = false
+        this.corsOrigin = ""
+        this.corsConfig = corsForOrigin("")
+        this.securityHeaders = false
+        this.secConfig = SecurityHeadersConfig()
+        this.secConfig.enabled = false
+        this.tlsConfig = TlsConfig("", "")
+        this.compressMinBytes = 0
+        this.enableEtag = false
+        this.etagWeak = true
+        this.trustProxy = false
+        this.httpsRedirectPort = 0
+        this.enableCsrf = false
+        this.csrfCookieName = "uplift_csrf"
+        this.csrfHeaderName = "x-csrf-token"
+        this.enableRequestId = false
+        this.enableAccessLog = false
+        this.devColorLog = false
+        this.jsonAccessLog = false
+        this.useProblemJson = false
+        this.requestTimeoutMs = 15000
+        this.keepAliveTimeoutMs = 30000
+        this.healthLivePath = ""
+        this.healthReadyPath = ""
+        this.metricsPath = ""
+        this.metrics = PrometheusMetrics()
+        this.reqSeq = 0
+        this.maxBodyBytes = 1048576
+        this.openApiPath = ""
+        this.docsPath = ""
+        this.openApiJson = ""
+        this.docsHtml = ""
+        this.staticPrefix = ""
+        this.staticDir = ""
+        this.spaDir = ""
+        this.spaFallbackDir = ""
+        this.appConfig = Map<str, str>()
+
+        j = json.parse(cfgJson)
+        if j.isValid() && j.kind() == "object" {
+            this.loadCoreConfig(j)
+            this.loadAppConfigFlags()
+            this.loadExtraRoutes(j)
+            this.buildOpenApiAssets(j)
+        }
+        this.registry.mountIntoRouter(this.router)
+        for ri in range(len(this.registry.routes)) {
+            sp = this.registry.routes[ri]
+            this.specByHandlerId[sp.handlerId] = sp
+            if sp.rateLimitRpm > 0 { this.routeLimiters[sp.handlerId] = RateLimiter(sp.rateLimitRpm, 60000) }
+        }
+    }
+
+    ## Loads top-level scalar configuration fields and `appConfig` map entries from `j`.
+    ## @param j Parsed worker configuration JSON object.
+    func loadCoreConfig(j: Json) -> nil {
+        this.corsOrigin = j.get("corsOrigin").asStr()
+        if this.corsOrigin != "" { this.corsConfig = corsForOrigin(this.corsOrigin) }
+        this.securityHeaders = j.get("securityHeaders").asBool()
+        if this.securityHeaders { this.secConfig = SecurityHeadersConfig() }
+        rlMax = j.get("rateLimitMax").asInt()
+        rlWin = j.get("rateLimitWindowMs").asInt()
+        if rlMax > 0 && rlWin > 0 {
+            this.hasGlobalLimit = true
+            this.rateLimitMode = 0
+            this.globalLimiter = RateLimiter(rlMax, rlWin)
+        }
+        mb = j.get("maxBodyBytes").asInt()
+        if mb > 0 { this.maxBodyBytes = mb }
+        this.openApiPath = j.get("openApiPath").asStr()
+        this.docsPath = j.get("docsPath").asStr()
+        this.staticPrefix = j.get("staticPrefix").asStr()
+        this.staticDir = j.get("staticDir").asStr()
+        this.spaDir = j.get("spaDir").asStr()
+        this.spaFallbackDir = j.get("spaFallbackDir").asStr()
+        cObj = j.get("appConfig")
+        if cObj.isValid() && cObj.kind() == "object" {
+            cks = cObj.keys()
+            for ci in range(len(cks)) { this.appConfig[cks[ci]] = cObj.get(cks[ci]).asStr() }
+        }
+    }
+
+    ## Hydrates optional middleware, observability, rate-limit, ETag, and route-schema flags from `this.appConfig`.
+    func loadAppConfigFlags() -> nil {
+        if this.appConfig.has("__cors_cfg") { this.corsConfig = parseCorsConfigJson(this.appConfig["__cors_cfg"]) }
+        if this.appConfig.has("__sec_cfg") {
+            this.secConfig = parseSecurityHeadersConfigJson(this.appConfig["__sec_cfg"])
+            this.securityHeaders = this.secConfig.enabled
+        }
+        if this.appConfig.has("__tls_cfg") { this.tlsConfig = parseTlsConfigJson(this.appConfig["__tls_cfg"]) }
+        if this.appConfig.has("__compress_min") { this.compressMinBytes = this.appConfig["__compress_min"].toInt() }
+        if this.appConfig.has("__etag_enabled") && this.appConfig["__etag_enabled"] == "1" {
+            this.enableEtag = true
+            this.etagWeak = !this.appConfig.has("__etag_weak") || this.appConfig["__etag_weak"] != "0"
+        }
+        if this.appConfig.has("__trust_proxy") { this.trustProxy = this.appConfig["__trust_proxy"] == "1" }
+        if this.appConfig.has("__https_redirect_port") { this.httpsRedirectPort = this.appConfig["__https_redirect_port"].toInt() }
+        if this.appConfig.has("__csrf_enabled") && this.appConfig["__csrf_enabled"] == "1" {
+            this.enableCsrf = true
+            if this.appConfig.has("__csrf_cookie") && this.appConfig["__csrf_cookie"] != "" { this.csrfCookieName = this.appConfig["__csrf_cookie"] }
+            if this.appConfig.has("__csrf_header") && this.appConfig["__csrf_header"] != "" { this.csrfHeaderName = this.appConfig["__csrf_header"] }
+        }
+        if this.appConfig.has("__req_id") && this.appConfig["__req_id"] == "1" { this.enableRequestId = true }
+        if this.appConfig.has("__access_log") && this.appConfig["__access_log"] == "1" { this.enableAccessLog = true }
+        if this.appConfig.has("__access_log_color") && this.appConfig["__access_log_color"] == "1" { this.devColorLog = true }
+        if this.appConfig.has("__access_log_json") && this.appConfig["__access_log_json"] == "1" { this.jsonAccessLog = true }
+        if this.appConfig.has("__problem_json") && this.appConfig["__problem_json"] == "1" { this.useProblemJson = true }
+        if this.appConfig.has("__req_timeout_ms") {
+            rtm = this.appConfig["__req_timeout_ms"].toInt()
+            if rtm > 0 { this.requestTimeoutMs = rtm }
+        }
+        if this.appConfig.has("__ka_timeout_ms") {
+            ktm = this.appConfig["__ka_timeout_ms"].toInt()
+            if ktm > 0 { this.keepAliveTimeoutMs = ktm }
+        }
+        if this.appConfig.has("__health_live") { this.healthLivePath = this.appConfig["__health_live"] }
+        if this.appConfig.has("__health_ready") { this.healthReadyPath = this.appConfig["__health_ready"] }
+        if this.appConfig.has("__metrics_path") { this.metricsPath = this.appConfig["__metrics_path"] }
+        if this.appConfig.has("__rl_mode") {
+            mode = this.appConfig["__rl_mode"].toInt()
+            p1 = this.appConfig["__rl_p1"].toInt()
+            p2 = this.appConfig["__rl_p2"].toInt()
+            if mode == 1 && p1 > 0 && p2 > 0 {
+                this.hasGlobalLimit = true
+                this.rateLimitMode = 1
+                this.tokenLimiter = TokenBucketRateLimiter(p1, p2)
+            } else if mode == 2 && p1 > 0 && p2 > 0 {
+                this.hasGlobalLimit = true
+                this.rateLimitMode = 2
+                this.slidingLimiter = SlidingWindowRateLimiter(p1, p2)
+            }
+        }
+        if this.appConfig.has("__route_schemas") {
+            sj = json.parse(this.appConfig["__route_schemas"])
+            if sj.isValid() && sj.kind() == "object" {
+                sks = sj.keys()
+                for i in range(len(sks)) {
+                    this.routeSchemas[sks[i]] = parseRequestSchemaJson(sj.get(sks[i]).asStr())
+                }
+            }
+        }
+    }
+
+    ## Appends programmatically registered routes from `extraRoutes` JSON array into `this.registry`.
+    ## @param j Parsed worker configuration JSON object.
+    func loadExtraRoutes(j: Json) -> nil {
+        exArr = j.get("extraRoutes")
+        if !exArr.isValid() || exArr.kind() != "array" { return }
+        for ei in range(exArr.len()) {
+            ro = exArr.at(ei)
+            hid = this.registry.nextHandlerId
+            this.registry.nextHandlerId += 1
+            sp = MvcRouteSpec("", ro.get("action").asStr(), ro.get("method").asStr(), ro.get("path").asStr(), hid, ro.get("tag").asStr(), "nil")
+            sp.callableId = ro.get("callableId").asInt()
+            sp.rateLimitRpm = ro.get("rateLimitRpm").asInt()
+            mws = ro.get("middlewares")
+            if mws.isValid() && mws.kind() == "array" {
+                for mi in range(mws.len()) {
+                    mn = mws.at(mi).asStr()
+                    sp.middlewares.push(mn)
+                    if this.registry.namedMiddlewares.has(mn) { sp.middlewareIds.push(this.registry.namedMiddlewares[mn]) }
+                }
+            }
+            ics = ro.get("interceptors")
+            if ics.isValid() && ics.kind() == "array" {
+                for ii in range(ics.len()) { sp.interceptors.push(ics.at(ii).asStr()) }
+                this.registry.resolveSpecInterceptors(sp)
+            }
+            this.registry.routes.push(sp)
+        }
+    }
+
+    ## Pre-generates OpenAPI 3.1.0 JSON (including registered `RequestSchema` definitions) and Swagger HTML docs when enabled.
+    ## @param j Parsed worker configuration JSON object.
+    func buildOpenApiAssets(j: Json) -> nil {
+        if this.openApiPath == "" { return }
+        oa = OpenApiGenerator(j.get("apiTitle").asStr(), j.get("apiVersion").asStr(), j.get("apiDesc").asStr(), j.get("apiServer").asStr())
+        rks = this.routeSchemas.keys()
+        for i in range(len(rks)) {
+            rk = rks[i]
+            spIdx = rk.indexOf(" ")
+            if spIdx > 0 {
+                oa.registerRouteSchema(rk.readN(0, spIdx).toStr(), rk.readN(spIdx + 1, len(rk) - spIdx - 1).toStr(), this.routeSchemas[rk])
+            }
+        }
+        this.openApiJson = oa.generateFromReflect(this.registry)
+        if this.docsPath != "" { this.docsHtml = oa.renderDocsHtml(this.openApiPath) }
+    }
+
+    ## Applies configured security headers and `Alt-Svc` to `res`.
+    ## @param res Target `HttpResponse`.
+    func applyBaseHeaders(res: HttpResponse) -> nil {
+        if this.secConfig.enabled { applySecurityHeaders(res, this.secConfig) }
+        if this.appConfig.has("__h3_altsvc") { res.header("Alt-Svc", this.appConfig["__h3_altsvc"]) }
+    }
+
+    ## Runs all global `@after` lifecycle hooks on `ctx`.
+    ## @param ctx Active request context.
+    func runAfterHooks(ctx: Context) -> nil {
+        for ai in range(len(this.registry.afterIds)) {
+            reflect.invokeId(this.registry.afterIds[ai], ctx)
+        }
+    }
+
+    ## Finalizes a request: runs `@after` hooks, ETag/304 conditional cache, gzip/deflate compression, Prometheus metrics, and access logs.
+    ## @param ctx Active request context.
+    ## @param startUs Monotonic microsecond start timestamp.
+    func finalizeContext(ctx: Context, startUs: int) -> nil {
+        this.runAfterHooks(ctx)
+        if this.enableEtag && !ctx.written { applyEtagCache(ctx.req, ctx.res, this.etagWeak) }
+        if this.compressMinBytes > 0 && !ctx.written { compressHttpResponse(ctx.req, ctx.res, this.compressMinBytes) }
+        elapsed = 0
+        if startUs > 0 {
+            elapsed = time.nowUs() - startUs
+            if elapsed < 0 { elapsed = 0 }
+        }
+        if this.metricsPath != "" && ctx.req.path != this.metricsPath {
+            this.metrics.record(ctx.req.method, ctx.res.statusCode, elapsed)
+        }
+        if this.enableAccessLog {
+            if this.jsonAccessLog {
+                print(formatJsonAccessLogLine(ctx.req.method, ctx.req.path, ctx.res.statusCode, elapsed, ctx.clientIp(), ctx.req.requestId, len(ctx.res.body)))
+            } else {
+                print(formatAccessLogLineImpl(ctx.req.method, ctx.req.path, ctx.res.statusCode, elapsed, ctx.clientIp(), ctx.req.requestId, this.devColorLog))
+            }
+        }
+    }
+
+    ## Enforces global rate limiting (fixed-window, token-bucket, or sliding-window) with `X-RateLimit-*` and `Retry-After` headers.
+    ## @param ctx Active request context.
+    ## @returns True if allowed to proceed, false if aborted with `429 Too Many Requests`.
+    func checkGlobalRateLimit(ctx: Context) -> bool {
+        if !this.hasGlobalLimit { return true }
+        fallbackKey = ctx.headerOr("x-client-cert-fingerprint", "default")
+        if this.trustProxy { fallbackKey = ctx.clientIp() }
+        gKey = ctx.local("client.key", fallbackKey)
+        allowed = true
+        rem = 0
+        lim = this.globalLimiter.maxRequests
+        retrySec = 1
+        if this.rateLimitMode == 1 {
+            lim = this.tokenLimiter.capacity
+            allowed = this.tokenLimiter.allow(gKey)
+            rem = this.tokenLimiter.remaining(gKey)
+            retrySec = this.tokenLimiter.retryAfterSeconds(gKey)
+        } else if this.rateLimitMode == 2 {
+            lim = this.slidingLimiter.maxRequests
+            allowed = this.slidingLimiter.allow(gKey)
+            rem = this.slidingLimiter.remaining(gKey)
+            retrySec = this.slidingLimiter.retryAfterSeconds()
+        } else {
+            allowed = this.globalLimiter.allow(gKey)
+            rem = this.globalLimiter.remaining(gKey)
+            retrySec = this.globalLimiter.retryAfterSeconds()
+        }
+        ctx.setHeader("X-RateLimit-Limit", str(lim))
+        if !allowed {
+            if retrySec < 1 { retrySec = 1 }
+            ctx.setHeader("X-RateLimit-Remaining", "0")
+            ctx.setHeader("Retry-After", str(retrySec))
+            if this.useProblemJson { ctx.abortProblem(429, "Too Many Requests", "Rate limit exceeded") }
+            else { ctx.abort(429, "{\"error\":\"Rate limit exceeded\"}") }
+            return false
+        }
+        ctx.setHeader("X-RateLimit-Remaining", str(rem))
+        return true
+    }
+
+    ## Executes pre-route guards (Request-ID, health probes, Prometheus `/metrics`, HTTPS redirect, CORS, CSRF, `@before`, global rate limit, OpenAPI).
+    ## @param ctx Active request context.
+    ## @returns True if request was already handled/aborted and execution should return immediately.
+    func handlePreRoute(ctx: Context) -> bool {
+        req = ctx.req
+        if this.enableRequestId {
+            this.reqSeq += 1
+            rid = req.headerOr("x-request-id", "").trim()
+            if rid == "" { rid = "req-" + str(this.reqSeq) }
+            req.requestId = rid
+            ctx.res.header("X-Request-Id", rid)
+        }
+        if req.method == "GET" {
+            if this.healthLivePath != "" && req.path == this.healthLivePath {
+                ctx.status(200).json("{\"status\":\"ok\",\"check\":\"liveness\"}")
+                return true
+            }
+            if this.healthReadyPath != "" && req.path == this.healthReadyPath {
+                ctx.status(200).json("{\"status\":\"ready\",\"check\":\"readiness\"}")
+                return true
+            }
+            if this.metricsPath != "" && req.path == this.metricsPath {
+                ctx.res.status(200).contentType("text/plain; version=0.0.4; charset=utf-8")
+                ctx.res.body = this.metrics.renderPrometheusText()
+                return true
+            }
+        }
+        if this.httpsRedirectPort > 0 && !ctx.isSecure() {
+            ctx.redirect(buildHttpsRedirectUrl(req, this.trustProxy, this.httpsRedirectPort), 308)
+            return true
+        }
+        if this.corsConfig.enabled && applyCors(req, ctx.res, this.corsConfig) { return true }
+        if this.enableCsrf && !verifyCsrfRequest(req, this.csrfCookieName, this.csrfHeaderName) {
+            if this.useProblemJson { ctx.abortProblem(403, "Forbidden", "Invalid or missing CSRF token") }
+            else { ctx.abort(403, "{\"error\":\"Invalid or missing CSRF token\"}") }
+            return true
+        }
+        for bi in range(len(this.registry.beforeIds)) {
+            reflect.invokeId(this.registry.beforeIds[bi], ctx)
+            if ctx.aborted || ctx.written { return true }
+        }
+        if !this.checkGlobalRateLimit(ctx) { return true }
+        if this.openApiPath != "" && req.method == "GET" && req.path == this.openApiPath {
+            ctx.status(200).json(this.openApiJson)
+            return true
+        }
+        if this.docsPath != "" && req.method == "GET" && req.path == this.docsPath {
+            ctx.status(200).html(this.docsHtml)
+            return true
+        }
+        return false
+    }
+
+    ## Executes a matched route spec: route middlewares, per-route rate limit, declarative `RequestSchema` validation, `@intercept` hooks, and handler invocation.
+    ## @param ctx Active request context.
+    ## @param spec Matched `MvcRouteSpec`.
+    func executeMatchedSpec(ctx: Context, spec: MvcRouteSpec) -> nil {
+        for mi in range(len(spec.middlewareIds)) {
+            reflect.invokeId(spec.middlewareIds[mi], ctx)
+            if ctx.aborted || ctx.written { return }
+        }
+        if this.routeLimiters.has(spec.handlerId) {
+            rFallback = ctx.headerOr("x-client-cert-fingerprint", "default")
+            if this.trustProxy { rFallback = ctx.clientIp() }
+            rKey = ctx.local("client.key", rFallback)
+            rl = this.routeLimiters[spec.handlerId]
+            if !rl.allow(rKey) {
+                ctx.setHeader("X-RateLimit-Limit", str(rl.maxRequests))
+                ctx.setHeader("X-RateLimit-Remaining", "0")
+                ctx.setHeader("Retry-After", str(rl.retryAfterSeconds()))
+                ctx.abort(429, "{\"error\":\"Rate limit exceeded\"}")
+                return
+            }
+        }
+        rSchemaKey = spec.method.toUpper() + " " + spec.path
+        if this.routeSchemas.has(rSchemaKey) {
+            vr = ctx.validate(this.routeSchemas[rSchemaKey])
+            if !vr.ok { return }
+        }
+        for ib in range(len(spec.interceptBeforeIds)) {
+            reflect.invokeId(spec.interceptBeforeIds[ib], ctx)
+            if ctx.aborted || ctx.written { return }
+        }
+        hadThrow = false
+        if spec.callableId > 0 {
+            try {
+                reflect.invokeId(spec.callableId, ctx)
+            } catch err {
+                hadThrow = true
+                ctx.setError(err.message())
+                ie = len(spec.interceptErrorIds) - 1
+                while ie >= 0 {
+                    reflect.invokeId(spec.interceptErrorIds[ie], ctx)
+                    if !ctx.hasError || ctx.aborted || ctx.written { break }
+                    ie -= 1
+                }
+                if ctx.hasError && !ctx.aborted && !ctx.written {
+                    if this.useProblemJson { ctx.internalError(ctx.error()) }
+                    else {
+                        eo = json.object()
+                        eo.setStr("error", ctx.error())
+                        ctx.status(500).json(eo.stringify())
+                    }
+                }
+            }
+        }
+        if !hadThrow && !ctx.hasError && !ctx.aborted && !ctx.written {
+            ia = len(spec.interceptAfterIds) - 1
+            while ia >= 0 {
+                reflect.invokeId(spec.interceptAfterIds[ia], ctx)
+                if ctx.aborted || ctx.written { break }
+                ia -= 1
+            }
+        }
+    }
+
+    ## Attempts static prefix and SPA file fallback delivery for unmatched `GET`/`HEAD` requests.
+    ## @param clientFd Connected client socket fd, or `-1` for TLS/in-process execution.
+    ## @param ctx Active request context.
+    ## @returns True if a static or SPA response was served.
+    func tryServeStaticOrSpa(clientFd: int, ctx: Context) -> bool {
+        req = ctx.req
+        if req.method != "GET" && req.method != "HEAD" { return false }
+        if this.staticDir != "" && this.staticPrefix != "" {
+            pfx = this.staticPrefix
+            if !pfx.endsWith("/") { pfx = pfx + "/" }
+            if req.path.startsWith(pfx) {
+                rel = req.path.readN(len(pfx) - 1, len(req.path) - (len(pfx) - 1)).toStr()
+                if clientFd >= 0 {
+                    serveStaticFileZeroCopy(clientFd, req, this.staticDir, rel)
+                    ctx.markWritten(req.keepAlive)
+                } else {
+                    isTlsReq = req.headerOr("x-uplift-tls", "") == "1"
+                    safeP = sanitizeStaticPath(this.staticDir, rel)
+                    if safeP == "" {
+                        if this.useProblemJson { ctx.forbidden("Invalid static file path") }
+                        else { ctx.status(403).text("Forbidden") }
+                    } else if file.exists(safeP) && !file.isDir(safeP) {
+                        appPopulateStaticResponse(req, safeP, "", false, ctx.res, isTlsReq)
+                    } else if this.useProblemJson {
+                        ctx.notFound("Static asset not found: " + req.path)
+                    } else {
+                        ctx.status(404).json("{\"error\":\"Not found\",\"path\":\"" + req.path + "\"}")
+                    }
+                }
+                return true
+            }
+        }
+        if (this.spaDir != "" || this.spaFallbackDir != "") && !req.path.startsWith("/api/") {
+            if clientFd >= 0 {
+                if appTryServeSpaFromRoot(clientFd, req, this.spaDir, this.securityHeaders) || appTryServeSpaFromRoot(clientFd, req, this.spaFallbackDir, this.securityHeaders) {
+                    ctx.markWritten(req.keepAlive)
+                    return true
+                }
+            } else if appTryServeSpaInProcess(req, this.spaDir, this.spaFallbackDir, this.securityHeaders, ctx.res) {
+                return true
+            }
+        }
+        return false
+    }
+
+    ## Executes one HTTP request through pre-route guards, router dispatch, static/SPA fallback, compression/ETag, metrics, and access logs.
+    ## @param clientFd Connected client socket fd, or `-1` for zero-socket / TLS execution.
+    ## @param req Parsed HTTP/1.1 request.
+    ## @param cancelHandle Cancellation token handle, or `0`.
+    ## @returns Executed `Context` containing final `HttpResponse` and Keep-Alive decision.
+    func execute(clientFd: int, req: HttpRequest, cancelHandle: int) -> Context {
+        startUs = 0
+        if this.enableAccessLog || this.metricsPath != "" { startUs = time.nowUs() }
+        res = HttpResponse().setKeepAlive(req.keepAlive)
+        this.applyBaseHeaders(res)
+        ctx = Context(req, res, clientFd, cancelHandle, this.appConfig)
+        if this.handlePreRoute(ctx) {
+            this.finalizeContext(ctx, startUs)
+            return ctx
+        }
+        rm = this.router.matchRoute(req.method, req.path)
+        if rm.matched {
+            req.params = rm.params
+            if this.specByHandlerId.has(rm.handlerId) {
+                this.executeMatchedSpec(ctx, this.specByHandlerId[rm.handlerId])
+            }
+            this.finalizeContext(ctx, startUs)
+            return ctx
+        }
+        if rm.methodNotAllowed {
+            ctx.setHeader("Allow", rm.allowedMethods)
+            if this.useProblemJson { ctx.problem(405, "Method Not Allowed", "Method " + req.method + " is not allowed on " + req.path) }
+            else { ctx.status(405).json("{\"error\":\"Method not allowed\"}") }
+            this.finalizeContext(ctx, startUs)
+            return ctx
+        }
+        if this.tryServeStaticOrSpa(clientFd, ctx) {
+            this.finalizeContext(ctx, startUs)
+            return ctx
+        }
+        if this.useProblemJson { ctx.notFound("Route not found: " + req.path) }
+        else { ctx.status(404).json("{\"error\":\"Not found\",\"path\":\"" + req.path + "\"}") }
+        this.finalizeContext(ctx, startUs)
+        return ctx
+    }
+}

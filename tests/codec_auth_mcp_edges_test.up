@@ -14,7 +14,8 @@ import urlDecodeForm, parseOAuthBody, pkceVerify, OAuthClient, OAuthTokenRespons
 import McpServer, McpToolSpec, McpResourceSpec, McpPromptSpec, McpPromptArg, createBuiltInUpliftMcpServer from mcp.mcp
 import Router from routing.router
 import MiddlewareContext, MiddlewarePipeline from middleware.middleware
-import UpliftApp, AppEngine from app.app
+import UpliftApp from app.app
+import AppEngine from app.pipeline
 import Context from app.context
 import TestRequest from testing.testing
 

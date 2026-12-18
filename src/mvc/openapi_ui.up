@@ -1,0 +1,808 @@
+##! Built-in interactive monochrome OpenAPI 3.1.0 / Swagger documentation UI HTML, CSS, and client script assets.
+
+## Returns the HTML document head and base monochrome CSS styles for the OpenAPI explorer.
+## @returns HTML/CSS/JS asset fragment string.
+func openApiDocsHeadCss() -> str {
+    return """<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>uplift OpenAPI 3.1 Explorer</title>
+<style>
+:root{--bg:#ffffff;--surf:#fafafa;--surf2:#f4f4f5;--fg:#09090b;--mut:#52525b;--mut2:#71717a;--ln:#e4e4e7;--ln2:#d4d4d8;--inv-bg:#09090b;--inv-fg:#ffffff;--ok:#15803d;--warn:#a16207;--err:#b91c1c;--m-get:#0369a1;--m-post:#15803d;--m-put:#a16207;--m-del:#b91c1c;--m-pat:#6d28d9}
+@media(prefers-color-scheme:dark){:root:not([data-theme="light"]){--bg:#000000;--surf:#0a0a0a;--surf2:#141416;--fg:#fafafa;--mut:#a1a1aa;--mut2:#71717a;--ln:#26262a;--ln2:#3f3f46;--inv-bg:#fafafa;--inv-fg:#09090b;--ok:#4ade80;--warn:#facc15;--err:#f87171;--m-get:#38bdf8;--m-post:#4ade80;--m-put:#facc15;--m-del:#f87171;--m-pat:#c084fc}}
+:root[data-theme="dark"]{--bg:#000000;--surf:#0a0a0a;--surf2:#141416;--fg:#fafafa;--mut:#a1a1aa;--mut2:#71717a;--ln:#26262a;--ln2:#3f3f46;--inv-bg:#fafafa;--inv-fg:#09090b;--ok:#4ade80;--warn:#facc15;--err:#f87171;--m-get:#38bdf8;--m-post:#4ade80;--m-put:#facc15;--m-del:#f87171;--m-pat:#c084fc}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--fg);font:14px/1.55 "Gilroy","Pretendard",-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;-webkit-font-smoothing:antialiased}
+code,pre,.mono,input,textarea,select{font-family:"Roboto Mono",ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}
+.topbar{position:sticky;top:0;z-index:20;display:flex;align-items:center;justify-content:space-between;gap:16px;padding:12px 24px;background:var(--bg);border-bottom:1px solid var(--ln)}
+.brand{display:flex;align-items:center;gap:10px;min-width:0}
+.brand h1{margin:0;font-size:15px;font-weight:700;letter-spacing:-0.01em;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.pill{display:inline-flex;align-items:center;padding:2px 8px;border:1px solid var(--ln2);border-radius:4px;font-size:11px;font-weight:600;color:var(--mut)}
+.pill.ok{border-color:var(--ok);color:var(--ok)}
+.pill.err{border-color:var(--err);color:var(--err)}
+.pill.warn{border-color:var(--warn);color:var(--warn)}
+.actions{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.btn{display:inline-flex;align-items:center;gap:6px;padding:6px 12px;border:1px solid var(--ln2);border-radius:6px;background:var(--bg);color:var(--fg);font-size:12px;font-weight:600;cursor:pointer;text-decoration:none}
+.btn:hover{background:var(--surf2)}
+.btn:disabled{opacity:.55;cursor:not-allowed}
+.btn.primary{background:var(--inv-bg);color:var(--inv-fg);border-color:var(--inv-bg)}
+.btn.primary:hover{opacity:.88}
+.btn.authed{border-color:var(--ok);color:var(--ok)}
+.btn.sm{padding:4px 8px;font-size:11px}
+.skip-link{position:fixed;top:-64px;left:16px;z-index:100;padding:8px 14px;background:var(--inv-bg);color:var(--inv-fg);border:1px solid var(--fg);border-radius:6px;font-size:12px;font-weight:700;text-decoration:none}
+.skip-link:focus{top:12px}
+.sr-only{position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip:rect(0,0,0,0);white-space:nowrap;border:0}
+:focus-visible{outline:2px solid var(--fg);outline-offset:2px}
+.shell{display:grid;grid-template-columns:270px minmax(0,1fr);min-height:calc(100vh - 53px)}
+.side{border-right:1px solid var(--ln);background:var(--surf);padding:16px;position:sticky;top:53px;height:calc(100vh - 53px);overflow-y:auto}
+.search-wrap{position:relative;margin-bottom:8px}
+.search{width:100%;padding:8px 34px 8px 10px;border:1px solid var(--ln2);border-radius:6px;background:var(--bg);color:var(--fg);font-size:12px;outline:none}
+.search:focus{border-color:var(--fg)}
+.kbd-hint{position:absolute;right:8px;top:50%;transform:translateY(-50%);font-size:10px;padding:1px 5px;border:1px solid var(--ln2);border-radius:4px;color:var(--mut2);pointer-events:none}
+.filter-status{font-size:11px;color:var(--mut);margin:0 0 12px 2px;min-height:15px}
+.nav-group{margin-bottom:16px}
+.nav-title{font-size:11px;font-weight:700;text-transform:uppercase;letter-spacing:0.06em;color:var(--mut2);margin:0 0 6px 4px}
+.nav-item{display:flex;align-items:center;gap:8px;width:100%;text-align:left;padding:6px 8px;border:none;border-radius:5px;background:transparent;color:var(--fg);font-size:12px;cursor:pointer}
+.nav-item:hover,.nav-item.active{background:var(--surf2)}
+.nav-path{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;flex:1}
+.verb{display:inline-block;min-width:44px;text-align:center;padding:2px 5px;border-radius:4px;font-size:10px;font-weight:700;letter-spacing:0.03em;border:1px solid currentColor}
+.v-get{color:var(--m-get)}.v-post{color:var(--m-post)}.v-put{color:var(--m-put)}.v-delete{color:var(--m-del)}.v-patch{color:var(--m-pat)}
+.main{padding:24px 32px 64px;max-width:980px;width:100%}
+.hero{padding-bottom:20px;margin-bottom:20px;border-bottom:1px solid var(--ln)}
+.hero-desc{margin:6px 0 12px;color:var(--mut);font-size:14px}
+.meta-row{display:flex;flex-wrap:wrap;gap:12px;align-items:center;font-size:12px;color:var(--mut)}
+.auth-panel{margin:0 0 22px;padding:16px;border:1px solid var(--ln2);border-radius:8px;background:var(--surf);display:none}
+.auth-panel.open{display:block}
+.tabs{display:flex;gap:6px;border-bottom:1px solid var(--ln);margin-bottom:12px;padding-bottom:8px;flex-wrap:wrap;align-items:center}
+.tab{padding:5px 10px;border:1px solid transparent;border-radius:5px;background:transparent;color:var(--mut);font-size:12px;font-weight:600;cursor:pointer}
+.tab.active{background:var(--surf2);color:var(--fg);border-color:var(--ln2)}
+.grid2{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+.field{display:flex;flex-direction:column;gap:4px;margin-bottom:10px}
+.field label{font-size:11px;font-weight:600;color:var(--mut)}
+.field input,.field textarea{width:100%;padding:7px 9px;border:1px solid var(--ln2);border-radius:5px;background:var(--bg);color:var(--fg);font-size:12px;outline:none}
+.field input:focus,.field textarea:focus{border-color:var(--fg)}
+.field textarea{min-height:110px;resize:vertical;line-height:1.45}
+.body-head{display:flex;align-items:center;justify-content:space-between;gap:8px;margin:14px 0 8px;flex-wrap:wrap}
+.body-head .sub-h{margin:0}
+.body-tools{display:flex;gap:6px;align-items:center}
+.req-err{margin:4px 0 0;font-size:11.5px;color:var(--err);min-height:16px}
+.sec-heading{font-size:13px;font-weight:700;text-transform:uppercase;letter-spacing:0.06em;color:var(--mut);margin:28px 0 10px}
+.op-card{border:1px solid var(--ln);border-radius:8px;margin-bottom:12px;background:var(--bg);overflow:hidden}
+.op-head{display:flex;align-items:center;gap:10px;width:100%;text-align:left;border:none;color:var(--fg);padding:12px 16px;cursor:pointer;background:var(--surf);font-family:inherit}
+.op-head:hover{background:var(--surf2)}
+.op-chev{font-size:11px;color:var(--mut2);margin-left:4px;transition:transform .16s ease}
+.op-card.open .op-chev{transform:rotate(90deg)}
+.op-path{font-weight:700;font-size:13px}
+.op-sum{color:var(--mut);font-size:12px;margin-left:auto;text-align:right}
+.op-lock{font-size:10px;font-weight:700;padding:1px 6px;border:1px solid var(--warn);color:var(--warn);border-radius:4px}
+.op-body{display:none;padding:16px;border-top:1px solid var(--ln)}
+.op-card.open .op-body{display:block}
+.op-desc{margin:0 0 14px;color:var(--mut);font-size:13px}
+.sub-h{font-size:11px;font-weight:700;text-transform:uppercase;letter-spacing:0.05em;color:var(--mut2);margin:14px 0 8px}
+table{width:100%;border-collapse:collapse;font-size:12px;margin-bottom:12px}
+th,td{text-align:left;padding:7px 8px;border-bottom:1px solid var(--ln);vertical-align:top}
+th{color:var(--mut2);font-weight:600;font-size:11px}
+.req{color:var(--err);font-weight:700;margin-left:3px}
+.exec-bar{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-top:12px}
+.shortcut-note{font-size:11px;color:var(--mut2);margin-left:auto}
+.resp-box{margin-top:14px;border:1px solid var(--ln2);border-radius:6px;background:var(--surf);overflow:hidden;display:none}
+.resp-box.show{display:block}
+.resp-meta{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;padding:8px 12px;border-bottom:1px solid var(--ln);font-size:12px}
+.resp-meta-left{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.resp-meta-right{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.resp-pre{margin:0;padding:12px;overflow:auto;max-height:360px;font-size:12px;line-height:1.5;background:var(--bg)}
+.jk{color:var(--m-get)}.js{color:var(--m-post)}.jn{color:var(--m-put)}.jb{color:var(--m-pat)}
+.schema-card{border:1px solid var(--ln);border-radius:8px;margin-bottom:10px;background:var(--bg);overflow:hidden}
+.schema-head{display:flex;align-items:center;justify-content:space-between;gap:10px;width:100%;text-align:left;border:none;color:var(--fg);padding:10px 14px;background:var(--surf);cursor:pointer;font-family:inherit}
+.schema-head:hover{background:var(--surf2)}
+.schema-body{display:none;padding:12px 14px;border-top:1px solid var(--ln)}
+.schema-card.open .schema-body{display:block}
+.note{font-size:12px;color:var(--mut);margin-top:6px}
+@media(max-width:860px){.shell{grid-template-columns:1fr}.side{position:static;height:auto;border-right:none;border-bottom:1px solid var(--ln)}.main{padding:18px 16px}.grid2{grid-template-columns:1fr}.shortcut-note{margin-left:0}}
+</style>
+</head>
+<body>
+<a class="skip-link" href="#ops-main">Skip to API endpoints</a>
+<div id="sr-live" class="sr-only" aria-live="polite" aria-atomic="true"></div>
+<header class="topbar">
+  <div class="brand">
+    <h1 id="api-title">uplift API</h1>
+    <span id="api-ver" class="pill mono">v0.1.0</span>
+    <span id="oa-ver" class="pill mono">OpenAPI 3.1.0</span>
+  </div>
+  <div class="actions">
+"""
+}
+
+## Returns the body markup, skip-to-content link, authorization bar, and operation containers.
+## @returns HTML/CSS/JS asset fragment string.
+func openApiDocsLayoutBody() -> str {
+    return """    <button id="auth-toggle" class="btn" type="button" aria-expanded="false" aria-controls="auth-panel">Authorize</button>
+    <a id="spec-link" class="btn mono" href="__UPLIFT_SPEC_PATH__" target="_blank" rel="noopener">openapi.json</a>
+    <button id="theme-toggle" class="btn" type="button" aria-label="Toggle color theme">Theme</button>
+  </div>
+</header>
+<div class="shell">
+  <aside class="side" aria-label="API Navigation">
+    <div class="search-wrap">
+      <label class="sr-only" for="filter">Filter routes or schemas</label>
+      <input id="filter" class="search" type="search" placeholder="Filter routes or schemas..." aria-describedby="filter-status">
+      <span class="kbd-hint mono" aria-hidden="true">/</span>
+    </div>
+    <div id="filter-status" class="filter-status" aria-live="polite"></div>
+    <nav id="nav" aria-label="Endpoints and schemas"></nav>
+  </aside>
+  <main id="ops-main" class="main" tabindex="-1">
+    <section class="hero">
+      <div id="api-desc" class="hero-desc">Loading OpenAPI 3.1.0 specification...</div>
+      <div class="meta-row">
+        <span>Server: <code id="api-server">-</code></span>
+        <span id="auth-status" class="pill">Anonymous</span>
+      </div>
+    </section>
+
+    <section id="auth-panel" class="auth-panel" aria-label="Authorization">
+      <div class="tabs" role="tablist" aria-label="Authorization method">
+        <button id="auth-tab-oauth" class="tab active" data-auth-tab="oauth" role="tab" aria-selected="true" aria-controls="auth-pane-oauth" type="button">OAuth 2.0 Client Credentials</button>
+        <button id="auth-tab-bearer" class="tab" data-auth-tab="bearer" role="tab" aria-selected="false" aria-controls="auth-pane-bearer" type="button">Bearer JWT</button>
+      </div>
+      <div id="auth-pane-oauth" role="tabpanel" aria-labelledby="auth-tab-oauth">
+        <div class="grid2">
+          <div class="field"><label for="oa-url">Token Endpoint</label><input id="oa-url" value="/oauth/token"></div>
+          <div class="field"><label for="oa-scope">Scope</label><input id="oa-scope" value="read write mcp"></div>
+          <div class="field"><label for="oa-cid">Client ID</label><input id="oa-cid" value="uplift-demo"></div>
+          <div class="field"><label for="oa-csec">Client Secret</label><input id="oa-csec" value="uplift-secret"></div>
+        </div>
+        <div class="exec-bar">
+          <button id="oa-fetch" class="btn primary" type="button">Acquire Token</button>
+          <button id="auth-clear-1" class="btn" type="button">Clear Token</button>
+          <span id="oa-msg" class="note" aria-live="polite"></span>
+        </div>
+      </div>
+      <div id="auth-pane-bearer" role="tabpanel" aria-labelledby="auth-tab-bearer" style="display:none">
+        <div class="field"><label for="bearer-input">Bearer Token (JWT)</label><textarea id="bearer-input" placeholder="Paste HS256 JWT access token..."></textarea></div>
+        <div class="exec-bar">
+          <button id="bearer-apply" class="btn primary" type="button">Apply Token</button>
+          <button id="auth-clear-2" class="btn" type="button">Clear Token</button>
+        </div>
+      </div>
+      <pre id="jwt-preview" class="resp-pre" style="display:none;margin-top:12px;border:1px solid var(--ln);border-radius:6px"></pre>
+    </section>
+
+    <div id="ops-root"></div>
+    <h2 class="sec-heading">Schemas</h2>
+    <div id="schemas-root"></div>
+  </main>
+</div>
+<script>
+const SPEC_URL = '__UPLIFT_SPEC_PATH__';
+let SPEC = null;
+let AUTH_TOKEN = localStorage.getItem('uplift_docs_token') || '';
+
+function announce(msg){
+  const el = document.getElementById('sr-live');
+  if (!el) return;
+  el.textContent = '';
+  setTimeout(() => { el.textContent = msg; }, 10);
+}
+async function copyTextSafe(txt){
+  try {
+    if (navigator.clipboard && window.isSecureContext) {
+      await navigator.clipboard.writeText(txt);
+      return true;
+    }
+  } catch {}
+  try {
+    const ta = document.createElement('textarea');
+    ta.value = txt;
+    ta.style.position = 'fixed';
+    ta.style.opacity = '0';
+    document.body.appendChild(ta);
+    ta.focus();
+    ta.select();
+    const ok = document.execCommand('copy');
+    document.body.removeChild(ta);
+    return ok;
+  } catch { return false; }
+}
+function bindTabListKeys(container, selector){
+  const tabs = Array.from(container.querySelectorAll(selector));
+  tabs.forEach((tb, idx) => {
+    tb.addEventListener('keydown', e => {
+      if (e.key === 'ArrowRight' || e.key === 'ArrowLeft') {
+        e.preventDefault();
+        const next = tabs[(idx + (e.key === 'ArrowRight' ? 1 : tabs.length - 1)) % tabs.length];
+        next.click();
+        next.focus();
+      }
+    });
+  });
+}
+
+function esc(s){return String(s==null?'':s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');}
+function hlJson(obj){
+  const raw = typeof obj === 'string' ? obj : JSON.stringify(obj, null, 2);
+  const re = new RegExp('(&quot;[^&]*?&quot;(\\\\s*:)?|\\\\b(true|false|null)\\\\b|-?\\\\d+(?:\\\\.\\\\d*)?(?:[eE][+\\\\-]?\\\\d+)?)', 'g');
+  return esc(raw).replace(re, m => {
+    if (m.startsWith('&quot;')) return m.endsWith(':') ? '<span class="jk">'+m+'</span>' : '<span class="js">'+m+'</span>';
+    if (m === 'true' || m === 'false' || m === 'null') return '<span class="jb">'+m+'</span>';
+    return '<span class="jn">'+m+'</span>';
+"""
+}
+
+## Returns client-side helper scripts for clipboard copy, ARIA announcements, JWT decoding, and JSON syntax highlighting.
+## @returns HTML/CSS/JS asset fragment string.
+func openApiDocsScriptHelpers() -> str {
+    return """  });
+}
+function decodeJwtPayload(tok){
+  try{
+    const parts = tok.split('.');
+    if (parts.length !== 3) return null;
+    const pad = parts[1].replace(/-/g,'+').replace(/_/g,'/');
+    return JSON.parse(atob(pad + '='.repeat((4 - pad.length % 4) % 4)));
+  }catch{return null;}
+}
+function updateAuthUi(){
+  const btn = document.getElementById('auth-toggle');
+  const st = document.getElementById('auth-status');
+  const prev = document.getElementById('jwt-preview');
+  document.getElementById('bearer-input').value = AUTH_TOKEN;
+  if (AUTH_TOKEN) {
+    const cl = decodeJwtPayload(AUTH_TOKEN);
+    const sub = cl && cl.sub ? cl.sub : 'Bearer active';
+    btn.textContent = 'Authorized (' + sub + ')';
+    btn.classList.add('authed');
+    st.textContent = 'Bearer JWT: ' + sub + (cl && cl.scope ? ' [' + cl.scope + ']' : '');
+    st.className = 'pill ok mono';
+    if (cl) { prev.style.display = 'block'; prev.innerHTML = hlJson(cl); }
+    else { prev.style.display = 'none'; }
+  } else {
+    btn.textContent = 'Authorize';
+    btn.classList.remove('authed');
+    st.textContent = 'Anonymous';
+    st.className = 'pill';
+    prev.style.display = 'none';
+  }
+}
+function setToken(tok){
+  AUTH_TOKEN = (tok || '').trim();
+  if (AUTH_TOKEN) localStorage.setItem('uplift_docs_token', AUTH_TOKEN);
+  else localStorage.removeItem('uplift_docs_token');
+  updateAuthUi();
+}
+function resolveSchema(sch){
+  if (!sch) return null;
+  if (sch.$ref && SPEC && SPEC.components && SPEC.components.schemas) {
+    const name = sch.$ref.replace('#/components/schemas/', '');
+    return SPEC.components.schemas[name] || null;
+  }
+  return sch;
+}
+function buildExample(sch){
+  const s = resolveSchema(sch);
+  if (!s) return {};
+  if (s.example !== undefined) return s.example;
+  if (s.type === 'array') return [buildExample(s.items)];
+  if (s.type === 'object' || s.properties) {
+    const out = {};
+    Object.entries(s.properties || {}).forEach(([k, p]) => {
+      if (p.example !== undefined) out[k] = p.example;
+      else if (p.type === 'integer' || p.type === 'number') out[k] = 0;
+      else if (p.type === 'boolean') out[k] = true;
+      else if (p.type === 'array') out[k] = [];
+      else if (p.type === 'object') out[k] = {};
+      else out[k] = '';
+    });
+    return out;
+  }
+  return {};
+}
+function buildRequestSpec(card, method, rawPath){
+  let urlPath = rawPath;
+  const qs = [];
+  const hdrs = {};
+  card.querySelectorAll('[data-param-name]').forEach(inp => {
+    const name = inp.dataset.paramName;
+    const loc = inp.dataset.paramIn;
+    const val = inp.value;
+    if (loc === 'path') urlPath = urlPath.replace('{' + name + '}', encodeURIComponent(val || ''));
+    else if (loc === 'query' && val !== '') qs.push(encodeURIComponent(name) + '=' + encodeURIComponent(val));
+    else if (loc === 'header' && val !== '') hdrs[name] = val;
+  });
+  if (qs.length) urlPath += '?' + qs.join('&');
+  if (AUTH_TOKEN) hdrs['Authorization'] = 'Bearer ' + AUTH_TOKEN;
+  const bodyEl = card.querySelector('.req-body');
+  let body = null;
+  if (bodyEl && method !== 'GET' && method !== 'HEAD') {
+    body = bodyEl.value;
+    if (!hdrs['Content-Type']) hdrs['Content-Type'] = 'application/json';
+  }
+  const fullUrl = window.location.origin + urlPath;
+  const sq = String.fromCharCode(39);
+  const escSq = s => String(s).split(sq).join(sq + String.fromCharCode(92) + sq + sq);
+  const curlParts = ['curl', '-i', '-X', method, sq + fullUrl + sq];
+  Object.entries(hdrs).forEach(([k, v]) => curlParts.push('-H', sq + k + ': ' + escSq(v) + sq));
+  if (body !== null && body !== '') curlParts.push('-d', sq + escSq(body) + sq);
+  return { urlPath, hdrs, body, curl: curlParts.join(' ') };
+}
+function renderSpec(s, filterText){
+  const q = (filterText || '').trim().toLowerCase();
+  const nav = document.getElementById('nav');
+  const root = document.getElementById('ops-root');
+  const sRoot = document.getElementById('schemas-root');
+  nav.innerHTML = ''; root.innerHTML = ''; sRoot.innerHTML = '';
+
+  const grouped = {};
+  Object.entries(s.paths || {}).forEach(([p, ops]) => {
+    Object.entries(ops).forEach(([m, op]) => {
+      const verb = m.toUpperCase();
+      const tag = (op.tags && op.tags[0]) || 'default';
+      const hay = (verb + ' ' + p + ' ' + (op.summary||'') + ' ' + (op.description||'') + ' ' + tag).toLowerCase();
+      if (q && !hay.includes(q)) return;
+      if (!grouped[tag]) grouped[tag] = [];
+      grouped[tag].push({ path: p, method: verb, op });
+    });
+"""
+}
+
+## Returns the OpenAPI operation card rendering script (part 1).
+## @returns HTML/CSS/JS asset fragment string.
+func openApiDocsScriptRenderA() -> str {
+    return """  });
+
+  const tagMeta = {};
+  (s.tags || []).forEach(t => { tagMeta[t.name] = t.description || ''; });
+
+  let firstCard = null;
+  let totalOps = 0;
+  Object.entries(grouped).forEach(([tag, items]) => {
+    totalOps += items.length;
+    const ng = document.createElement('div');
+    ng.className = 'nav-group';
+    ng.innerHTML = '<div class="nav-title">' + esc(tag) + '</div>';
+
+    const secH = document.createElement('h2');
+    secH.className = 'sec-heading';
+    secH.textContent = tag + (tagMeta[tag] ? ' - ' + tagMeta[tag] : '');
+    root.appendChild(secH);
+
+    items.forEach(({ path, method, op }, idx) => {
+      const opId = 'op-' + (op.operationId || (tag + '-' + idx)).replace(/[^a-zA-Z0-9_-]/g, '_');
+      const bodyId = opId + '-body';
+      const secured = Array.isArray(op.security) && op.security.length > 0;
+      const vCls = 'v-' + method.toLowerCase();
+
+      const ni = document.createElement('button');
+      ni.type = 'button';
+      ni.className = 'nav-item';
+      ni.innerHTML = '<span class="verb ' + vCls + ' mono">' + method + '</span><span class="nav-path mono">' + esc(path) + '</span>' + (secured ? '<span class="op-lock mono">JWT</span>' : '');
+      ni.onclick = () => {
+        const el = document.getElementById(opId);
+        if (el) {
+          el.classList.add('open');
+          const hd = el.querySelector('.op-head');
+          if (hd) hd.setAttribute('aria-expanded', 'true');
+          el.scrollIntoView({ behavior: 'smooth', block: 'start' });
+          if (hd) hd.focus({ preventScroll: true });
+        }
+      };
+      ng.appendChild(ni);
+
+      const card = document.createElement('article');
+      card.className = 'op-card';
+      card.id = opId;
+      const head = document.createElement('button');
+      head.type = 'button';
+      head.className = 'op-head';
+      head.setAttribute('aria-expanded', 'false');
+      head.setAttribute('aria-controls', bodyId);
+      head.innerHTML = '<span class="verb ' + vCls + ' mono">' + method + '</span><span class="op-path mono">' + esc(path) + '</span>' +
+        (secured ? '<span class="op-lock mono">Auth</span>' : '') +
+        '<span class="op-sum">' + esc(op.summary || '') + '</span><span class="op-chev mono" aria-hidden="true">&gt;</span>';
+      head.onclick = () => {
+        const isOpen = card.classList.toggle('open');
+        head.setAttribute('aria-expanded', isOpen ? 'true' : 'false');
+      };
+      card.appendChild(head);
+
+      const body = document.createElement('div');
+      body.className = 'op-body';
+      body.id = bodyId;
+      let html = '';
+      if (op.description) html += '<p class="op-desc">' + esc(op.description) + '</p>';
+      if (secured) {
+        const reqs = op.security.map(o => Object.entries(o).map(([k, sc]) => k + (sc.length ? ' (' + sc.join(', ') + ')' : '')).join(', ')).join(' OR ');
+        html += '<div class="meta-row" style="margin-bottom:10px"><span class="pill warn mono">Requires: ' + esc(reqs) + '</span></div>';
+      }
+
+      const params = op.parameters || [];
+      if (params.length) {
+        html += '<div class="sub-h">Parameters</div><table><thead><tr><th>Name</th><th>In</th><th>Type</th><th>Value</th></tr></thead><tbody>';
+        params.forEach(pr => {
+          const ex = pr.schema && pr.schema.example !== undefined ? pr.schema.example : '';
+          html += '<tr><td class="mono"><strong>' + esc(pr.name) + '</strong>' + (pr.required ? '<span class="req">*</span>' : '') +
+            (pr.description ? '<div class="note">' + esc(pr.description) + '</div>' : '') +
+            '</td><td class="mono">' + esc(pr.in) + '</td><td class="mono">' + esc((pr.schema && pr.schema.type) || 'string') + '</td>' +
+            '<td><input aria-label="' + esc(pr.name + ' (' + pr.in + ')') + '" data-param-name="' + esc(pr.name) + '" data-param-in="' + esc(pr.in) + '" value="' + esc(ex) + '" placeholder="' + esc(pr.name) + '"></td></tr>';
+        });
+        html += '</tbody></table>';
+      }
+
+      let defaultBodyStr = '';
+      if (op.requestBody && op.requestBody.content && op.requestBody.content['application/json']) {
+        const exObj = buildExample(op.requestBody.content['application/json'].schema);
+        defaultBodyStr = JSON.stringify(exObj, null, 2);
+        html += '<div class="body-head"><div class="sub-h">Request Body (application/json)</div>' +
+          '<div class="body-tools"><button type="button" class="btn sm fmt-json-btn">Format JSON</button><button type="button" class="btn sm reset-json-btn">Reset</button></div></div>' +
+          '<div class="field"><textarea class="req-body" aria-label="JSON Request Body" spellcheck="false">' + esc(defaultBodyStr) + '</textarea><div class="req-err" role="alert"></div></div>';
+      }
+
+      html += '<div class="exec-bar">' +
+        '<button type="button" class="btn primary send-btn">Send Request</button>' +
+        '<button type="button" class="btn cancel-btn" style="display:none">Cancel</button>' +
+        '<button type="button" class="btn curl-btn">Copy cURL</button>' +
+        (secured ? '<button type="button" class="btn open-auth-btn">Authorize</button>' : '') +
+        '<span class="shortcut-note mono">Ctrl+Enter to send</span>' +
+        '</div>' +
+        '<div class="resp-box" aria-live="polite"><div class="resp-meta"><div class="resp-meta-left"><span class="resp-status mono"></span><span class="resp-rid pill mono" style="display:none"></span></div><div class="resp-meta-right"><span class="resp-timing mono"></span><button type="button" class="btn sm copy-resp-btn">Copy Response</button></div></div>' +
+        '<div class="tabs resp-tabs" role="tablist" aria-label="Response views" style="padding:8px 12px 6px;margin:0"><button type="button" class="tab active" role="tab" aria-selected="true" data-rtab="body">Response Body</button><button type="button" class="tab" role="tab" aria-selected="false" data-rtab="hdrs">Headers</button><button type="button" class="tab" role="tab" aria-selected="false" data-rtab="curl">cURL</button></div>' +
+        '<pre class="resp-pre resp-body-out" role="tabpanel"></pre>' +
+        '<pre class="resp-pre resp-hdrs-out" role="tabpanel" style="display:none"></pre>' +
+        '<pre class="resp-pre resp-curl-out" role="tabpanel" style="display:none"></pre></div>';
+
+      const resps = op.responses || {};
+      const rKeys = Object.keys(resps);
+      if (rKeys.length) {
+        html += '<div class="sub-h">Documented Responses</div><table><thead><tr><th>Status</th><th>Description</th><th>Schema</th></tr></thead><tbody>';
+        rKeys.forEach(code => {
+          const r = resps[code];
+          let schLabel = '-';
+          const appJson = r.content && r.content['application/json'] && r.content['application/json'].schema;
+"""
+}
+
+## Returns the OpenAPI operation card rendering script (part 2).
+## @returns HTML/CSS/JS asset fragment string.
+func openApiDocsScriptRenderB() -> str {
+    return """          if (appJson && appJson.$ref) schLabel = appJson.$ref.replace('#/components/schemas/', '');
+          else if (appJson && appJson.type === 'array' && appJson.items && appJson.items.$ref) schLabel = appJson.items.$ref.replace('#/components/schemas/', '') + '[]';
+          html += '<tr><td class="mono"><strong>' + esc(code) + '</strong></td><td>' + esc(r.description || '') + '</td><td class="mono">' + esc(schLabel) + '</td></tr>';
+        });
+        html += '</tbody></table>';
+      }
+
+      body.innerHTML = html;
+      card.appendChild(body);
+
+      const respBox = body.querySelector('.resp-box');
+      const rBody = body.querySelector('.resp-body-out');
+      const rHdrs = body.querySelector('.resp-hdrs-out');
+      const rCurl = body.querySelector('.resp-curl-out');
+      const rTabsWrap = body.querySelector('.resp-tabs');
+      let activeRespTab = 'body';
+      let lastRawBody = '';
+      body.querySelectorAll('[data-rtab]').forEach(tb => {
+        tb.onclick = () => {
+          activeRespTab = tb.dataset.rtab;
+          body.querySelectorAll('[data-rtab]').forEach(x => {
+            x.classList.remove('active');
+            x.setAttribute('aria-selected', 'false');
+          });
+          tb.classList.add('active');
+          tb.setAttribute('aria-selected', 'true');
+          rBody.style.display = activeRespTab === 'body' ? 'block' : 'none';
+          rHdrs.style.display = activeRespTab === 'hdrs' ? 'block' : 'none';
+          rCurl.style.display = activeRespTab === 'curl' ? 'block' : 'none';
+        };
+      });
+      if (rTabsWrap) bindTabListKeys(rTabsWrap, '[data-rtab]');
+
+      const reqTa = body.querySelector('.req-body');
+      const reqErr = body.querySelector('.req-err');
+      const fmtBtn = body.querySelector('.fmt-json-btn');
+      const rstBtn = body.querySelector('.reset-json-btn');
+      if (fmtBtn && reqTa) {
+        fmtBtn.onclick = () => {
+          try {
+            reqTa.value = JSON.stringify(JSON.parse(reqTa.value), null, 2);
+            if (reqErr) reqErr.textContent = '';
+            announce('Formatted JSON request body');
+          } catch (e) {
+            if (reqErr) reqErr.textContent = 'Invalid JSON: ' + e.message;
+          }
+        };
+      }
+      if (rstBtn && reqTa) {
+        rstBtn.onclick = () => {
+          reqTa.value = defaultBodyStr;
+          if (reqErr) reqErr.textContent = '';
+          announce('Reset request body to schema example');
+        };
+      }
+
+      const oaBtn = body.querySelector('.open-auth-btn');
+      if (oaBtn) oaBtn.onclick = () => {
+        const ap = document.getElementById('auth-panel');
+        ap.classList.add('open');
+        document.getElementById('auth-toggle').setAttribute('aria-expanded', 'true');
+        ap.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      };
+
+      const copyRespBtn = body.querySelector('.copy-resp-btn');
+      if (copyRespBtn) {
+        copyRespBtn.onclick = async () => {
+          const textToCopy = activeRespTab === 'body' ? (lastRawBody || rBody.textContent) : (activeRespTab === 'hdrs' ? rHdrs.textContent : rCurl.textContent);
+          await copyTextSafe(textToCopy);
+          copyRespBtn.textContent = 'Copied';
+          announce('Copied response to clipboard');
+          setTimeout(() => { copyRespBtn.textContent = 'Copy Response'; }, 1200);
+        };
+      }
+
+      body.querySelector('.curl-btn').onclick = async () => {
+        const spec = buildRequestSpec(card, method, path);
+        rCurl.textContent = spec.curl;
+        await copyTextSafe(spec.curl);
+        const cb = body.querySelector('.curl-btn');
+        cb.textContent = 'Copied';
+        announce('Copied cURL command to clipboard');
+        setTimeout(() => { cb.textContent = 'Copy cURL'; }, 1200);
+      };
+
+      let activeAbort = null;
+      const sendBtn = body.querySelector('.send-btn');
+      const cancelBtn = body.querySelector('.cancel-btn');
+      cancelBtn.onclick = () => { if (activeAbort) activeAbort.abort(); };
+
+      const executeRequest = async () => {
+        if (reqTa && method !== 'GET' && method !== 'HEAD' && reqTa.value.trim() !== '') {
+          try {
+            JSON.parse(reqTa.value);
+            if (reqErr) reqErr.textContent = '';
+          } catch (e) {
+            if (reqErr) reqErr.textContent = 'Invalid JSON: ' + e.message;
+            reqTa.focus();
+            return;
+          }
+        }
+        const spec = buildRequestSpec(card, method, path);
+        const stEl = body.querySelector('.resp-status');
+        const ridEl = body.querySelector('.resp-rid');
+        const tmEl = body.querySelector('.resp-timing');
+        respBox.classList.add('show');
+        respBox.setAttribute('aria-busy', 'true');
+        sendBtn.disabled = true;
+        cancelBtn.style.display = 'inline-flex';
+        if (ridEl) { ridEl.style.display = 'none'; ridEl.textContent = ''; }
+"""
+}
+
+## Returns the Try-It-Out live request execution and JSON formatting script (part 1).
+## @returns HTML/CSS/JS asset fragment string.
+func openApiDocsScriptTryOutA() -> str {
+    return """        rCurl.textContent = spec.curl;
+        stEl.innerHTML = '<span class="pill">Sending...</span>';
+        announce('Sending ' + method + ' ' + spec.urlPath);
+        const t0 = performance.now();
+        activeAbort = typeof AbortController !== 'undefined' ? new AbortController() : null;
+        try {
+          const opts = { method, headers: spec.hdrs };
+          if (spec.body !== null) opts.body = spec.body;
+          if (activeAbort) opts.signal = activeAbort.signal;
+          const res = await fetch(spec.urlPath, opts);
+          const ms = (performance.now() - t0).toFixed(1);
+          const txt = await res.text();
+          lastRawBody = txt;
+          const cls = res.status < 300 ? 'ok' : (res.status < 500 ? 'warn' : 'err');
+          stEl.innerHTML = '<span class="pill ' + cls + '">HTTP ' + res.status + ' ' + esc(res.statusText || '') + '</span>';
+          tmEl.textContent = ms + ' ms  ' + txt.length + ' B';
+          const ridVal = res.headers.get('x-request-id');
+          if (ridVal && ridEl) {
+            ridEl.textContent = 'rid: ' + ridVal;
+            ridEl.style.display = 'inline-flex';
+          }
+          let hdrTxt = '';
+          const nl = String.fromCharCode(10);
+          res.headers.forEach((v, k) => { hdrTxt += k + ': ' + v + nl; });
+          rHdrs.textContent = hdrTxt || '(no headers)';
+          try { rBody.innerHTML = hlJson(JSON.parse(txt)); }
+          catch { rBody.textContent = txt; }
+          announce('HTTP ' + res.status + ' received in ' + ms + ' milliseconds');
+        } catch (err) {
+          const aborted = err && err.name === 'AbortError';
+          stEl.innerHTML = '<span class="pill err">' + (aborted ? 'Cancelled' : 'Network Error') + '</span>';
+          tmEl.textContent = '';
+          lastRawBody = String(err);
+          rBody.textContent = lastRawBody;
+          announce(aborted ? 'Request cancelled' : 'Network error occurred');
+        } finally {
+          respBox.setAttribute('aria-busy', 'false');
+          sendBtn.disabled = false;
+          cancelBtn.style.display = 'none';
+          activeAbort = null;
+        }
+      };
+      sendBtn.onclick = executeRequest;
+
+      body.querySelectorAll('input, textarea').forEach(inp => {
+        inp.addEventListener('keydown', e => {
+          if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') {
+            e.preventDefault();
+            executeRequest();
+          }
+        });
+      });
+
+      root.appendChild(card);
+      if (!firstCard) firstCard = card;
+    });
+    nav.appendChild(ng);
+  });
+
+  if (firstCard && !q) {
+    firstCard.classList.add('open');
+    const fhd = firstCard.querySelector('.op-head');
+    if (fhd) fhd.setAttribute('aria-expanded', 'true');
+  }
+
+  const schemas = (s.components && s.components.schemas) || {};
+  const sKeys = Object.keys(schemas).filter(k => !q || k.toLowerCase().includes(q));
+  const fStatus = document.getElementById('filter-status');
+  if (fStatus) {
+    fStatus.textContent = q ? (totalOps + ' endpoint(s), ' + sKeys.length + ' schema(s) matching "' + filterText.trim() + '"') : (totalOps + ' endpoint(s), ' + sKeys.length + ' schema(s)');
+  }
+  if (sKeys.length) {
+    const sNav = document.createElement('div');
+    sNav.className = 'nav-group';
+    sNav.innerHTML = '<div class="nav-title">Schemas</div>';
+    sKeys.forEach(name => {
+      const sch = schemas[name];
+      const sid = 'schema-' + name.replace(/[^a-zA-Z0-9_-]/g, '_');
+      const sBodyId = sid + '-body';
+      const sb = document.createElement('button');
+      sb.type = 'button';
+      sb.className = 'nav-item mono';
+      sb.textContent = name;
+      sb.onclick = () => {
+        const el = document.getElementById(sid);
+        if (el) {
+          el.classList.add('open');
+          const sh = el.querySelector('.schema-head');
+          if (sh) sh.setAttribute('aria-expanded', 'true');
+          el.scrollIntoView({ behavior: 'smooth', block: 'start' });
+          if (sh) sh.focus({ preventScroll: true });
+        }
+      };
+      sNav.appendChild(sb);
+
+      const sc = document.createElement('div');
+      sc.className = 'schema-card';
+      sc.id = sid;
+      const reqSet = new Set(sch.required || []);
+      let rows = '';
+      Object.entries(sch.properties || {}).forEach(([pk, pv]) => {
+        rows += '<tr><td class="mono"><strong>' + esc(pk) + '</strong>' + (reqSet.has(pk) ? '<span class="req">*</span>' : '') + '</td>' +
+          '<td class="mono">' + esc(pv.type || 'any') + (pv.format ? ' (' + esc(pv.format) + ')' : '') + '</td>' +
+          '<td>' + esc(pv.description || '') + '</td>' +
+          '<td class="mono">' + (pv.example !== undefined ? esc(JSON.stringify(pv.example)) : '-') + '</td></tr>';
+      });
+      sc.innerHTML = '<button type="button" class="schema-head" aria-expanded="false" aria-controls="' + sBodyId + '"><strong class="mono">' + esc(name) + '</strong><span class="note">' + esc(sch.description || '') + '</span></button>' +
+        '<div id="' + sBodyId + '" class="schema-body"><table><thead><tr><th>Field</th><th>Type</th><th>Description</th><th>Example</th></tr></thead><tbody>' + rows + '</tbody></table>' +
+        '<pre class="resp-pre" style="border:1px solid var(--ln);border-radius:6px">' + hlJson(sch) + '</pre></div>';
+      const sHead = sc.querySelector('.schema-head');
+"""
+}
+
+## Returns the Try-It-Out keyboard shortcuts, filter, and bootstrap script (part 2).
+## @returns HTML/CSS/JS asset fragment string.
+func openApiDocsScriptTryOutB() -> str {
+    return """      sHead.onclick = () => {
+        const opened = sc.classList.toggle('open');
+        sHead.setAttribute('aria-expanded', opened ? 'true' : 'false');
+      };
+      sRoot.appendChild(sc);
+    });
+    nav.appendChild(sNav);
+  }
+}
+
+document.getElementById('auth-toggle').onclick = () => {
+  const ap = document.getElementById('auth-panel');
+  const open = ap.classList.toggle('open');
+  document.getElementById('auth-toggle').setAttribute('aria-expanded', open ? 'true' : 'false');
+};
+document.querySelectorAll('[data-auth-tab]').forEach(tb => {
+  tb.onclick = () => {
+    document.querySelectorAll('[data-auth-tab]').forEach(x => {
+      x.classList.remove('active');
+      x.setAttribute('aria-selected', 'false');
+    });
+    tb.classList.add('active');
+    tb.setAttribute('aria-selected', 'true');
+    document.getElementById('auth-pane-oauth').style.display = tb.dataset.authTab === 'oauth' ? 'block' : 'none';
+    document.getElementById('auth-pane-bearer').style.display = tb.dataset.authTab === 'bearer' ? 'block' : 'none';
+  };
+});
+bindTabListKeys(document.getElementById('auth-panel'), '[data-auth-tab]');
+document.getElementById('bearer-apply').onclick = () => { setToken(document.getElementById('bearer-input').value); announce('Bearer token applied'); };
+document.getElementById('auth-clear-1').onclick = () => { setToken(''); announce('Authorization token cleared'); };
+document.getElementById('auth-clear-2').onclick = () => { setToken(''); announce('Authorization token cleared'); };
+document.addEventListener('keydown', e => {
+  if (e.key === '/' && !e.ctrlKey && !e.metaKey && !e.altKey) {
+    const tag = e.target && e.target.tagName ? e.target.tagName.toLowerCase() : '';
+    if (tag !== 'input' && tag !== 'textarea' && tag !== 'select') {
+      e.preventDefault();
+      document.getElementById('filter').focus();
+    }
+  } else if (e.key === 'Escape') {
+    const ap = document.getElementById('auth-panel');
+    if (ap.classList.contains('open')) {
+      ap.classList.remove('open');
+      document.getElementById('auth-toggle').setAttribute('aria-expanded', 'false');
+    } else if (document.activeElement && document.activeElement.id === 'filter' && document.activeElement.value) {
+      document.activeElement.value = '';
+      if (SPEC) renderSpec(SPEC, '');
+    }
+  }
+});
+document.getElementById('oa-fetch').onclick = async () => {
+  const msg = document.getElementById('oa-msg');
+  msg.textContent = 'Requesting token...';
+  try {
+    const form = new URLSearchParams({
+      grant_type: 'client_credentials',
+      client_id: document.getElementById('oa-cid').value,
+      client_secret: document.getElementById('oa-csec').value,
+      scope: document.getElementById('oa-scope').value
+    });
+    const res = await fetch(document.getElementById('oa-url').value || '/oauth/token', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+      body: form.toString()
+    });
+    const data = await res.json();
+    if (res.ok && data.access_token) {
+      setToken(data.access_token);
+      msg.textContent = 'Acquired JWT (' + (data.expires_in || 3600) + 's)';
+    } else {
+      msg.textContent = 'Error: ' + (data.error_description || data.error || res.status);
+    }
+  } catch (e) { msg.textContent = String(e); }
+};
+document.getElementById('theme-toggle').onclick = () => {
+  const cur = document.documentElement.getAttribute('data-theme');
+  const next = cur === 'dark' ? 'light' : (cur === 'light' ? 'dark' : (window.matchMedia('(prefers-color-scheme: dark)').matches ? 'light' : 'dark'));
+  document.documentElement.setAttribute('data-theme', next);
+  localStorage.setItem('uplift_docs_theme', next);
+};
+const savedTheme = localStorage.getItem('uplift_docs_theme');
+if (savedTheme) document.documentElement.setAttribute('data-theme', savedTheme);
+document.getElementById('filter').addEventListener('input', e => { if (SPEC) renderSpec(SPEC, e.target.value); });
+
+updateAuthUi();
+fetch(SPEC_URL).then(r => r.json()).then(s => {
+  SPEC = s;
+  document.getElementById('api-title').textContent = (s.info && s.info.title) || 'uplift API';
+  document.getElementById('api-ver').textContent = 'v' + ((s.info && s.info.version) || '0.1.0');
+  document.getElementById('oa-ver').textContent = 'OpenAPI ' + (s.openapi || '3.1.0');
+  document.getElementById('api-desc').textContent = (s.info && s.info.description) || '';
+  document.getElementById('api-server').textContent = (s.servers && s.servers[0] && s.servers[0].url) || window.location.origin;
+  renderSpec(s, '');
+});
+</script>
+</body>
+</html>"""
+}
+
+## Renders the complete self-contained interactive OpenAPI 3.1.0 explorer HTML page pointing at `specPath`.
+## @param specPath URL path serving the OpenAPI JSON document (defaults to `/openapi.json`).
+## @returns Complete HTML document string.
+func renderOpenApiDocsHtml(specPath: str) -> str {
+    sp = specPath
+    if sp == "" { sp = "/openapi.json" }
+    raw = openApiDocsHeadCss() + openApiDocsLayoutBody() + openApiDocsScriptHelpers() + openApiDocsScriptRenderA() + openApiDocsScriptRenderB() + openApiDocsScriptTryOutA() + openApiDocsScriptTryOutB()
+    return raw.replace("__UPLIFT_SPEC_PATH__", sp)
+}

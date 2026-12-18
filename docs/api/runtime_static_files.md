@@ -200,13 +200,27 @@ Supports `bytes=start-end`, open-ended `bytes=start-`, and suffix `bytes=-length
 
 **Returns:** `ByteRangeResult` describing full `200`, partial `206`, or unsatisfiable `416` framing.
 
+### `hasUnsafePathChars`
+
+```up
+func hasUnsafePathChars(p: str) -> bool
+```
+
+Checks whether a candidate path contains NUL bytes, control chars, backslashes, or `..` traversal segments.
+
+| Parameter | Description |
+| --- | --- |
+| `p` | Candidate path string. |
+
+**Returns:** True if unsafe traversal/control characters are present.
+
 ### `sanitizeStaticPath`
 
 ```up
 func sanitizeStaticPath(rootDir: str, relPath: str) -> str
 ```
 
-Sanitizes an untrusted URL sub-path against `rootDir`, rejecting directory traversal (`..`, backslashes, or null bytes).
+Sanitizes an untrusted URL sub-path against `rootDir`, rejecting raw, percent-encoded (`%2e%2e%2f`, `%5c`, `%00`), and double-encoded directory traversal.
 
 | Parameter | Description |
 | --- | --- |
