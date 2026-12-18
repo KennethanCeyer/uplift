@@ -69,6 +69,9 @@ Parsed HTTP/1.1 request carrying metadata, headers, query parameters, path param
 | `hasRange` | `hasRange: bool` |
 | `rangeStart` | `rangeStart: int` |
 | `rangeEnd` | `rangeEnd: int` |
+| `rangeIsSuffix` | `rangeIsSuffix: bool` |
+| `rangeInvalid` | `rangeInvalid: bool` |
+| `payloadTooLarge` | `payloadTooLarge: bool` |
 | `requestId` | `requestId: str` |
 | `cancelHandle` | `cancelHandle: int` |
 
@@ -195,18 +198,33 @@ Parses an HTTP query string (`a=1&b=hello%20world`) into a decoded key-value map
 
 **Returns:** Map of decoded query keys to decoded values.
 
+### `parseStrictNonNegInt`
+
+```up
+func parseStrictNonNegInt(raw: str) -> int
+```
+
+Parses an ASCII decimal string containing only digits `0`..`9` into a non-negative integer.
+
+| Parameter | Description |
+| --- | --- |
+| `raw` | Input digit string. |
+
+**Returns:** Non-negative integer value, or `-1` when empty or containing non-digit bytes.
+
 ### `parseRangeHeader`
 
 ```up
 func parseRangeHeader(val: str, req: HttpRequest)
 ```
 
-Parses a single-range HTTP `Range: bytes=start-end` header value.
+Parses an RFC 9110 HTTP `Range: bytes=...` header supporting `start-end`, open-ended `start-`, and suffix `-length` forms.
+Marks `req.rangeInvalid = true` for syntactically invalid byte ranges so static handlers return `416 Range Not Satisfiable`.
 
 | Parameter | Description |
 | --- | --- |
 | `val` | Raw Range header string. |
-| `req` | Request object to populate with `hasRange`, `rangeStart`, and `rangeEnd`. |
+| `req` | Request object to populate with `hasRange`, `rangeStart`, `rangeEnd`, `rangeIsSuffix`, and `rangeInvalid`. |
 
 ### `decodeChunkedBody`
 

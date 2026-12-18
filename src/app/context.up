@@ -3,7 +3,7 @@
 import json
 import net
 import HttpRequest from protocol.http_parser
-import HttpResponse from protocol.http_codec
+import HttpResponse, ProblemDetails from protocol.http_codec
 import CookieOptions, MultipartForm, MultipartPart, BasicCredentials, parseCookieHeader, formatSetCookie, signCookieValue, verifySignedCookieValue, parseFormUrlEncoded, parseMultipartForm, decodeBasicAuth, acceptsMediaType from protocol.form
 import resolveClientIp, resolveScheme, resolveHost from middleware.web_security
 import SseEvent, sseEventGenerator, pumpSseSideStream, sseRetryFrame, sseCloseResponseHeaders from protocol.sse
@@ -323,49 +323,109 @@ class Context {
         return this
     }
 
-    ## Sets an RFC 9457 Problem Details (`application/problem+json`) structured error response.
+    ## Sets an RFC 7807 / RFC 9457 Problem Details (`application/problem+json`) structured error response.
+    ## Automatically populates `instance` with the request path and includes `requestId` when `X-Request-Id` is active.
     ## @param statusCode HTTP error status code.
     ## @param title Short human-readable summary of the problem type.
     ## @param detail Specific explanation for this occurrence.
     ## @returns This `Context` for fluent chaining.
     func problem(statusCode: int, title: str, detail: str) -> Context {
-        p = json.object()
-        p.setStr("type", "about:blank")
-        p.setStr("title", title)
-        p.setInt("status", statusCode)
-        p.setStr("detail", detail)
-        p.setStr("instance", this.req.path)
-        this.res.status(statusCode).contentType("application/problem+json; charset=utf-8")
-        this.res.body = p.stringify()
+        pd = ProblemDetails(statusCode, title, detail).withInstance(this.req.path)
+        if this.req.requestId != "" {
+            pd.withRequestId(this.req.requestId)
+        }
+        this.res.problemDetails(pd)
         return this
     }
 
-    ## Sets a `400 Bad Request` RFC 9457 problem response.
+    ## Sets an RFC 7807 / RFC 9457 Problem Details response with an explicit `type` URI.
+    ## @param statusCode HTTP error status code.
+    ## @param typeUri Problem type URI reference.
+    ## @param title Short human-readable summary of the problem type.
+    ## @param detail Specific explanation for this occurrence.
+    ## @returns This `Context` for fluent chaining.
+    func problemWithType(statusCode: int, typeUri: str, title: str, detail: str) -> Context {
+        pd = ProblemDetails(statusCode, title, detail).withType(typeUri).withInstance(this.req.path)
+        if this.req.requestId != "" {
+            pd.withRequestId(this.req.requestId)
+        }
+        this.res.problemDetails(pd)
+        return this
+    }
+
+    ## Sets a `400 Bad Request` RFC 7807 problem response.
     ## @param detail Error detail explanation.
     ## @returns This `Context` for fluent chaining.
     func badRequest(detail: str) -> Context {
         return this.problem(400, "Bad Request", detail)
     }
 
-    ## Sets a `401 Unauthorized` RFC 9457 problem response.
+    ## Sets a `401 Unauthorized` RFC 7807 problem response.
     ## @param detail Error detail explanation.
     ## @returns This `Context` for fluent chaining.
     func unauthorized(detail: str) -> Context {
         return this.problem(401, "Unauthorized", detail)
     }
 
-    ## Sets a `403 Forbidden` RFC 9457 problem response.
+    ## Sets a `403 Forbidden` RFC 7807 problem response.
     ## @param detail Error detail explanation.
     ## @returns This `Context` for fluent chaining.
     func forbidden(detail: str) -> Context {
         return this.problem(403, "Forbidden", detail)
     }
 
-    ## Sets a `404 Not Found` RFC 9457 problem response.
+    ## Sets a `404 Not Found` RFC 7807 problem response.
     ## @param detail Error detail explanation.
     ## @returns This `Context` for fluent chaining.
     func notFound(detail: str) -> Context {
         return this.problem(404, "Not Found", detail)
+    }
+
+    ## Sets a `409 Conflict` RFC 7807 problem response.
+    ## @param detail Error detail explanation.
+    ## @returns This `Context` for fluent chaining.
+    func conflict(detail: str) -> Context {
+        return this.problem(409, "Conflict", detail)
+    }
+
+    ## Sets a `413 Payload Too Large` RFC 7807 problem response.
+    ## @param detail Error detail explanation.
+    ## @returns This `Context` for fluent chaining.
+    func payloadTooLarge(detail: str) -> Context {
+        return this.problem(413, "Payload Too Large", detail)
+    }
+
+    ## Sets a `422 Unprocessable Entity` RFC 7807 problem response.
+    ## @param detail Validation error detail explanation.
+    ## @returns This `Context` for fluent chaining.
+    func unprocessable(detail: str) -> Context {
+        return this.problem(422, "Unprocessable Entity", detail)
+    }
+
+    ## Sets a `429 Too Many Requests` RFC 7807 problem response.
+    ## @param detail Rate limit explanation.
+    ## @returns This `Context` for fluent chaining.
+    func tooManyRequests(detail: str) -> Context {
+        return this.problem(429, "Too Many Requests", detail)
+    }
+
+    ## Sets a `500 Internal Server Error` RFC 7807 problem response.
+    ## @param detail Error detail explanation.
+    ## @returns This `Context` for fluent chaining.
+    func internalError(detail: str) -> Context {
+        return this.problem(500, "Internal Server Error", detail)
+    }
+
+    ## Aborts remaining middleware and handlers with an RFC 7807 `application/problem+json` response.
+    ## @param statusCode HTTP error status code.
+    ## @param title Short human-readable summary of the problem type.
+    ## @param detail Specific explanation for this occurrence.
+    ## @returns This `Context` for fluent chaining.
+    func abortProblem(statusCode: int, title: str, detail: str) -> Context {
+        this.aborted = true
+        this.keepAlive = false
+        this.res.setKeepAlive(false)
+        return this.problem(statusCode, title, detail)
     }
 
     ## Sets a `text/plain` response payload.

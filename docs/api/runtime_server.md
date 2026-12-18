@@ -26,6 +26,7 @@ High-level multi-worker web and socket server orchestrator built on upflow, SO_R
 | `reqCountHandle` | `reqCountHandle: int` |
 | `activeConnHandle` | `activeConnHandle: int` |
 | `cancelCountHandle` | `cancelCountHandle: int` |
+| `drainingHandle` | `drainingHandle: int` |
 | `wakeFds` | `wakeFds: List<int>` |
 | `started` | `started: bool` |
 
@@ -71,6 +72,7 @@ func stopGraceful(graceMs: int, reason: str) -> bool
 ```
 
 Waits up to `graceMs` milliseconds for active client connections to finish cleanly before triggering cooperative shutdown.
+Stops accepting new connections immediately via the draining flag so in-flight requests can drain deterministically.
 
 | Parameter | Description |
 | --- | --- |

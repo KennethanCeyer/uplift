@@ -49,9 +49,12 @@ Standard HTTP response status codes with symbolic names.
 | `NotFound` | `NotFound = 404` |
 | `MethodNotAllowed` | `MethodNotAllowed = 405` |
 | `RequestTimeout` | `RequestTimeout = 408` |
+| `Conflict` | `Conflict = 409` |
 | `PayloadTooLarge` | `PayloadTooLarge = 413` |
 | `RangeNotSatisfiable` | `RangeNotSatisfiable = 416` |
+| `UnprocessableEntity` | `UnprocessableEntity = 422` |
 | `TooManyRequests` | `TooManyRequests = 429` |
+| `RequestHeaderFieldsTooLarge` | `RequestHeaderFieldsTooLarge = 431` |
 | `ClientClosedRequest` | `ClientClosedRequest = 499` |
 | `InternalServerError` | `InternalServerError = 500` |
 | `NotImplemented` | `NotImplemented = 501` |

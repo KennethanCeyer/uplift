@@ -375,6 +375,34 @@ Admits a newly accepted/popped client socket into the worker loop, performing an
 
 **Returns:** Number of requests completed inline during admission.
 
+### `runWorkerCoreFull`
+
+```up
+func runWorkerCoreFull(workerId: int, listenFd: int, fdqHandle: int, wakeFd: int, modeVal: int, maxBodyBytes: int, keepAliveMs: int, requestTimeoutMs: int, staticRoot: str, cancelHandle: int, reqCountHandle: int, activeConnHandle: int, cancelCountHandle: int, sleepAtomHandle: int, drainingHandle: int) -> int
+```
+
+Core single-threaded asyncio worker reactor supporting direct `listenFd`, lock-free `fdqHandle` handoff, Slowloris header/body timeout (`408`), payload limit (`413`), and graceful in-flight draining.
+
+| Parameter | Description |
+| --- | --- |
+| `workerId` | Zero-based worker index. |
+| `listenFd` | Non-blocking TCP listening socket descriptor, or `-1` when receiving fds from `fdqHandle`. |
+| `fdqHandle` | Lock-free fd handoff queue handle from `asyncio.fdqNew`, or `0` when accepting directly. |
+| `wakeFd` | Eventfd wakeup descriptor for instant connection handoff and shutdown notification, or `-1`. |
+| `modeVal` | Numeric TransportMode (`0`=HTTP, `1`=TCP Echo, `2`=WebSocket). |
+| `maxBodyBytes` | Maximum HTTP request payload size in bytes. |
+| `keepAliveMs` | Idle keep-alive timeout in milliseconds. |
+| `requestTimeoutMs` | Slowloris HTTP header/body completion timeout in milliseconds (`<= 0` disables). |
+| `staticRoot` | Static files directory path, or empty string. |
+| `cancelHandle` | Shared Sendable cancellation token handle. |
+| `reqCountHandle` | Shared Sendable atomic request counter handle. |
+| `activeConnHandle` | Shared Sendable atomic active-connection gauge handle. |
+| `cancelCountHandle` | Shared Sendable atomic cancelled-request counter handle. |
+| `sleepAtomHandle` | Optional Sendable atomic handle set to `1` while parked in `loopWait`, or `0`. |
+| `drainingHandle` | Shared atomic draining flag (`1` stops accepting new sockets while draining in-flight requests), or `0`. |
+
+**Returns:** Total requests/messages processed by this worker.
+
 ### `runWorkerCoreEx`
 
 ```up
@@ -522,6 +550,34 @@ Launches a dedicated SO_REUSEPORT listener on `host:port` inside an upflow worke
 | `activeConnHandle` | Shared atomic active-connections handle. |
 | `cancelCountHandle` | Shared atomic cancelled-requests handle. |
 | `wakeFd` | Shared wakeup eventfd handle, or `-1`. |
+
+**Returns:** Total requests processed by this worker thread.
+
+### `runReusePortWorkerFull`
+
+```up
+func runReusePortWorkerFull(workerId: int, host: str, port: int, backlog: int, modeVal: int, maxBodyBytes: int, keepAliveMs: int, requestTimeoutMs: int, staticRoot: str, cancelHandle: int, reqCountHandle: int, activeConnHandle: int, cancelCountHandle: int, wakeFd: int, drainingHandle: int) -> int
+```
+
+Launches a dedicated SO_REUSEPORT worker loop with explicit Slowloris request timeout and graceful draining handle.
+
+| Parameter | Description |
+| --- | --- |
+| `workerId` | Zero-based worker index. |
+| `host` | Bind IPv4 address. |
+| `port` | Bound TCP port number. |
+| `backlog` | Socket listen backlog size. |
+| `modeVal` | TransportMode integer value. |
+| `maxBodyBytes` | Maximum permitted HTTP payload bytes. |
+| `keepAliveMs` | Idle keep-alive timeout in milliseconds. |
+| `requestTimeoutMs` | Slowloris HTTP header/body completion timeout in milliseconds. |
+| `staticRoot` | Static file serving root directory. |
+| `cancelHandle` | Shared cancellation token handle. |
+| `reqCountHandle` | Shared atomic total-requests handle. |
+| `activeConnHandle` | Shared atomic active-connections handle. |
+| `cancelCountHandle` | Shared atomic cancelled-requests handle. |
+| `wakeFd` | Shared wakeup eventfd handle, or `-1`. |
+| `drainingHandle` | Shared atomic draining flag handle, or `0`. |
 
 **Returns:** Total requests processed by this worker thread.
 

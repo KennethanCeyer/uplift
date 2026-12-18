@@ -132,7 +132,7 @@ func main() {
 
         cliOpt = tlsConnect("127.0.0.1", port, ["http/1.1"], false, certPath)
         if cliOpt != nil {
-            with cliOpt.expect("tls") as cli {
+            with cliOpt as cli {
                 print("Negotiated:", cli.tlsVersion(), "ALPN:", cli.alpnProtocol(), "Cipher:", cli.cipherName(), "Verified:", cli.peerVerified())
                 cli.writeAll("GET /api/status HTTP/1.1\r\nHost: localhost\r\nOrigin: https://app.example.com\r\nConnection: close\r\n\r\n")
                 resp = ""

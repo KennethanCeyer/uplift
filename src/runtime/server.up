@@ -8,7 +8,7 @@ import os
 import signal
 import time
 import ServerConfig, ServerStats, TransportMode from core.types
-import runAsyncWorkerLoop, runQueuedWorkerLoop, runQueuedWorkerLoopEx, runReusePortWorker from runtime.event_loop
+import runAsyncWorkerLoop, runQueuedWorkerLoop, runQueuedWorkerLoopEx, runReusePortWorker, runWorkerCoreFull, runReusePortWorkerFull from runtime.event_loop
 
 ## High-level multi-worker web and socket server orchestrator built on upflow, SO_REUSEPORT, and asyncio.
 class UpliftServer {
@@ -20,6 +20,7 @@ class UpliftServer {
     reqCountHandle: int
     activeConnHandle: int
     cancelCountHandle: int
+    drainingHandle: int
     wakeFds: List<int>
     started: bool
 
@@ -38,6 +39,7 @@ class UpliftServer {
         this.reqCountHandle = atomic.new(0)
         this.activeConnHandle = atomic.new(0)
         this.cancelCountHandle = atomic.new(0)
+        this.drainingHandle = atomic.new(0)
         this.wakeFds = List<int>()
         this.started = false
     }
@@ -64,10 +66,14 @@ class UpliftServer {
     }
 
     ## Waits up to `graceMs` milliseconds for active client connections to finish cleanly before triggering cooperative shutdown.
+    ## Stops accepting new connections immediately via the draining flag so in-flight requests can drain deterministically.
     ## @param graceMs Maximum graceful drain wait duration in milliseconds.
     ## @param reason Diagnostic shutdown reason string.
     ## @returns True if all active connections drained before `graceMs`, false if forced after deadline.
     func stopGraceful(graceMs: int, reason: str) -> bool {
+        if this.drainingHandle != 0 {
+            atomic.store(this.drainingHandle, 1)
+        }
         deadlineMs = time.nowMs() + graceMs
         if graceMs > 0 {
             while atomic.load(this.activeConnHandle) > 0 {
@@ -113,7 +119,7 @@ class UpliftServer {
             wfd0 = asyncio.wakeNew()
             if wfd0 >= 0 { this.wakeFds.push(wfd0) }
             if watchSignals {
-                fSingle = up runAsyncWorkerLoop(0, this.primaryListenFd, wfd0, this.modeVal, this.config.maxBodyBytes, this.config.keepAliveTimeoutMs, this.config.staticRoot, this.cancelHandle, this.reqCountHandle, this.activeConnHandle, this.cancelCountHandle)
+                fSingle = up runWorkerCoreFull(0, this.primaryListenFd, 0, wfd0, this.modeVal, this.config.maxBodyBytes, this.config.keepAliveTimeoutMs, this.config.requestTimeoutMs, this.config.staticRoot, this.cancelHandle, this.reqCountHandle, this.activeConnHandle, this.cancelCountHandle, 0, this.drainingHandle)
                 while !fSingle.isDone() {
                     if signal.received(signal.sigInt()) || signal.received(signal.sigTerm()) {
                         this.stop("signal_shutdown")
@@ -124,7 +130,7 @@ class UpliftServer {
                 totalSingle = down fSingle
                 return totalSingle
             }
-            return runAsyncWorkerLoop(0, this.primaryListenFd, wfd0, this.modeVal, this.config.maxBodyBytes, this.config.keepAliveTimeoutMs, this.config.staticRoot, this.cancelHandle, this.reqCountHandle, this.activeConnHandle, this.cancelCountHandle)
+            return runWorkerCoreFull(0, this.primaryListenFd, 0, wfd0, this.modeVal, this.config.maxBodyBytes, this.config.keepAliveTimeoutMs, this.config.requestTimeoutMs, this.config.staticRoot, this.cancelHandle, this.reqCountHandle, this.activeConnHandle, this.cancelCountHandle, 0, this.drainingHandle)
         }
 
         # On Linux, multi-worker HTTP uses kernel SO_REUSEPORT parallel accept across wCount workers
@@ -134,12 +140,12 @@ class UpliftServer {
             flows = List<UpFlow<int>>()
             wfd0 = asyncio.wakeNew()
             if wfd0 >= 0 { this.wakeFds.push(wfd0) }
-            flows.push(up runAsyncWorkerLoop(0, this.primaryListenFd, wfd0, this.modeVal, this.config.maxBodyBytes, this.config.keepAliveTimeoutMs, this.config.staticRoot, this.cancelHandle, this.reqCountHandle, this.activeConnHandle, this.cancelCountHandle))
+            flows.push(up runWorkerCoreFull(0, this.primaryListenFd, 0, wfd0, this.modeVal, this.config.maxBodyBytes, this.config.keepAliveTimeoutMs, this.config.requestTimeoutMs, this.config.staticRoot, this.cancelHandle, this.reqCountHandle, this.activeConnHandle, this.cancelCountHandle, 0, this.drainingHandle))
             wi = 1
             while wi < wCount {
                 wfd = asyncio.wakeNew()
                 if wfd >= 0 { this.wakeFds.push(wfd) }
-                flows.push(up runReusePortWorker(wi, this.config.host, this.boundPort, this.config.backlog, this.modeVal, this.config.maxBodyBytes, this.config.keepAliveTimeoutMs, this.config.staticRoot, this.cancelHandle, this.reqCountHandle, this.activeConnHandle, this.cancelCountHandle, wfd))
+                flows.push(up runReusePortWorkerFull(wi, this.config.host, this.boundPort, this.config.backlog, this.modeVal, this.config.maxBodyBytes, this.config.keepAliveTimeoutMs, this.config.requestTimeoutMs, this.config.staticRoot, this.cancelHandle, this.reqCountHandle, this.activeConnHandle, this.cancelCountHandle, wfd, this.drainingHandle))
                 wi += 1
             }
             if watchSignals {
@@ -174,7 +180,7 @@ class UpliftServer {
             fdqs.push(fdq)
             wWakeFds.push(wfd)
             if wfd >= 0 { this.wakeFds.push(wfd) }
-            flows.push(up runQueuedWorkerLoop(wi, fdq, wfd, this.modeVal, this.config.maxBodyBytes, this.config.keepAliveTimeoutMs, this.config.staticRoot, this.cancelHandle, this.reqCountHandle, this.activeConnHandle, this.cancelCountHandle))
+            flows.push(up runWorkerCoreFull(wi, -1, fdq, wfd, this.modeVal, this.config.maxBodyBytes, this.config.keepAliveTimeoutMs, this.config.requestTimeoutMs, this.config.staticRoot, this.cancelHandle, this.reqCountHandle, this.activeConnHandle, this.cancelCountHandle, 0, this.drainingHandle))
         }
 
         accLoop = asyncio.loopNew(64)
@@ -194,6 +200,10 @@ class UpliftServer {
                         this.stop("signal_shutdown")
                         break
                     }
+                }
+                if this.drainingHandle != 0 && atomic.load(this.drainingHandle) != 0 {
+                    time.sleepMs(5)
+                    continue
                 }
                 nEv = asyncio.loopWait(accLoop, waitMs)
                 if nEv > 0 {
@@ -265,6 +275,10 @@ class UpliftServer {
             atomic.free(this.cancelCountHandle)
             this.cancelCountHandle = 0
         }
+        if this.drainingHandle != 0 {
+            atomic.free(this.drainingHandle)
+            this.drainingHandle = 0
+        }
     }
 
     ## Deterministic scope-exit destructor ensuring scalar server descriptors and atomic handles are reclaimed safely.
@@ -288,6 +302,10 @@ class UpliftServer {
         if this.cancelCountHandle != 0 {
             atomic.free(this.cancelCountHandle)
             this.cancelCountHandle = 0
+        }
+        if this.drainingHandle != 0 {
+            atomic.free(this.drainingHandle)
+            this.drainingHandle = 0
         }
     }
 

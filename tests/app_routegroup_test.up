@@ -211,6 +211,9 @@ func driveAppLiveClient(port: int, cancelHandle: int) -> int {
 
 test "in-process UpliftApp nested @routeGroup middleware inheritance and fluent AppGroup" {
     mock.resetAll()
+    inProcStDir = file.tempDir().replace("\\", "/") + "/uplift_inproc_static_test"
+    file.mkdirAll(inProcStDir)
+    file.writeAll(inProcStDir + "/file.txt", "INPROC_STATIC_OK")
     app = UpliftApp()
         .set("expectedToken", "k-123")
         .set("env", "test")
@@ -219,7 +222,7 @@ test "in-process UpliftApp nested @routeGroup middleware inheritance and fluent 
         .useSecurityHeaders()
         .useOpenApi("/openapi.json", "/docs")
         .openApiInfo("Fallback", "0.1.0", "Desc", "http://localhost")
-        .useStatic("/static", file.tempDir().replace("\\", "/"))
+        .useStatic("/static", inProcStDir)
 
     v2 = app.group("/v2").tag("v2").useMiddleware("require-token").rateLimit(50)
     items = v2.group("/items")
@@ -254,7 +257,10 @@ test "in-process UpliftApp nested @routeGroup middleware inheritance and fluent 
 
     # In-process SSE & static & OpenAPI & global rate limit
     assertEq(app.handle(TestRequest("GET", "/public/stream").toHttpRequest()).statusCode, 200)
-    assertEq(app.handle(TestRequest("GET", "/static/file.txt").toHttpRequest()).statusCode, 200)
+    rSt = app.handle(TestRequest("GET", "/static/file.txt").toHttpRequest())
+    assertEq(rSt.statusCode, 200)
+    assertEq(rSt.body, "INPROC_STATIC_OK")
+    assertEq(app.handle(TestRequest("GET", "/static/missing.txt").toHttpRequest()).statusCode, 404)
     assertEq(app.handle(TestRequest("GET", "/openapi.json").toHttpRequest()).statusCode, 200)
     assertEq(app.handle(TestRequest("GET", "/docs").toHttpRequest()).statusCode, 200)
 

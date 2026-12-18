@@ -433,7 +433,7 @@ export func PlaygroundPage({ initialPresetId, initialTab }) {
 
                             <div>
                                 <span className="sim-label">HTTP Response</span>
-                                <div className="resp-status-bar tnum">
+                                <div className="resp-status-bar tnum" role="status" aria-live="polite" aria-atomic="true">
                                     <span className={result.statusCode >= 400 ? "resp-status-code is-error" : "resp-status-code"}>
                                         HTTP/1.1 {result.statusCode} {result.statusText}
                                     </span>

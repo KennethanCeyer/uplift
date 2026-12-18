@@ -221,6 +221,111 @@ func drawRoutesScene(ctx, w, h, t, pal) {
         { label: "getOne(c)", sub: "O(1) invokeId" }
     ]
     const count = nodes.length
+
+    // Compact 2x2 responsive pipeline layout for narrow mobile viewports (<= 460px)
+    if w < 460 {
+        const mPad = 12
+        const colGap = 14
+        const rowGap = 14
+        const nodeW = Math.max(96, (w - mPad * 2 - colGap) * 0.5)
+        const nodeH = Math.min(46, Math.max(38, (h - 56 - rowGap) * 0.5))
+        const r1Y = 24
+        const r2Y = r1Y + nodeH + rowGap
+
+        ctx.font = "600 9.5px 'Roboto Mono', monospace"
+        ctx.fillStyle = pal.subtle
+        ctx.textAlign = "left"
+        ctx.fillText("PACKET TRACE", mPad, 14)
+        ctx.textAlign = "right"
+        ctx.fillText("0 ALLOC, 93 us", w - mPad, 14)
+
+        const pos = [
+            { x: mPad, y: r1Y },
+            { x: mPad + nodeW + colGap, y: r1Y },
+            { x: mPad + nodeW + colGap, y: r2Y },
+            { x: mPad, y: r2Y }
+        ]
+
+        // Connecting rails: 0 -> 1 -> 2 -> 3
+        ctx.strokeStyle = pal.border
+        ctx.lineWidth = 1.25
+        ctx.beginPath()
+        ctx.moveTo(pos[0].x + nodeW, pos[0].y + nodeH * 0.5)
+        ctx.lineTo(pos[1].x, pos[1].y + nodeH * 0.5)
+        ctx.moveTo(pos[1].x + nodeW * 0.5, pos[1].y + nodeH)
+        ctx.lineTo(pos[2].x + nodeW * 0.5, pos[2].y)
+        ctx.moveTo(pos[2].x, pos[2].y + nodeH * 0.5)
+        ctx.lineTo(pos[3].x + nodeW, pos[3].y + nodeH * 0.5)
+        ctx.stroke()
+
+        // Dashed unwind return rail: 3 -> 0
+        ctx.beginPath()
+        ctx.setLineDash([3, 3])
+        ctx.moveTo(pos[3].x + nodeW * 0.5, pos[3].y)
+        ctx.lineTo(pos[0].x + nodeW * 0.5, pos[0].y + nodeH)
+        ctx.stroke()
+        ctx.setLineDash([])
+
+        const cycle = (t * 0.34) % 1
+        const isUnwind = cycle >= 0.72
+        let activeNode = 0
+        let pktX = pos[0].x + nodeW * 0.5
+        let pktY = pos[0].y + nodeH * 0.5
+
+        if !isUnwind {
+            const seg = (cycle / 0.72) * 3
+            const sIdx = Math.min(2, Math.floor(seg))
+            const localF = seg - sIdx
+            activeNode = Math.min(3, Math.floor((cycle / 0.72) * 4))
+            const a = pos[sIdx]
+            const b = pos[sIdx + 1]
+            pktX = a.x + nodeW * 0.5 + (b.x - a.x) * localF
+            pktY = a.y + nodeH * 0.5 + (b.y - a.y) * localF
+        } else {
+            const u = (cycle - 0.72) / 0.28
+            activeNode = u < 0.5 ? 3 : 0
+            pktX = pos[3].x + nodeW * 0.5
+            pktY = pos[3].y - u * (pos[3].y - (pos[0].y + nodeH))
+        }
+
+        for (let i = 0; i < count; i = i + 1) {
+            const nx = pos[i].x
+            const ny = pos[i].y
+            const isLit = i === activeNode
+            drawRoundRect(ctx, nx, ny, nodeW, nodeH, 6)
+            ctx.fillStyle = isLit ? pal.fillSoft : pal.surface
+            ctx.fill()
+            ctx.strokeStyle = isLit ? pal.fg : pal.border
+            ctx.lineWidth = isLit ? 1.5 : 1
+            ctx.stroke()
+
+            ctx.beginPath()
+            ctx.arc(nx + nodeW - 9, ny + 10, isLit ? 2.8 : 1.8, 0, Math.PI * 2)
+            ctx.fillStyle = isLit ? pal.fg : pal.border
+            ctx.fill()
+
+            ctx.textAlign = "left"
+            ctx.font = "600 10.5px 'Roboto Mono', monospace"
+            ctx.fillStyle = isLit ? pal.fg : pal.muted
+            ctx.fillText(nodes[i].label, nx + 8, ny + 18)
+
+            ctx.font = "400 9.5px 'Roboto Mono', monospace"
+            ctx.fillStyle = pal.subtle
+            ctx.fillText(nodes[i].sub, nx + 8, ny + 33)
+        }
+
+        ctx.beginPath()
+        ctx.arc(pktX, pktY, 3.8, 0, Math.PI * 2)
+        ctx.fillStyle = pal.fg
+        ctx.fill()
+
+        ctx.textAlign = "center"
+        ctx.font = "500 9.5px 'Roboto Mono', monospace"
+        ctx.fillStyle = isUnwind ? pal.fg : pal.subtle
+        ctx.fillText(isUnwind ? "<- after() envelope, 200 OK" : "ingress -> handler -> unwind", w * 0.5, h - 8)
+        return
+    }
+
     const gap = Math.max(12, w * 0.028)
     const nodeW = Math.min(136, (w - padX * 2 - gap * (count - 1)) / count)
     const nodeH = Math.min(54, h * 0.42)
@@ -334,7 +439,8 @@ func drawOpenApiScene(ctx, w, h, t, pal, pulseNonce) {
     ctx.fillRect(0, 0, w, h)
 
     const pad = 12
-    const splitX = Math.max(118, w * 0.36)
+    const isCompact = w < 380
+    const splitX = isCompact ? Math.max(88, w * 0.34) : Math.max(118, w * 0.36)
 
     // Left: Wire pulse rail
     ctx.font = "600 9.5px 'Roboto Mono', monospace"
@@ -386,7 +492,7 @@ func drawOpenApiScene(ctx, w, h, t, pal, pulseNonce) {
     ctx.textAlign = "left"
     ctx.font = "600 9.5px 'Roboto Mono', monospace"
     ctx.fillStyle = pal.subtle
-    ctx.fillText("LATENCY DISTRIBUTION (us)", chartX, 14)
+    ctx.fillText(isCompact ? "LATENCY (us)" : "LATENCY DISTRIBUTION (us)", chartX, 14)
 
     ctx.strokeStyle = pal.grid
     ctx.beginPath()
@@ -394,7 +500,7 @@ func drawOpenApiScene(ctx, w, h, t, pal, pulseNonce) {
     ctx.lineTo(chartX + chartW, baseLine)
     ctx.stroke()
 
-    const bars = 24
+    const bars = isCompact ? 16 : 24
     const step = chartW / bars
     const bw = Math.max(2, step - 3)
     const tick = Math.floor(t * 2.5) + pulseNonce
@@ -412,6 +518,99 @@ func drawOpenApiScene(ctx, w, h, t, pal, pulseNonce) {
 func drawMultiStreamScene(ctx, w, h, t, pal) {
     ctx.fillStyle = pal.bg
     ctx.fillRect(0, 0, w, h)
+
+    // Dedicated stacked 3-lane mobile telemetry view when rendered unscaled on narrow viewports (< 680px)
+    if w < 680 {
+        const pad = 12
+        const laneH = (h - pad * 2) / 3
+        const labels = ["H2/H3 MUX", "WSHUB #lobby", "SSE REPLAY"]
+        const meta = ["4 streams", "3 peers", "id:39..42"]
+
+        for (let row = 0; row < 3; row = row + 1) {
+            const ry = pad + row * laneH
+            const midY = ry + laneH * 0.62
+
+            if row > 0 {
+                ctx.strokeStyle = pal.grid
+                ctx.lineWidth = 1
+                ctx.beginPath()
+                ctx.moveTo(pad, ry)
+                ctx.lineTo(w - pad, ry)
+                ctx.stroke()
+            }
+
+            ctx.textAlign = "left"
+            ctx.font = "600 10px 'Roboto Mono', monospace"
+            ctx.fillStyle = pal.fg
+            ctx.fillText(labels[row], pad, ry + 14)
+
+            ctx.textAlign = "right"
+            ctx.font = "400 9.5px 'Roboto Mono', monospace"
+            ctx.fillStyle = pal.subtle
+            ctx.fillText(meta[row], w - pad, ry + 14)
+
+            const trackX = pad
+            const trackW = w - pad * 2
+            ctx.strokeStyle = pal.border
+            ctx.lineWidth = 1.25
+            ctx.beginPath()
+            ctx.moveTo(trackX, midY)
+            ctx.lineTo(trackX + trackW, midY)
+            ctx.stroke()
+
+            if row === 0 {
+                for (let k = 0; k < 3; k = k + 1) {
+                    const prog = (t * (0.34 + k * 0.08) + k * 0.31) % 1
+                    const px = trackX + prog * (trackW - 26)
+                    drawRoundRect(ctx, px, midY - 6, 26, 12, 3)
+                    ctx.fillStyle = k === 0 ? pal.fg : pal.surface
+                    ctx.fill()
+                    ctx.strokeStyle = pal.fg
+                    ctx.lineWidth = 1
+                    ctx.stroke()
+                }
+            } else if row === 1 {
+                const srcX = trackX + 8
+                ctx.beginPath()
+                ctx.arc(srcX, midY, 4, 0, Math.PI * 2)
+                ctx.fillStyle = pal.fg
+                ctx.fill()
+                for (let k = 0; k < 3; k = k + 1) {
+                    const pt = (t * 0.55 + k * 0.25) % 1
+                    const bx = srcX + pt * (trackW - 18)
+                    ctx.beginPath()
+                    ctx.arc(bx, midY, 3.2, 0, Math.PI * 2)
+                    ctx.fillStyle = k === 0 ? pal.fg : pal.muted
+                    ctx.fill()
+                }
+                ctx.beginPath()
+                ctx.arc(trackX + trackW - 6, midY, 4, 0, Math.PI * 2)
+                ctx.strokeStyle = pal.fg
+                ctx.lineWidth = 1.2
+                ctx.stroke()
+            } else {
+                const slots = 4
+                const gap = 8
+                const slotW = (trackW - gap * (slots - 1)) / slots
+                const activeSlot = Math.floor((t * 1.4) % slots)
+                for (let k = 0; k < slots; k = k + 1) {
+                    const sx = trackX + k * (slotW + gap)
+                    const isHead = k === activeSlot
+                    drawRoundRect(ctx, sx, midY - 10, slotW, 20, 4)
+                    ctx.fillStyle = isHead ? pal.fillSoft : pal.surface
+                    ctx.fill()
+                    ctx.strokeStyle = isHead ? pal.fg : pal.border
+                    ctx.lineWidth = isHead ? 1.4 : 1
+                    ctx.stroke()
+                    ctx.textAlign = "center"
+                    ctx.font = "600 9.5px 'Roboto Mono', monospace"
+                    ctx.fillStyle = isHead ? pal.fg : pal.muted
+                    ctx.fillText("id:" + (39 + k), sx + slotW * 0.5, midY + 3.5)
+                }
+            }
+        }
+        return
+    }
 
     // Subtle background grid
     ctx.strokeStyle = pal.grid
@@ -581,11 +780,11 @@ func drawTestingScene(ctx, w, h, t, pal) {
     ctx.fillStyle = pal.subtle
     ctx.fillText("IN-MEMORY DISPATCH, 0 TCP SOCKETS", pad, 14)
 
-    const boxW = Math.min(108, w * 0.28)
+    const boxW = Math.min(112, Math.max(94, w * 0.32))
     const boxH = 38
     const topY = 28
     const leftX = pad
-    const rightX = Math.max(leftX + boxW + 44, w - pad - boxW)
+    const rightX = Math.max(leftX + boxW + 24, w - pad - boxW)
 
     // Direct memory link
     const midY = topY + boxH * 0.5
@@ -611,12 +810,13 @@ func drawTestingScene(ctx, w, h, t, pal) {
     ctx.strokeStyle = pal.fg
     ctx.lineWidth = 1.25
     ctx.stroke()
-    ctx.font = "600 10.5px 'Roboto Mono', monospace"
+    ctx.textAlign = "center"
+    ctx.font = "600 10px 'Roboto Mono', monospace"
     ctx.fillStyle = pal.fg
-    ctx.fillText("TestApp(app)", leftX + 10, topY + 17)
-    ctx.font = "400 9.5px 'Roboto Mono', monospace"
+    ctx.fillText("TestApp(app)", leftX + boxW * 0.5, topY + 17)
+    ctx.font = "400 9px 'Roboto Mono', monospace"
     ctx.fillStyle = pal.subtle
-    ctx.fillText("HS256 + mock", leftX + 10, topY + 30)
+    ctx.fillText("HS256 + mock", leftX + boxW * 0.5, topY + 30)
 
     // AppEngine box
     drawRoundRect(ctx, rightX, topY, boxW, boxH, 5)
@@ -625,16 +825,16 @@ func drawTestingScene(ctx, w, h, t, pal) {
     ctx.strokeStyle = pal.fg
     ctx.lineWidth = 1.25
     ctx.stroke()
-    ctx.font = "600 10.5px 'Roboto Mono', monospace"
+    ctx.font = "600 10px 'Roboto Mono', monospace"
     ctx.fillStyle = pal.fg
-    ctx.fillText("AppEngine", rightX + 10, topY + 17)
-    ctx.font = "400 9.5px 'Roboto Mono', monospace"
+    ctx.fillText("AppEngine", rightX + boxW * 0.5, topY + 17)
+    ctx.font = "400 9px 'Roboto Mono', monospace"
     ctx.fillStyle = pal.subtle
-    ctx.fillText("direct call", rightX + 10, topY + 30)
+    ctx.fillText("direct call", rightX + boxW * 0.5, topY + 30)
 
     // Bypassed TCP socket indicator
     const skipY = topY + boxH + 14
-    const skipW = Math.min(200, w - pad * 2)
+    const skipW = Math.min(220, w - pad * 2)
     const skipX = (w - skipW) * 0.5
     ctx.strokeStyle = pal.border
     ctx.lineWidth = 1
@@ -645,7 +845,7 @@ func drawTestingScene(ctx, w, h, t, pal) {
     ctx.textAlign = "center"
     ctx.font = "500 9.5px 'Roboto Mono', monospace"
     ctx.fillStyle = pal.subtle
-    ctx.fillText("TCP SOCKET / PORT BINDING, BYPASSED", w * 0.5, skipY + 15)
+    ctx.fillText(w < 340 ? "TCP PORT BINDING: BYPASSED" : "TCP SOCKET / PORT BINDING, BYPASSED", w * 0.5, skipY + 15)
 }
 
 func ProtocolCanvas({ mode, theme, isVisible, isActive, reducedMotion, pulseNonce, className, ariaLabel }) {
@@ -1339,6 +1539,9 @@ export func UpliftScrollShowcase({ navigate, theme }) {
         </div>
 
         {/* Mobile / Tablet (<= 1080px): Zero scroll-jacking, horizontal snap track + dots */}
+        <div className="sr-only" role="status" aria-live="polite">
+            {"Chapter " + active.num + " of 04: " + active.title}
+        </div>
         <div className="ul-mobile-showcase">
             <div className="container">
                 <div className="ul-mobile-top">

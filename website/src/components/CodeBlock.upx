@@ -29,6 +29,7 @@ export func CodeBlock({ code, title, lang, actionLabel, onAction }) {
                     <i className={copied ? "ri-check-line" : "ri-file-copy-line"} aria-hidden="true" />
                     <span>{copied ? "Copied" : "Copy"}</span>
                 </button>
+                <span className="sr-only" role="status" aria-live="polite">{copied ? "Code copied to clipboard" : ""}</span>
             </div>
         </div>
         <pre className="code-pre"><code>{highlightCode(code, lang || "up")}</code></pre>

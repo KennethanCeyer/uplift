@@ -38,13 +38,13 @@ Open `http://127.0.0.1:8080/docs` in your browser to explore and test endpoints 
 
 ### Option B: Add `uplift` to Your `up` Web Project
 
-Install the standalone `up v0.3.0` toolchain (self-contained with embedded LLVM 18 + LLD 18 — no external C or Zig toolchain required):
+Install the standalone `up v0.4.2` toolchain (self-contained with embedded LLVM 18 + LLD 18 — no external C or Zig toolchain required):
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/KennethanCeyer/up/v0.3.0/install.sh | UP_VERSION=0.3.0 sh
+curl -fsSL https://raw.githubusercontent.com/KennethanCeyer/up/v0.4.2/install.sh | UP_VERSION=0.4.2 sh
 ```
 
-Inside an `up` project directory (with `[toolchain] up = "0.3.0"` in `upkg.toml`), add `uplift` as a package dependency:
+Inside an `up` project directory (with `[toolchain] up = "0.4.2"` in `upkg.toml`), add `uplift` as a package dependency:
 
 ```bash
 up pkg add uplift github.com/KennethanCeyer/uplift@v0.1.0

@@ -37,6 +37,10 @@ Compiled worker-local runtime engine executing routes, middleware, CORS, securit
 | `csrfHeaderName` | `csrfHeaderName: str` |
 | `enableRequestId` | `enableRequestId: bool` |
 | `enableAccessLog` | `enableAccessLog: bool` |
+| `devColorLog` | `devColorLog: bool` |
+| `useProblemJson` | `useProblemJson: bool` |
+| `requestTimeoutMs` | `requestTimeoutMs: int` |
+| `keepAliveTimeoutMs` | `keepAliveTimeoutMs: int` |
 | `healthLivePath` | `healthLivePath: str` |
 | `healthReadyPath` | `healthReadyPath: str` |
 | `reqSeq` | `reqSeq: int` |
@@ -359,6 +363,8 @@ High-level uplift web application combining `@route.group` / `@get` decorators, 
 | `primaryListenFd` | `primaryListenFd: int` |
 | `cancelHandle` | `cancelHandle: int` |
 | `reqCountHandle` | `reqCountHandle: int` |
+| `activeConnHandle` | `activeConnHandle: int` |
+| `drainingHandle` | `drainingHandle: int` |
 
 #### `init`
 
@@ -565,7 +571,69 @@ Enables automatic `X-Request-Id` generation and correlation header propagation o
 func useAccessLog() -> UpliftApp
 ```
 
-Enables structured request access logging (`[uplift] METHOD PATH STATUS LATENCY ip=... rid=...`).
+Enables structured request access logging (`[uplift] METHOD PATH STATUS LATENCYms ip=... rid=...`).
+
+**Returns:** This `UpliftApp` for fluent chaining.
+
+#### `useDevLogger`
+
+```up
+func useDevLogger(color: bool) -> UpliftApp
+```
+
+Enables structured development request logging with millisecond latency, `X-Request-Id` correlation, and optional ANSI terminal colors.
+
+| Parameter | Description |
+| --- | --- |
+| `color` | True to emit ANSI color codes for HTTP methods and status codes. |
+
+**Returns:** This `UpliftApp` for fluent chaining.
+
+#### `useProblemDetails`
+
+```up
+func useProblemDetails() -> UpliftApp
+```
+
+Enables RFC 7807 `application/problem+json` error formatting for framework-generated errors (`400`, `403`, `404`, `405`, `429`, `500`).
+
+**Returns:** This `UpliftApp` for fluent chaining.
+
+#### `useDevMode`
+
+```up
+func useDevMode() -> UpliftApp
+```
+
+Enables local developer mode: colored structured access logs, automatic `X-Request-Id`, and RFC 7807 `application/problem+json` errors.
+
+**Returns:** This `UpliftApp` for fluent chaining.
+
+#### `useRequestTimeout`
+
+```up
+func useRequestTimeout(timeoutMs: int) -> UpliftApp
+```
+
+Configures the Slowloris HTTP header/body read timeout in milliseconds (`408 Request Timeout` when exceeded).
+
+| Parameter | Description |
+| --- | --- |
+| `timeoutMs` | Request completion timeout in milliseconds (`> 0`). |
+
+**Returns:** This `UpliftApp` for fluent chaining.
+
+#### `useKeepAliveTimeout`
+
+```up
+func useKeepAliveTimeout(timeoutMs: int) -> UpliftApp
+```
+
+Configures the idle HTTP/1.1 Keep-Alive connection timeout in milliseconds.
+
+| Parameter | Description |
+| --- | --- |
+| `timeoutMs` | Idle keep-alive timeout in milliseconds (`> 0`). |
 
 **Returns:** This `UpliftApp` for fluent chaining.
 
@@ -784,6 +852,21 @@ Triggers cooperative shutdown of all running workers.
 | --- | --- |
 | `reason` | Shutdown reason string. |
 
+#### `stopGraceful`
+
+```up
+func stopGraceful(graceMs: int, reason: str) -> bool
+```
+
+Initiates graceful shutdown: stops accepting new connections immediately, waits up to `graceMs` for in-flight requests to drain, then cancels workers.
+
+| Parameter | Description |
+| --- | --- |
+| `graceMs` | Maximum drain wait duration in milliseconds. |
+| `reason` | Shutdown reason string. |
+
+**Returns:** True if all in-flight connections drained cleanly before `graceMs`, false if forced after deadline.
+
 #### `totalRequests`
 
 ```up
@@ -793,6 +876,16 @@ func totalRequests() -> int
 Returns the total number of requests handled across all workers.
 
 **Returns:** Atomic counter value.
+
+#### `activeConnections`
+
+```up
+func activeConnections() -> int
+```
+
+Returns the number of currently open client connections across all workers.
+
+**Returns:** Atomic active connection count.
 
 #### `close`
 
@@ -828,13 +921,48 @@ func encodeAppWorkerConfig(corsOrigin: str, securityHeaders: bool, rateLimitMax:
 
 Serialized runtime configuration passed across `upflow` worker threads (100% Sendable `str`).
 
+### `formatLatencyMs`
+
+```up
+func formatLatencyMs(latencyUs: int) -> str
+```
+
+Formats a microsecond duration into a compact millisecond string with two decimal places (e.g. `1.25ms`).
+
+| Parameter | Description |
+| --- | --- |
+| `latencyUs` | Elapsed duration in microseconds. |
+
+**Returns:** Formatted millisecond string.
+
+### `formatAccessLogLine`
+
+```up
+func formatAccessLogLine(method: str, path: str, statusCode: int, latencyUs: int, clientIp: str, requestId: str, colorize: bool) -> str
+```
+
+Formats a structured HTTP request log line with method, path, status, millisecond latency, client IP, and `X-Request-Id`.
+When `colorize` is true, applies ANSI colors suited for local development terminals.
+
+| Parameter | Description |
+| --- | --- |
+| `method` | HTTP request verb. |
+| `path` | Request path. |
+| `statusCode` | HTTP response status code. |
+| `latencyUs` | Total handling latency in microseconds. |
+| `clientIp` | Originating client IP address. |
+| `requestId` | Request correlation identifier (`X-Request-Id`), or empty string. |
+| `colorize` | True to emit ANSI color escapes for development mode. |
+
+**Returns:** Formatted single-line access log entry.
+
 ### `appStaticMime`
 
 ```up
 func appStaticMime(fullPath: str) -> str
 ```
 
-Resolves MIME types including web manifest and web fonts for SPA static delivery.
+Resolves MIME types including web manifest, web fonts, and audio/video streaming formats for SPA and static delivery.
 
 | Parameter | Description |
 | --- | --- |
@@ -842,13 +970,32 @@ Resolves MIME types including web manifest and web fonts for SPA static delivery
 
 **Returns:** MIME media type string.
 
+### `appPopulateStaticResponse`
+
+```up
+func appPopulateStaticResponse(req: HttpRequest, target: str, cc: str, securityHeaders: bool, res: HttpResponse, isTls: bool) -> bool
+```
+
+Populates an `HttpResponse` for a static or SPA file with full RFC 9110 `Accept-Ranges`, `Range` (`206 Partial Content`), `416 Range Not Satisfiable`, `ETag`/`304`, and `HEAD` support (used by TLS and zero-socket `TestApp` execution).
+
+| Parameter | Description |
+| --- | --- |
+| `req` | Parsed HTTP request. |
+| `target` | Safe resolved file path on disk. |
+| `cc` | Optional `Cache-Control` header directive (empty to omit). |
+| `securityHeaders` | True to attach hardened security headers. |
+| `res` | Target `HttpResponse` to populate. |
+| `isTls` | True when executing over TLS (`fileRange` streaming); false slices into `res.body` for in-memory inspection. |
+
+**Returns:** True if populated successfully, false if the file could not be opened.
+
 ### `appTryServeSpaFromRoot`
 
 ```up
 func appTryServeSpaFromRoot(clientFd: int, req: HttpRequest, rootDir: str, securityHeaders: bool) -> bool
 ```
 
-Attempts to serve an SPA file or `index.html` fallback from `rootDir` with ETag 304 and `sendfile(2)`.
+Attempts to serve an SPA file or `index.html` fallback from `rootDir` with ETag `304`, `Accept-Ranges: bytes`, HTTP `Range` (`206 Partial Content` / `416 Range Not Satisfiable`), and `sendfile(2)`.
 
 | Parameter | Description |
 | --- | --- |
@@ -857,7 +1004,7 @@ Attempts to serve an SPA file or `index.html` fallback from `rootDir` with ETag 
 | `rootDir` | Candidate SPA directory. |
 | `securityHeaders` | True to attach hardened security headers. |
 
-**Returns:** True if served (`200` or `304`), false if `rootDir` lacks both target and `index.html`.
+**Returns:** True if served (`200`, `206`, `304`, or `416`), false if `rootDir` lacks both target and `index.html`.
 
 ### `appWriteWire`
 
@@ -914,6 +1061,25 @@ Processes buffered RFC 9113 HTTP/2 frames on plaintext `tagFd` through `AppEngin
 
 **Returns:** Remaining unconsumed bytes (or `"__CLOSE__"` to terminate the connection).
 
+### `runAppWorkerLoopEx`
+
+```up
+func runAppWorkerLoopEx(listenFd: int, cfgJson: str, cancelHandle: int, reqCountHandle: int, activeConnHandle: int, drainingHandle: int) -> int
+```
+
+Worker event loop executing an `AppEngine` on a non-blocking `asyncio` (`epoll`) reactor with HTTP/1.1 Keep-Alive, RFC 9113 HTTP/2 (`h2c` and `h2` over TLS), Slowloris header/body timeout (`408`), payload limit enforcement (`413`), and graceful in-flight draining.
+
+| Parameter | Description |
+| --- | --- |
+| `listenFd` | Listening TCP socket descriptor. |
+| `cfgJson` | Serialized `UpliftApp` configuration JSON. |
+| `cancelHandle` | Shared server cancellation token handle. |
+| `reqCountHandle` | Shared atomic handled-request counter handle. |
+| `activeConnHandle` | Shared atomic active-connection counter handle, or `0`. |
+| `drainingHandle` | Shared atomic draining flag handle (`1` stops accepting new sockets while draining active requests), or `0`. |
+
+**Returns:** Total requests handled by this worker.
+
 ### `runAppWorkerLoop`
 
 ```up
@@ -930,6 +1096,26 @@ Worker event loop executing an `AppEngine` on a non-blocking `asyncio` (`epoll`)
 | `reqCountHandle` | Shared atomic handled-request counter handle. |
 
 **Returns:** Total requests handled by this worker.
+
+### `runAppReusePortWorkerEx`
+
+```up
+func runAppReusePortWorkerEx(host: str, port: int, cfgJson: str, cancelHandle: int, reqCountHandle: int, activeConnHandle: int, drainingHandle: int) -> int
+```
+
+Worker wrapper opening its own `SO_REUSEPORT` listener for multi-core scaling with active connection and graceful drain tracking.
+
+| Parameter | Description |
+| --- | --- |
+| `host` | Bind address. |
+| `port` | Bound port. |
+| `cfgJson` | Serialized `UpliftApp` configuration JSON. |
+| `cancelHandle` | Shared cancellation handle. |
+| `reqCountHandle` | Shared atomic request counter. |
+| `activeConnHandle` | Shared atomic active-connection counter handle. |
+| `drainingHandle` | Shared atomic draining flag handle. |
+
+**Returns:** Requests handled by this worker.
 
 ### `runAppReusePortWorker`
 

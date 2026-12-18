@@ -3,6 +3,7 @@
 import crypto
 import net
 import json
+import time
 import jsonEscape from core.extensions
 
 ## RFC 6455 WebSocket frame opcode values.
@@ -166,6 +167,24 @@ class TcpSocket {
     func read(maxBytes: int) -> str {
         if this.closed { return "" }
         return net.readFd(this.fd, maxBytes)
+    }
+
+    ## Reads up to `maxBytes` from a non-blocking TCP socket, polling until data arrives, EOF occurs, or `timeoutMs` elapses.
+    ## @param maxBytes Maximum number of bytes to read.
+    ## @param timeoutMs Maximum wait time in milliseconds (`<= 0` performs a single non-blocking read).
+    ## @returns Bytes read, or empty string on EOF or timeout.
+    func readWithTimeout(maxBytes: int, timeoutMs: int) -> str {
+        if this.closed { return "" }
+        net.setNonBlocking(this.fd, true)
+        deadline = time.nowMs() + timeoutMs
+        while true {
+            chunk = net.readFd(this.fd, maxBytes)
+            st = net.lastStatus()
+            if st > 0 { return chunk }
+            if st == 0 || st == -1 { return "" }
+            if timeoutMs <= 0 || time.nowMs() >= deadline { return "" }
+            time.sleepMs(2)
+        }
     }
 
     ## Writes all bytes of `data` reliably to the TCP stream.
@@ -391,6 +410,7 @@ class WsConn {
     closed: bool
     meta: Map<str, str>
     readBuf: str
+    maxFrameBytes: int
 
     ## Wraps an upgraded WebSocket TCP file descriptor with a logical connection ID.
     ## @param id Unique connection identifier (e.g. user ID or socket ID).
@@ -401,6 +421,15 @@ class WsConn {
         this.closed = fd < 0
         this.meta = Map<str, str>()
         this.readBuf = ""
+        this.maxFrameBytes = 1048576
+    }
+
+    ## Configures the maximum permitted WebSocket frame payload/buffer size in bytes (`1009 Message Too Big` when exceeded).
+    ## @param maxBytes Maximum frame size in bytes (`> 0`).
+    ## @returns This `WsConn` for fluent chaining.
+    func setMaxFrameBytes(maxBytes: int) -> WsConn {
+        if maxBytes > 0 { this.maxFrameBytes = maxBytes }
+        return this
     }
 
     ## Returns true while the connection descriptor is open and not marked closed.
@@ -537,8 +566,20 @@ class WsConn {
         } else {
             this.readBuf = this.readBuf + chunk
         }
+        if this.maxFrameBytes > 0 && len(this.readBuf) > (this.maxFrameBytes + 16) {
+            this.readBuf = ""
+            this.sendClose(1009, "Message Too Big")
+            this.close()
+            return WsFrame()
+        }
         f = wsDecodeFrame(this.readBuf)
         if f.complete {
+            if this.maxFrameBytes > 0 && len(f.payload) > this.maxFrameBytes {
+                this.readBuf = ""
+                this.sendClose(1009, "Message Too Big")
+                this.close()
+                return WsFrame()
+            }
             if f.consumedBytes >= len(this.readBuf) {
                 this.readBuf = ""
             } else {

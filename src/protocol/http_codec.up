@@ -1,7 +1,97 @@
 ##! Zero-copy HTTP/1.1 response builder and single-syscall writev(2) wire serializer.
 
+import json
 import net
 import statusReason from core.types
+
+## Structured RFC 7807 / RFC 9457 Problem Details payload builder for `application/problem+json` error responses.
+class ProblemDetails {
+    typeUri: str
+    title: str
+    statusCode: int
+    detail: str
+    instance: str
+    requestId: str
+    extensions: Map<str, str>
+
+    ## Creates a new RFC 7807 Problem Details record with default `type = "about:blank"`.
+    ## @param statusCode HTTP status code (for example `400`, `404`, `413`, `429`, `500`).
+    ## @param title Short human-readable summary of the problem type (defaults to `statusReason(statusCode)` when empty).
+    ## @param detail Human-readable explanation specific to this occurrence.
+    func init(statusCode: int, title: str, detail: str) {
+        this.typeUri = "about:blank"
+        t = title
+        if t == "" { t = statusReason(statusCode) }
+        this.title = t
+        this.statusCode = statusCode
+        this.detail = detail
+        this.instance = ""
+        this.requestId = ""
+        this.extensions = Map<str, str>()
+    }
+
+    ## Sets the RFC 7807 `type` URI reference identifying the problem type.
+    ## @param uri Problem type URI such as `https://uplift.uplang.dev/problems/rate-limit`.
+    ## @returns This `ProblemDetails` for fluent chaining.
+    func withType(uri: str) -> ProblemDetails {
+        if uri != "" { this.typeUri = uri }
+        return this
+    }
+
+    ## Sets the RFC 7807 `instance` URI reference (typically the request path).
+    ## @param inst Request URI or occurrence identifier.
+    ## @returns This `ProblemDetails` for fluent chaining.
+    func withInstance(inst: str) -> ProblemDetails {
+        this.instance = inst
+        return this
+    }
+
+    ## Attaches a correlation `requestId` (`X-Request-Id`) to the problem JSON payload.
+    ## @param rid Correlation request identifier.
+    ## @returns This `ProblemDetails` for fluent chaining.
+    func withRequestId(rid: str) -> ProblemDetails {
+        this.requestId = rid
+        return this
+    }
+
+    ## Attaches a custom string extension member to the RFC 7807 JSON object.
+    ## @param key Extension member name.
+    ## @param val Extension string value.
+    ## @returns This `ProblemDetails` for fluent chaining.
+    func withExtension(key: str, val: str) -> ProblemDetails {
+        if key != "" { this.extensions[key] = val }
+        return this
+    }
+
+    ## Serializes this Problem Details object into an RFC 7807 compliant JSON string.
+    ## @returns Serialized `application/problem+json` body string.
+    func toJson() -> str {
+        p = json.object()
+        p.setStr("type", this.typeUri)
+        p.setStr("title", this.title)
+        p.setInt("status", this.statusCode)
+        if this.detail != "" { p.setStr("detail", this.detail) }
+        if this.instance != "" { p.setStr("instance", this.instance) }
+        if this.requestId != "" { p.setStr("requestId", this.requestId) }
+        ks = this.extensions.keys()
+        for i in range(len(ks)) {
+            k = ks[i]
+            p.setStr(k, this.extensions[k])
+        }
+        return p.stringify()
+    }
+
+    ## Converts this Problem Details record into a wire-ready `HttpResponse` with `Content-Type: application/problem+json; charset=utf-8`.
+    ## @returns Configured `HttpResponse`.
+    func toResponse() -> HttpResponse {
+        res = HttpResponse().status(this.statusCode).contentType("application/problem+json; charset=utf-8")
+        res.body = this.toJson()
+        if this.requestId != "" {
+            res.header("X-Request-Id", this.requestId)
+        }
+        return res
+    }
+}
 
 ## Fluent HTTP/1.1 response builder supporting zero-copy scatter-gather transmission, Keep-Alive, cookies, CORS, and static sendfile metadata.
 class HttpResponse {
@@ -93,6 +183,41 @@ class HttpResponse {
         this.staticFilePath = filePath
         this.staticOffset = 0
         this.staticLength = byteLen
+        return this
+    }
+
+    ## Configures a byte-range zero-copy file slice response streamed via `sendfile(2)` (for `206 Partial Content`).
+    ## @param filePath Path to an existing readable file on disk.
+    ## @param offset Starting byte offset within the file.
+    ## @param byteLen Number of bytes to transmit starting at `offset`.
+    ## @returns This response for fluent chaining.
+    func fileRange(filePath: str, offset: int, byteLen: int) -> HttpResponse {
+        this.staticFilePath = filePath
+        this.staticOffset = offset
+        this.staticLength = byteLen
+        return this
+    }
+
+    ## Configures an RFC 7807 `application/problem+json` structured error response.
+    ## @param code HTTP error status code.
+    ## @param title Short human-readable summary of the problem type.
+    ## @param detail Specific explanation for this error occurrence.
+    ## @returns This response for fluent chaining.
+    func problem(code: int, title: str, detail: str) -> HttpResponse {
+        pd = ProblemDetails(code, title, detail)
+        this.statusCode = code
+        this.contentTypeVal = "application/problem+json; charset=utf-8"
+        this.body = pd.toJson()
+        return this
+    }
+
+    ## Populates this response from a structured `ProblemDetails` object with `application/problem+json` content type.
+    ## @param pd Populated `ProblemDetails` instance.
+    ## @returns This response for fluent chaining.
+    func problemDetails(pd: ProblemDetails) -> HttpResponse {
+        this.statusCode = pd.statusCode
+        this.contentTypeVal = "application/problem+json; charset=utf-8"
+        this.body = pd.toJson()
         return this
     }
 

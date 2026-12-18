@@ -6,6 +6,117 @@ Zero-copy HTTP/1.1 response builder and single-syscall writev(2) wire serializer
 
 ## Classes
 
+### `ProblemDetails`
+
+```up
+class ProblemDetails
+```
+
+Structured RFC 7807 / RFC 9457 Problem Details payload builder for `application/problem+json` error responses.
+
+#### Fields
+
+| Field | Declaration |
+| --- | --- |
+| `typeUri` | `typeUri: str` |
+| `title` | `title: str` |
+| `statusCode` | `statusCode: int` |
+| `detail` | `detail: str` |
+| `instance` | `instance: str` |
+| `requestId` | `requestId: str` |
+| `extensions` | `extensions: Map<str,str>` |
+
+#### `init`
+
+```up
+func init(statusCode: int, title: str, detail: str)
+```
+
+Creates a new RFC 7807 Problem Details record with default `type = "about:blank"`.
+
+| Parameter | Description |
+| --- | --- |
+| `statusCode` | HTTP status code (for example `400`, `404`, `413`, `429`, `500`). |
+| `title` | Short human-readable summary of the problem type (defaults to `statusReason(statusCode)` when empty). |
+| `detail` | Human-readable explanation specific to this occurrence. |
+
+#### `withType`
+
+```up
+func withType(uri: str) -> ProblemDetails
+```
+
+Sets the RFC 7807 `type` URI reference identifying the problem type.
+
+| Parameter | Description |
+| --- | --- |
+| `uri` | Problem type URI such as `https://uplift.uplang.dev/problems/rate-limit`. |
+
+**Returns:** This `ProblemDetails` for fluent chaining.
+
+#### `withInstance`
+
+```up
+func withInstance(inst: str) -> ProblemDetails
+```
+
+Sets the RFC 7807 `instance` URI reference (typically the request path).
+
+| Parameter | Description |
+| --- | --- |
+| `inst` | Request URI or occurrence identifier. |
+
+**Returns:** This `ProblemDetails` for fluent chaining.
+
+#### `withRequestId`
+
+```up
+func withRequestId(rid: str) -> ProblemDetails
+```
+
+Attaches a correlation `requestId` (`X-Request-Id`) to the problem JSON payload.
+
+| Parameter | Description |
+| --- | --- |
+| `rid` | Correlation request identifier. |
+
+**Returns:** This `ProblemDetails` for fluent chaining.
+
+#### `withExtension`
+
+```up
+func withExtension(key: str, val: str) -> ProblemDetails
+```
+
+Attaches a custom string extension member to the RFC 7807 JSON object.
+
+| Parameter | Description |
+| --- | --- |
+| `key` | Extension member name. |
+| `val` | Extension string value. |
+
+**Returns:** This `ProblemDetails` for fluent chaining.
+
+#### `toJson`
+
+```up
+func toJson() -> str
+```
+
+Serializes this Problem Details object into an RFC 7807 compliant JSON string.
+
+**Returns:** Serialized `application/problem+json` body string.
+
+#### `toResponse`
+
+```up
+func toResponse() -> HttpResponse
+```
+
+Converts this Problem Details record into a wire-ready `HttpResponse` with `Content-Type: application/problem+json; charset=utf-8`.
+
+**Returns:** Configured `HttpResponse`.
+
 ### `HttpResponse`
 
 ```up
@@ -135,6 +246,52 @@ Configures a binary-safe kernel zero-copy file response streamed via `sendfile(2
 | --- | --- |
 | `filePath` | Path to an existing readable file on disk. |
 | `byteLen` | Exact file byte length (`-1` to query automatically via `openReadFd`/`fileSizeFd`). |
+
+**Returns:** This response for fluent chaining.
+
+#### `fileRange`
+
+```up
+func fileRange(filePath: str, offset: int, byteLen: int) -> HttpResponse
+```
+
+Configures a byte-range zero-copy file slice response streamed via `sendfile(2)` (for `206 Partial Content`).
+
+| Parameter | Description |
+| --- | --- |
+| `filePath` | Path to an existing readable file on disk. |
+| `offset` | Starting byte offset within the file. |
+| `byteLen` | Number of bytes to transmit starting at `offset`. |
+
+**Returns:** This response for fluent chaining.
+
+#### `problem`
+
+```up
+func problem(code: int, title: str, detail: str) -> HttpResponse
+```
+
+Configures an RFC 7807 `application/problem+json` structured error response.
+
+| Parameter | Description |
+| --- | --- |
+| `code` | HTTP error status code. |
+| `title` | Short human-readable summary of the problem type. |
+| `detail` | Specific explanation for this error occurrence. |
+
+**Returns:** This response for fluent chaining.
+
+#### `problemDetails`
+
+```up
+func problemDetails(pd: ProblemDetails) -> HttpResponse
+```
+
+Populates this response from a structured `ProblemDetails` object with `application/problem+json` content type.
+
+| Parameter | Description |
+| --- | --- |
+| `pd` | Populated `ProblemDetails` instance. |
 
 **Returns:** This response for fluent chaining.
 

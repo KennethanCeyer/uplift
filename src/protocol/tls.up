@@ -415,11 +415,27 @@ class TlsConn {
                 return this.writeAll(errRes.formatHeaderBlock(9) + "not found")
             }
             content = file.readAll(res.staticFilePath)
-            hdrF = res.formatHeaderBlock(len(content))
+            totalSz = len(content)
+            off = res.staticOffset
+            if off < 0 { off = 0 }
+            if off > totalSz { off = totalSz }
+            sliceLen = res.staticLength
+            if sliceLen < 0 || (off + sliceLen) > totalSz {
+                sliceLen = totalSz - off
+            }
+            payload = content
+            if off > 0 || sliceLen != totalSz {
+                if sliceLen > 0 {
+                    payload = content.readN(off, sliceLen).toStr()
+                } else {
+                    payload = ""
+                }
+            }
+            hdrF = res.formatHeaderBlock(sliceLen)
             hw = this.writeAll(hdrF)
             if hw < 0 { return -1 }
-            if res.isHeadOnly || len(content) == 0 { return hw }
-            bw = this.writeAll(content)
+            if res.isHeadOnly || sliceLen == 0 { return hw }
+            bw = this.writeAll(payload)
             if bw < 0 { return -1 }
             return hw + bw
         }

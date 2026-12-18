@@ -505,11 +505,29 @@ Sets a `201 Created` JSON response payload.
 func problem(statusCode: int, title: str, detail: str) -> Context
 ```
 
-Sets an RFC 9457 Problem Details (`application/problem+json`) structured error response.
+Sets an RFC 7807 / RFC 9457 Problem Details (`application/problem+json`) structured error response.
+Automatically populates `instance` with the request path and includes `requestId` when `X-Request-Id` is active.
 
 | Parameter | Description |
 | --- | --- |
 | `statusCode` | HTTP error status code. |
+| `title` | Short human-readable summary of the problem type. |
+| `detail` | Specific explanation for this occurrence. |
+
+**Returns:** This `Context` for fluent chaining.
+
+#### `problemWithType`
+
+```up
+func problemWithType(statusCode: int, typeUri: str, title: str, detail: str) -> Context
+```
+
+Sets an RFC 7807 / RFC 9457 Problem Details response with an explicit `type` URI.
+
+| Parameter | Description |
+| --- | --- |
+| `statusCode` | HTTP error status code. |
+| `typeUri` | Problem type URI reference. |
 | `title` | Short human-readable summary of the problem type. |
 | `detail` | Specific explanation for this occurrence. |
 
@@ -521,7 +539,7 @@ Sets an RFC 9457 Problem Details (`application/problem+json`) structured error r
 func badRequest(detail: str) -> Context
 ```
 
-Sets a `400 Bad Request` RFC 9457 problem response.
+Sets a `400 Bad Request` RFC 7807 problem response.
 
 | Parameter | Description |
 | --- | --- |
@@ -535,7 +553,7 @@ Sets a `400 Bad Request` RFC 9457 problem response.
 func unauthorized(detail: str) -> Context
 ```
 
-Sets a `401 Unauthorized` RFC 9457 problem response.
+Sets a `401 Unauthorized` RFC 7807 problem response.
 
 | Parameter | Description |
 | --- | --- |
@@ -549,7 +567,7 @@ Sets a `401 Unauthorized` RFC 9457 problem response.
 func forbidden(detail: str) -> Context
 ```
 
-Sets a `403 Forbidden` RFC 9457 problem response.
+Sets a `403 Forbidden` RFC 7807 problem response.
 
 | Parameter | Description |
 | --- | --- |
@@ -563,11 +581,97 @@ Sets a `403 Forbidden` RFC 9457 problem response.
 func notFound(detail: str) -> Context
 ```
 
-Sets a `404 Not Found` RFC 9457 problem response.
+Sets a `404 Not Found` RFC 7807 problem response.
 
 | Parameter | Description |
 | --- | --- |
 | `detail` | Error detail explanation. |
+
+**Returns:** This `Context` for fluent chaining.
+
+#### `conflict`
+
+```up
+func conflict(detail: str) -> Context
+```
+
+Sets a `409 Conflict` RFC 7807 problem response.
+
+| Parameter | Description |
+| --- | --- |
+| `detail` | Error detail explanation. |
+
+**Returns:** This `Context` for fluent chaining.
+
+#### `payloadTooLarge`
+
+```up
+func payloadTooLarge(detail: str) -> Context
+```
+
+Sets a `413 Payload Too Large` RFC 7807 problem response.
+
+| Parameter | Description |
+| --- | --- |
+| `detail` | Error detail explanation. |
+
+**Returns:** This `Context` for fluent chaining.
+
+#### `unprocessable`
+
+```up
+func unprocessable(detail: str) -> Context
+```
+
+Sets a `422 Unprocessable Entity` RFC 7807 problem response.
+
+| Parameter | Description |
+| --- | --- |
+| `detail` | Validation error detail explanation. |
+
+**Returns:** This `Context` for fluent chaining.
+
+#### `tooManyRequests`
+
+```up
+func tooManyRequests(detail: str) -> Context
+```
+
+Sets a `429 Too Many Requests` RFC 7807 problem response.
+
+| Parameter | Description |
+| --- | --- |
+| `detail` | Rate limit explanation. |
+
+**Returns:** This `Context` for fluent chaining.
+
+#### `internalError`
+
+```up
+func internalError(detail: str) -> Context
+```
+
+Sets a `500 Internal Server Error` RFC 7807 problem response.
+
+| Parameter | Description |
+| --- | --- |
+| `detail` | Error detail explanation. |
+
+**Returns:** This `Context` for fluent chaining.
+
+#### `abortProblem`
+
+```up
+func abortProblem(statusCode: int, title: str, detail: str) -> Context
+```
+
+Aborts remaining middleware and handlers with an RFC 7807 `application/problem+json` response.
+
+| Parameter | Description |
+| --- | --- |
+| `statusCode` | HTTP error status code. |
+| `title` | Short human-readable summary of the problem type. |
+| `detail` | Specific explanation for this occurrence. |
 
 **Returns:** This `Context` for fluent chaining.
 

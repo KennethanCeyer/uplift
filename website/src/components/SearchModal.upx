@@ -308,6 +308,9 @@ export func SearchModal({ open, onClose, navigate, openPlaygroundWith }) {
         onClick={(e) => { if e.target === e.currentTarget { onClose() } }}
     >
         <div className="search-modal" onKeyDown={onKeyDown}>
+            <div className="sr-only" role="status" aria-live="polite">
+                {qTrim ? (results.length + " result" + (results.length === 1 ? "" : "s") + " for " + query.trim()) : ""}
+            </div>
             <div className="search-input-row">
                 <i className="ri-search-line search-lead-icon" aria-hidden="true" />
                 <input

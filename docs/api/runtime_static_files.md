@@ -36,6 +36,42 @@ Initializes a static file serve result.
 | `bytesSent` | Total payload bytes transmitted. |
 | `servedZeroCopy` | True when kernel `sendfile(2)` transferred the file payload. |
 
+### `ByteRangeResult`
+
+```up
+class ByteRangeResult
+```
+
+Resolved RFC 9110 byte-range selection for static and media streaming responses (`200`, `206`, or `416`).
+
+#### Fields
+
+| Field | Declaration |
+| --- | --- |
+| `isPartial` | `isPartial: bool` |
+| `unsatisfiable` | `unsatisfiable: bool` |
+| `start` | `start: int` |
+| `end` | `end: int` |
+| `length` | `length: int` |
+| `contentRange` | `contentRange: str` |
+
+#### `init`
+
+```up
+func init(isPartial: bool, unsatisfiable: bool, start: int, end: int, length: int, contentRange: str)
+```
+
+Initializes a resolved byte-range result.
+
+| Parameter | Description |
+| --- | --- |
+| `isPartial` | True when a valid partial `206` slice was selected. |
+| `unsatisfiable` | True when the requested range cannot be satisfied (`416`). |
+| `start` | Inclusive starting byte offset. |
+| `end` | Inclusive ending byte offset (`-1` when empty or unsatisfiable). |
+| `length` | Exact byte length to transmit. |
+| `contentRange` | Formatted `Content-Range` header value (`bytes start-end/total` or `bytes */total`). |
+
 ### `CachedStaticFile`
 
 ```up
@@ -146,6 +182,23 @@ func closeAll()
 Closes all cached open file descriptors when a worker shuts down.
 
 ## Functions
+
+### `resolveByteRange`
+
+```up
+func resolveByteRange(req: HttpRequest, fileSize: int, etagVal: str) -> ByteRangeResult
+```
+
+Resolves an HTTP `Range` request against `fileSize` and optional `If-Range` ETag validation per RFC 9110 §14.
+Supports `bytes=start-end`, open-ended `bytes=start-`, and suffix `bytes=-length` ranges required by Safari/iOS media players.
+
+| Parameter | Description |
+| --- | --- |
+| `req` | Parsed HTTP request. |
+| `fileSize` | Total byte size of the target file. |
+| `etagVal` | Current resource ETag used for `If-Range` matching. |
+
+**Returns:** `ByteRangeResult` describing full `200`, partial `206`, or unsatisfiable `416` framing.
 
 ### `sanitizeStaticPath`
 

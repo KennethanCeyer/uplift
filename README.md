@@ -35,7 +35,7 @@ Or declare the `up` toolchain and dependency in `upkg.toml` and run `up pkg inst
 
 ```toml
 [toolchain]
-up = "0.3.0"
+up = "0.4.2"
 
 [dependencies]
 uplift = "^0.1.0"
@@ -59,17 +59,17 @@ uplift mcp
 <details>
 <summary>Other install options (wget, pin version, build from source)</summary>
 
-With `wget` or a pinned release:
+With `wget` or a pinned release tag:
 
 ```bash
 wget -qO- https://raw.githubusercontent.com/KennethanCeyer/uplift/main/install.sh | sh
-curl -fsSL https://raw.githubusercontent.com/KennethanCeyer/uplift/main/install.sh | UPLIFT_VERSION=v0.1.0 sh
+curl -fsSL https://raw.githubusercontent.com/KennethanCeyer/uplift/main/install.sh | UPLIFT_VERSION=<tag> sh
 ```
 
-Build manually from source with standalone `up v0.3.0` (no external C/Zig compiler required):
+Build manually from source with standalone `up v0.4.2` (no external C/Zig compiler required):
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/KennethanCeyer/up/v0.3.0/install.sh | UP_VERSION=0.3.0 sh
+curl -fsSL https://raw.githubusercontent.com/KennethanCeyer/up/v0.4.2/install.sh | UP_VERSION=0.4.2 sh
 git clone https://github.com/KennethanCeyer/uplift.git
 cd uplift
 up build -O3 -o ~/.local/bin/uplift src/main.up

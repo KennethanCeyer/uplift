@@ -110,6 +110,21 @@ Reads up to `maxBytes` from the TCP stream.
 
 **Returns:** Bytes read, or empty string on EOF/EAGAIN (inspect `net.lastStatus()`).
 
+#### `readWithTimeout`
+
+```up
+func readWithTimeout(maxBytes: int, timeoutMs: int) -> str
+```
+
+Reads up to `maxBytes` from a non-blocking TCP socket, polling until data arrives, EOF occurs, or `timeoutMs` elapses.
+
+| Parameter | Description |
+| --- | --- |
+| `maxBytes` | Maximum number of bytes to read. |
+| `timeoutMs` | Maximum wait time in milliseconds (`<= 0` performs a single non-blocking read). |
+
+**Returns:** Bytes read, or empty string on EOF or timeout.
+
 #### `writeAll`
 
 ```up
@@ -374,6 +389,7 @@ High-level RFC 6455 WebSocket connection with buffered framing, structured paylo
 | `closed` | `closed: bool` |
 | `meta` | `meta: Map<str,str>` |
 | `readBuf` | `readBuf: str` |
+| `maxFrameBytes` | `maxFrameBytes: int` |
 
 #### `init`
 
@@ -387,6 +403,20 @@ Wraps an upgraded WebSocket TCP file descriptor with a logical connection ID.
 | --- | --- |
 | `id` | Unique connection identifier (e.g. user ID or socket ID). |
 | `fd` | Connected socket descriptor after HTTP 101 WebSocket upgrade. |
+
+#### `setMaxFrameBytes`
+
+```up
+func setMaxFrameBytes(maxBytes: int) -> WsConn
+```
+
+Configures the maximum permitted WebSocket frame payload/buffer size in bytes (`1009 Message Too Big` when exceeded).
+
+| Parameter | Description |
+| --- | --- |
+| `maxBytes` | Maximum frame size in bytes (`> 0`). |
+
+**Returns:** This `WsConn` for fluent chaining.
 
 #### `isOpen`
 

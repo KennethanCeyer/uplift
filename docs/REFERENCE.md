@@ -41,6 +41,10 @@ Compiled worker-local runtime engine executing routes, middleware, CORS, securit
 | `csrfHeaderName` | `csrfHeaderName: str` |
 | `enableRequestId` | `enableRequestId: bool` |
 | `enableAccessLog` | `enableAccessLog: bool` |
+| `devColorLog` | `devColorLog: bool` |
+| `useProblemJson` | `useProblemJson: bool` |
+| `requestTimeoutMs` | `requestTimeoutMs: int` |
+| `keepAliveTimeoutMs` | `keepAliveTimeoutMs: int` |
 | `healthLivePath` | `healthLivePath: str` |
 | `healthReadyPath` | `healthReadyPath: str` |
 | `reqSeq` | `reqSeq: int` |
@@ -363,6 +367,8 @@ High-level uplift web application combining `@route.group` / `@get` decorators, 
 | `primaryListenFd` | `primaryListenFd: int` |
 | `cancelHandle` | `cancelHandle: int` |
 | `reqCountHandle` | `reqCountHandle: int` |
+| `activeConnHandle` | `activeConnHandle: int` |
+| `drainingHandle` | `drainingHandle: int` |
 
 #### `init`
 
@@ -569,7 +575,69 @@ Enables automatic `X-Request-Id` generation and correlation header propagation o
 func useAccessLog() -> UpliftApp
 ```
 
-Enables structured request access logging (`[uplift] METHOD PATH STATUS LATENCY ip=... rid=...`).
+Enables structured request access logging (`[uplift] METHOD PATH STATUS LATENCYms ip=... rid=...`).
+
+**Returns:** This `UpliftApp` for fluent chaining.
+
+#### `useDevLogger`
+
+```up
+func useDevLogger(color: bool) -> UpliftApp
+```
+
+Enables structured development request logging with millisecond latency, `X-Request-Id` correlation, and optional ANSI terminal colors.
+
+| Parameter | Description |
+| --- | --- |
+| `color` | True to emit ANSI color codes for HTTP methods and status codes. |
+
+**Returns:** This `UpliftApp` for fluent chaining.
+
+#### `useProblemDetails`
+
+```up
+func useProblemDetails() -> UpliftApp
+```
+
+Enables RFC 7807 `application/problem+json` error formatting for framework-generated errors (`400`, `403`, `404`, `405`, `429`, `500`).
+
+**Returns:** This `UpliftApp` for fluent chaining.
+
+#### `useDevMode`
+
+```up
+func useDevMode() -> UpliftApp
+```
+
+Enables local developer mode: colored structured access logs, automatic `X-Request-Id`, and RFC 7807 `application/problem+json` errors.
+
+**Returns:** This `UpliftApp` for fluent chaining.
+
+#### `useRequestTimeout`
+
+```up
+func useRequestTimeout(timeoutMs: int) -> UpliftApp
+```
+
+Configures the Slowloris HTTP header/body read timeout in milliseconds (`408 Request Timeout` when exceeded).
+
+| Parameter | Description |
+| --- | --- |
+| `timeoutMs` | Request completion timeout in milliseconds (`> 0`). |
+
+**Returns:** This `UpliftApp` for fluent chaining.
+
+#### `useKeepAliveTimeout`
+
+```up
+func useKeepAliveTimeout(timeoutMs: int) -> UpliftApp
+```
+
+Configures the idle HTTP/1.1 Keep-Alive connection timeout in milliseconds.
+
+| Parameter | Description |
+| --- | --- |
+| `timeoutMs` | Idle keep-alive timeout in milliseconds (`> 0`). |
 
 **Returns:** This `UpliftApp` for fluent chaining.
 
@@ -788,6 +856,21 @@ Triggers cooperative shutdown of all running workers.
 | --- | --- |
 | `reason` | Shutdown reason string. |
 
+#### `stopGraceful`
+
+```up
+func stopGraceful(graceMs: int, reason: str) -> bool
+```
+
+Initiates graceful shutdown: stops accepting new connections immediately, waits up to `graceMs` for in-flight requests to drain, then cancels workers.
+
+| Parameter | Description |
+| --- | --- |
+| `graceMs` | Maximum drain wait duration in milliseconds. |
+| `reason` | Shutdown reason string. |
+
+**Returns:** True if all in-flight connections drained cleanly before `graceMs`, false if forced after deadline.
+
 #### `totalRequests`
 
 ```up
@@ -797,6 +880,16 @@ func totalRequests() -> int
 Returns the total number of requests handled across all workers.
 
 **Returns:** Atomic counter value.
+
+#### `activeConnections`
+
+```up
+func activeConnections() -> int
+```
+
+Returns the number of currently open client connections across all workers.
+
+**Returns:** Atomic active connection count.
 
 #### `close`
 
@@ -832,13 +925,48 @@ func encodeAppWorkerConfig(corsOrigin: str, securityHeaders: bool, rateLimitMax:
 
 Serialized runtime configuration passed across `upflow` worker threads (100% Sendable `str`).
 
+### `formatLatencyMs`
+
+```up
+func formatLatencyMs(latencyUs: int) -> str
+```
+
+Formats a microsecond duration into a compact millisecond string with two decimal places (e.g. `1.25ms`).
+
+| Parameter | Description |
+| --- | --- |
+| `latencyUs` | Elapsed duration in microseconds. |
+
+**Returns:** Formatted millisecond string.
+
+### `formatAccessLogLine`
+
+```up
+func formatAccessLogLine(method: str, path: str, statusCode: int, latencyUs: int, clientIp: str, requestId: str, colorize: bool) -> str
+```
+
+Formats a structured HTTP request log line with method, path, status, millisecond latency, client IP, and `X-Request-Id`.
+When `colorize` is true, applies ANSI colors suited for local development terminals.
+
+| Parameter | Description |
+| --- | --- |
+| `method` | HTTP request verb. |
+| `path` | Request path. |
+| `statusCode` | HTTP response status code. |
+| `latencyUs` | Total handling latency in microseconds. |
+| `clientIp` | Originating client IP address. |
+| `requestId` | Request correlation identifier (`X-Request-Id`), or empty string. |
+| `colorize` | True to emit ANSI color escapes for development mode. |
+
+**Returns:** Formatted single-line access log entry.
+
 ### `appStaticMime`
 
 ```up
 func appStaticMime(fullPath: str) -> str
 ```
 
-Resolves MIME types including web manifest and web fonts for SPA static delivery.
+Resolves MIME types including web manifest, web fonts, and audio/video streaming formats for SPA and static delivery.
 
 | Parameter | Description |
 | --- | --- |
@@ -846,13 +974,32 @@ Resolves MIME types including web manifest and web fonts for SPA static delivery
 
 **Returns:** MIME media type string.
 
+### `appPopulateStaticResponse`
+
+```up
+func appPopulateStaticResponse(req: HttpRequest, target: str, cc: str, securityHeaders: bool, res: HttpResponse, isTls: bool) -> bool
+```
+
+Populates an `HttpResponse` for a static or SPA file with full RFC 9110 `Accept-Ranges`, `Range` (`206 Partial Content`), `416 Range Not Satisfiable`, `ETag`/`304`, and `HEAD` support (used by TLS and zero-socket `TestApp` execution).
+
+| Parameter | Description |
+| --- | --- |
+| `req` | Parsed HTTP request. |
+| `target` | Safe resolved file path on disk. |
+| `cc` | Optional `Cache-Control` header directive (empty to omit). |
+| `securityHeaders` | True to attach hardened security headers. |
+| `res` | Target `HttpResponse` to populate. |
+| `isTls` | True when executing over TLS (`fileRange` streaming); false slices into `res.body` for in-memory inspection. |
+
+**Returns:** True if populated successfully, false if the file could not be opened.
+
 ### `appTryServeSpaFromRoot`
 
 ```up
 func appTryServeSpaFromRoot(clientFd: int, req: HttpRequest, rootDir: str, securityHeaders: bool) -> bool
 ```
 
-Attempts to serve an SPA file or `index.html` fallback from `rootDir` with ETag 304 and `sendfile(2)`.
+Attempts to serve an SPA file or `index.html` fallback from `rootDir` with ETag `304`, `Accept-Ranges: bytes`, HTTP `Range` (`206 Partial Content` / `416 Range Not Satisfiable`), and `sendfile(2)`.
 
 | Parameter | Description |
 | --- | --- |
@@ -861,7 +1008,7 @@ Attempts to serve an SPA file or `index.html` fallback from `rootDir` with ETag 
 | `rootDir` | Candidate SPA directory. |
 | `securityHeaders` | True to attach hardened security headers. |
 
-**Returns:** True if served (`200` or `304`), false if `rootDir` lacks both target and `index.html`.
+**Returns:** True if served (`200`, `206`, `304`, or `416`), false if `rootDir` lacks both target and `index.html`.
 
 ### `appWriteWire`
 
@@ -918,6 +1065,25 @@ Processes buffered RFC 9113 HTTP/2 frames on plaintext `tagFd` through `AppEngin
 
 **Returns:** Remaining unconsumed bytes (or `"__CLOSE__"` to terminate the connection).
 
+### `runAppWorkerLoopEx`
+
+```up
+func runAppWorkerLoopEx(listenFd: int, cfgJson: str, cancelHandle: int, reqCountHandle: int, activeConnHandle: int, drainingHandle: int) -> int
+```
+
+Worker event loop executing an `AppEngine` on a non-blocking `asyncio` (`epoll`) reactor with HTTP/1.1 Keep-Alive, RFC 9113 HTTP/2 (`h2c` and `h2` over TLS), Slowloris header/body timeout (`408`), payload limit enforcement (`413`), and graceful in-flight draining.
+
+| Parameter | Description |
+| --- | --- |
+| `listenFd` | Listening TCP socket descriptor. |
+| `cfgJson` | Serialized `UpliftApp` configuration JSON. |
+| `cancelHandle` | Shared server cancellation token handle. |
+| `reqCountHandle` | Shared atomic handled-request counter handle. |
+| `activeConnHandle` | Shared atomic active-connection counter handle, or `0`. |
+| `drainingHandle` | Shared atomic draining flag handle (`1` stops accepting new sockets while draining active requests), or `0`. |
+
+**Returns:** Total requests handled by this worker.
+
 ### `runAppWorkerLoop`
 
 ```up
@@ -934,6 +1100,26 @@ Worker event loop executing an `AppEngine` on a non-blocking `asyncio` (`epoll`)
 | `reqCountHandle` | Shared atomic handled-request counter handle. |
 
 **Returns:** Total requests handled by this worker.
+
+### `runAppReusePortWorkerEx`
+
+```up
+func runAppReusePortWorkerEx(host: str, port: int, cfgJson: str, cancelHandle: int, reqCountHandle: int, activeConnHandle: int, drainingHandle: int) -> int
+```
+
+Worker wrapper opening its own `SO_REUSEPORT` listener for multi-core scaling with active connection and graceful drain tracking.
+
+| Parameter | Description |
+| --- | --- |
+| `host` | Bind address. |
+| `port` | Bound port. |
+| `cfgJson` | Serialized `UpliftApp` configuration JSON. |
+| `cancelHandle` | Shared cancellation handle. |
+| `reqCountHandle` | Shared atomic request counter. |
+| `activeConnHandle` | Shared atomic active-connection counter handle. |
+| `drainingHandle` | Shared atomic draining flag handle. |
+
+**Returns:** Requests handled by this worker.
 
 ### `runAppReusePortWorker`
 
@@ -1462,11 +1648,29 @@ Sets a `201 Created` JSON response payload.
 func problem(statusCode: int, title: str, detail: str) -> Context
 ```
 
-Sets an RFC 9457 Problem Details (`application/problem+json`) structured error response.
+Sets an RFC 7807 / RFC 9457 Problem Details (`application/problem+json`) structured error response.
+Automatically populates `instance` with the request path and includes `requestId` when `X-Request-Id` is active.
 
 | Parameter | Description |
 | --- | --- |
 | `statusCode` | HTTP error status code. |
+| `title` | Short human-readable summary of the problem type. |
+| `detail` | Specific explanation for this occurrence. |
+
+**Returns:** This `Context` for fluent chaining.
+
+#### `problemWithType`
+
+```up
+func problemWithType(statusCode: int, typeUri: str, title: str, detail: str) -> Context
+```
+
+Sets an RFC 7807 / RFC 9457 Problem Details response with an explicit `type` URI.
+
+| Parameter | Description |
+| --- | --- |
+| `statusCode` | HTTP error status code. |
+| `typeUri` | Problem type URI reference. |
 | `title` | Short human-readable summary of the problem type. |
 | `detail` | Specific explanation for this occurrence. |
 
@@ -1478,7 +1682,7 @@ Sets an RFC 9457 Problem Details (`application/problem+json`) structured error r
 func badRequest(detail: str) -> Context
 ```
 
-Sets a `400 Bad Request` RFC 9457 problem response.
+Sets a `400 Bad Request` RFC 7807 problem response.
 
 | Parameter | Description |
 | --- | --- |
@@ -1492,7 +1696,7 @@ Sets a `400 Bad Request` RFC 9457 problem response.
 func unauthorized(detail: str) -> Context
 ```
 
-Sets a `401 Unauthorized` RFC 9457 problem response.
+Sets a `401 Unauthorized` RFC 7807 problem response.
 
 | Parameter | Description |
 | --- | --- |
@@ -1506,7 +1710,7 @@ Sets a `401 Unauthorized` RFC 9457 problem response.
 func forbidden(detail: str) -> Context
 ```
 
-Sets a `403 Forbidden` RFC 9457 problem response.
+Sets a `403 Forbidden` RFC 7807 problem response.
 
 | Parameter | Description |
 | --- | --- |
@@ -1520,11 +1724,97 @@ Sets a `403 Forbidden` RFC 9457 problem response.
 func notFound(detail: str) -> Context
 ```
 
-Sets a `404 Not Found` RFC 9457 problem response.
+Sets a `404 Not Found` RFC 7807 problem response.
 
 | Parameter | Description |
 | --- | --- |
 | `detail` | Error detail explanation. |
+
+**Returns:** This `Context` for fluent chaining.
+
+#### `conflict`
+
+```up
+func conflict(detail: str) -> Context
+```
+
+Sets a `409 Conflict` RFC 7807 problem response.
+
+| Parameter | Description |
+| --- | --- |
+| `detail` | Error detail explanation. |
+
+**Returns:** This `Context` for fluent chaining.
+
+#### `payloadTooLarge`
+
+```up
+func payloadTooLarge(detail: str) -> Context
+```
+
+Sets a `413 Payload Too Large` RFC 7807 problem response.
+
+| Parameter | Description |
+| --- | --- |
+| `detail` | Error detail explanation. |
+
+**Returns:** This `Context` for fluent chaining.
+
+#### `unprocessable`
+
+```up
+func unprocessable(detail: str) -> Context
+```
+
+Sets a `422 Unprocessable Entity` RFC 7807 problem response.
+
+| Parameter | Description |
+| --- | --- |
+| `detail` | Validation error detail explanation. |
+
+**Returns:** This `Context` for fluent chaining.
+
+#### `tooManyRequests`
+
+```up
+func tooManyRequests(detail: str) -> Context
+```
+
+Sets a `429 Too Many Requests` RFC 7807 problem response.
+
+| Parameter | Description |
+| --- | --- |
+| `detail` | Rate limit explanation. |
+
+**Returns:** This `Context` for fluent chaining.
+
+#### `internalError`
+
+```up
+func internalError(detail: str) -> Context
+```
+
+Sets a `500 Internal Server Error` RFC 7807 problem response.
+
+| Parameter | Description |
+| --- | --- |
+| `detail` | Error detail explanation. |
+
+**Returns:** This `Context` for fluent chaining.
+
+#### `abortProblem`
+
+```up
+func abortProblem(statusCode: int, title: str, detail: str) -> Context
+```
+
+Aborts remaining middleware and handlers with an RFC 7807 `application/problem+json` response.
+
+| Parameter | Description |
+| --- | --- |
+| `statusCode` | HTTP error status code. |
+| `title` | Short human-readable summary of the problem type. |
+| `detail` | Specific explanation for this occurrence. |
 
 **Returns:** This `Context` for fluent chaining.
 
@@ -2271,9 +2561,12 @@ Standard HTTP response status codes with symbolic names.
 | `NotFound` | `NotFound = 404` |
 | `MethodNotAllowed` | `MethodNotAllowed = 405` |
 | `RequestTimeout` | `RequestTimeout = 408` |
+| `Conflict` | `Conflict = 409` |
 | `PayloadTooLarge` | `PayloadTooLarge = 413` |
 | `RangeNotSatisfiable` | `RangeNotSatisfiable = 416` |
+| `UnprocessableEntity` | `UnprocessableEntity = 422` |
 | `TooManyRequests` | `TooManyRequests = 429` |
+| `RequestHeaderFieldsTooLarge` | `RequestHeaderFieldsTooLarge = 431` |
 | `ClientClosedRequest` | `ClientClosedRequest = 499` |
 | `InternalServerError` | `InternalServerError = 500` |
 | `NotImplemented` | `NotImplemented = 501` |
@@ -6479,6 +6772,117 @@ Zero-copy HTTP/1.1 response builder and single-syscall writev(2) wire serializer
 
 ## Classes
 
+### `ProblemDetails`
+
+```up
+class ProblemDetails
+```
+
+Structured RFC 7807 / RFC 9457 Problem Details payload builder for `application/problem+json` error responses.
+
+#### Fields
+
+| Field | Declaration |
+| --- | --- |
+| `typeUri` | `typeUri: str` |
+| `title` | `title: str` |
+| `statusCode` | `statusCode: int` |
+| `detail` | `detail: str` |
+| `instance` | `instance: str` |
+| `requestId` | `requestId: str` |
+| `extensions` | `extensions: Map<str,str>` |
+
+#### `init`
+
+```up
+func init(statusCode: int, title: str, detail: str)
+```
+
+Creates a new RFC 7807 Problem Details record with default `type = "about:blank"`.
+
+| Parameter | Description |
+| --- | --- |
+| `statusCode` | HTTP status code (for example `400`, `404`, `413`, `429`, `500`). |
+| `title` | Short human-readable summary of the problem type (defaults to `statusReason(statusCode)` when empty). |
+| `detail` | Human-readable explanation specific to this occurrence. |
+
+#### `withType`
+
+```up
+func withType(uri: str) -> ProblemDetails
+```
+
+Sets the RFC 7807 `type` URI reference identifying the problem type.
+
+| Parameter | Description |
+| --- | --- |
+| `uri` | Problem type URI such as `https://uplift.uplang.dev/problems/rate-limit`. |
+
+**Returns:** This `ProblemDetails` for fluent chaining.
+
+#### `withInstance`
+
+```up
+func withInstance(inst: str) -> ProblemDetails
+```
+
+Sets the RFC 7807 `instance` URI reference (typically the request path).
+
+| Parameter | Description |
+| --- | --- |
+| `inst` | Request URI or occurrence identifier. |
+
+**Returns:** This `ProblemDetails` for fluent chaining.
+
+#### `withRequestId`
+
+```up
+func withRequestId(rid: str) -> ProblemDetails
+```
+
+Attaches a correlation `requestId` (`X-Request-Id`) to the problem JSON payload.
+
+| Parameter | Description |
+| --- | --- |
+| `rid` | Correlation request identifier. |
+
+**Returns:** This `ProblemDetails` for fluent chaining.
+
+#### `withExtension`
+
+```up
+func withExtension(key: str, val: str) -> ProblemDetails
+```
+
+Attaches a custom string extension member to the RFC 7807 JSON object.
+
+| Parameter | Description |
+| --- | --- |
+| `key` | Extension member name. |
+| `val` | Extension string value. |
+
+**Returns:** This `ProblemDetails` for fluent chaining.
+
+#### `toJson`
+
+```up
+func toJson() -> str
+```
+
+Serializes this Problem Details object into an RFC 7807 compliant JSON string.
+
+**Returns:** Serialized `application/problem+json` body string.
+
+#### `toResponse`
+
+```up
+func toResponse() -> HttpResponse
+```
+
+Converts this Problem Details record into a wire-ready `HttpResponse` with `Content-Type: application/problem+json; charset=utf-8`.
+
+**Returns:** Configured `HttpResponse`.
+
 ### `HttpResponse`
 
 ```up
@@ -6608,6 +7012,52 @@ Configures a binary-safe kernel zero-copy file response streamed via `sendfile(2
 | --- | --- |
 | `filePath` | Path to an existing readable file on disk. |
 | `byteLen` | Exact file byte length (`-1` to query automatically via `openReadFd`/`fileSizeFd`). |
+
+**Returns:** This response for fluent chaining.
+
+#### `fileRange`
+
+```up
+func fileRange(filePath: str, offset: int, byteLen: int) -> HttpResponse
+```
+
+Configures a byte-range zero-copy file slice response streamed via `sendfile(2)` (for `206 Partial Content`).
+
+| Parameter | Description |
+| --- | --- |
+| `filePath` | Path to an existing readable file on disk. |
+| `offset` | Starting byte offset within the file. |
+| `byteLen` | Number of bytes to transmit starting at `offset`. |
+
+**Returns:** This response for fluent chaining.
+
+#### `problem`
+
+```up
+func problem(code: int, title: str, detail: str) -> HttpResponse
+```
+
+Configures an RFC 7807 `application/problem+json` structured error response.
+
+| Parameter | Description |
+| --- | --- |
+| `code` | HTTP error status code. |
+| `title` | Short human-readable summary of the problem type. |
+| `detail` | Specific explanation for this error occurrence. |
+
+**Returns:** This response for fluent chaining.
+
+#### `problemDetails`
+
+```up
+func problemDetails(pd: ProblemDetails) -> HttpResponse
+```
+
+Populates this response from a structured `ProblemDetails` object with `application/problem+json` content type.
+
+| Parameter | Description |
+| --- | --- |
+| `pd` | Populated `ProblemDetails` instance. |
 
 **Returns:** This response for fluent chaining.
 
@@ -6894,6 +7344,9 @@ Parsed HTTP/1.1 request carrying metadata, headers, query parameters, path param
 | `hasRange` | `hasRange: bool` |
 | `rangeStart` | `rangeStart: int` |
 | `rangeEnd` | `rangeEnd: int` |
+| `rangeIsSuffix` | `rangeIsSuffix: bool` |
+| `rangeInvalid` | `rangeInvalid: bool` |
+| `payloadTooLarge` | `payloadTooLarge: bool` |
 | `requestId` | `requestId: str` |
 | `cancelHandle` | `cancelHandle: int` |
 
@@ -7020,18 +7473,33 @@ Parses an HTTP query string (`a=1&b=hello%20world`) into a decoded key-value map
 
 **Returns:** Map of decoded query keys to decoded values.
 
+### `parseStrictNonNegInt`
+
+```up
+func parseStrictNonNegInt(raw: str) -> int
+```
+
+Parses an ASCII decimal string containing only digits `0`..`9` into a non-negative integer.
+
+| Parameter | Description |
+| --- | --- |
+| `raw` | Input digit string. |
+
+**Returns:** Non-negative integer value, or `-1` when empty or containing non-digit bytes.
+
 ### `parseRangeHeader`
 
 ```up
 func parseRangeHeader(val: str, req: HttpRequest)
 ```
 
-Parses a single-range HTTP `Range: bytes=start-end` header value.
+Parses an RFC 9110 HTTP `Range: bytes=...` header supporting `start-end`, open-ended `start-`, and suffix `-length` forms.
+Marks `req.rangeInvalid = true` for syntactically invalid byte ranges so static handlers return `416 Range Not Satisfiable`.
 
 | Parameter | Description |
 | --- | --- |
 | `val` | Raw Range header string. |
-| `req` | Request object to populate with `hasRange`, `rangeStart`, and `rangeEnd`. |
+| `req` | Request object to populate with `hasRange`, `rangeStart`, `rangeEnd`, `rangeIsSuffix`, and `rangeInvalid`. |
 
 ### `decodeChunkedBody`
 
@@ -7196,6 +7664,21 @@ Reads up to `maxBytes` from the TCP stream.
 | `maxBytes` | Maximum number of bytes to read in a single recv call. |
 
 **Returns:** Bytes read, or empty string on EOF/EAGAIN (inspect `net.lastStatus()`).
+
+#### `readWithTimeout`
+
+```up
+func readWithTimeout(maxBytes: int, timeoutMs: int) -> str
+```
+
+Reads up to `maxBytes` from a non-blocking TCP socket, polling until data arrives, EOF occurs, or `timeoutMs` elapses.
+
+| Parameter | Description |
+| --- | --- |
+| `maxBytes` | Maximum number of bytes to read. |
+| `timeoutMs` | Maximum wait time in milliseconds (`<= 0` performs a single non-blocking read). |
+
+**Returns:** Bytes read, or empty string on EOF or timeout.
 
 #### `writeAll`
 
@@ -7461,6 +7944,7 @@ High-level RFC 6455 WebSocket connection with buffered framing, structured paylo
 | `closed` | `closed: bool` |
 | `meta` | `meta: Map<str,str>` |
 | `readBuf` | `readBuf: str` |
+| `maxFrameBytes` | `maxFrameBytes: int` |
 
 #### `init`
 
@@ -7474,6 +7958,20 @@ Wraps an upgraded WebSocket TCP file descriptor with a logical connection ID.
 | --- | --- |
 | `id` | Unique connection identifier (e.g. user ID or socket ID). |
 | `fd` | Connected socket descriptor after HTTP 101 WebSocket upgrade. |
+
+#### `setMaxFrameBytes`
+
+```up
+func setMaxFrameBytes(maxBytes: int) -> WsConn
+```
+
+Configures the maximum permitted WebSocket frame payload/buffer size in bytes (`1009 Message Too Big` when exceeded).
+
+| Parameter | Description |
+| --- | --- |
+| `maxBytes` | Maximum frame size in bytes (`> 0`). |
+
+**Returns:** This `WsConn` for fluent chaining.
 
 #### `isOpen`
 
@@ -10731,6 +11229,34 @@ Admits a newly accepted/popped client socket into the worker loop, performing an
 
 **Returns:** Number of requests completed inline during admission.
 
+### `runWorkerCoreFull`
+
+```up
+func runWorkerCoreFull(workerId: int, listenFd: int, fdqHandle: int, wakeFd: int, modeVal: int, maxBodyBytes: int, keepAliveMs: int, requestTimeoutMs: int, staticRoot: str, cancelHandle: int, reqCountHandle: int, activeConnHandle: int, cancelCountHandle: int, sleepAtomHandle: int, drainingHandle: int) -> int
+```
+
+Core single-threaded asyncio worker reactor supporting direct `listenFd`, lock-free `fdqHandle` handoff, Slowloris header/body timeout (`408`), payload limit (`413`), and graceful in-flight draining.
+
+| Parameter | Description |
+| --- | --- |
+| `workerId` | Zero-based worker index. |
+| `listenFd` | Non-blocking TCP listening socket descriptor, or `-1` when receiving fds from `fdqHandle`. |
+| `fdqHandle` | Lock-free fd handoff queue handle from `asyncio.fdqNew`, or `0` when accepting directly. |
+| `wakeFd` | Eventfd wakeup descriptor for instant connection handoff and shutdown notification, or `-1`. |
+| `modeVal` | Numeric TransportMode (`0`=HTTP, `1`=TCP Echo, `2`=WebSocket). |
+| `maxBodyBytes` | Maximum HTTP request payload size in bytes. |
+| `keepAliveMs` | Idle keep-alive timeout in milliseconds. |
+| `requestTimeoutMs` | Slowloris HTTP header/body completion timeout in milliseconds (`<= 0` disables). |
+| `staticRoot` | Static files directory path, or empty string. |
+| `cancelHandle` | Shared Sendable cancellation token handle. |
+| `reqCountHandle` | Shared Sendable atomic request counter handle. |
+| `activeConnHandle` | Shared Sendable atomic active-connection gauge handle. |
+| `cancelCountHandle` | Shared Sendable atomic cancelled-request counter handle. |
+| `sleepAtomHandle` | Optional Sendable atomic handle set to `1` while parked in `loopWait`, or `0`. |
+| `drainingHandle` | Shared atomic draining flag (`1` stops accepting new sockets while draining in-flight requests), or `0`. |
+
+**Returns:** Total requests/messages processed by this worker.
+
 ### `runWorkerCoreEx`
 
 ```up
@@ -10881,6 +11407,34 @@ Launches a dedicated SO_REUSEPORT listener on `host:port` inside an upflow worke
 
 **Returns:** Total requests processed by this worker thread.
 
+### `runReusePortWorkerFull`
+
+```up
+func runReusePortWorkerFull(workerId: int, host: str, port: int, backlog: int, modeVal: int, maxBodyBytes: int, keepAliveMs: int, requestTimeoutMs: int, staticRoot: str, cancelHandle: int, reqCountHandle: int, activeConnHandle: int, cancelCountHandle: int, wakeFd: int, drainingHandle: int) -> int
+```
+
+Launches a dedicated SO_REUSEPORT worker loop with explicit Slowloris request timeout and graceful draining handle.
+
+| Parameter | Description |
+| --- | --- |
+| `workerId` | Zero-based worker index. |
+| `host` | Bind IPv4 address. |
+| `port` | Bound TCP port number. |
+| `backlog` | Socket listen backlog size. |
+| `modeVal` | TransportMode integer value. |
+| `maxBodyBytes` | Maximum permitted HTTP payload bytes. |
+| `keepAliveMs` | Idle keep-alive timeout in milliseconds. |
+| `requestTimeoutMs` | Slowloris HTTP header/body completion timeout in milliseconds. |
+| `staticRoot` | Static file serving root directory. |
+| `cancelHandle` | Shared cancellation token handle. |
+| `reqCountHandle` | Shared atomic total-requests handle. |
+| `activeConnHandle` | Shared atomic active-connections handle. |
+| `cancelCountHandle` | Shared atomic cancelled-requests handle. |
+| `wakeFd` | Shared wakeup eventfd handle, or `-1`. |
+| `drainingHandle` | Shared atomic draining flag handle, or `0`. |
+
+**Returns:** Total requests processed by this worker thread.
+
 ---
 
 # Module `runtime.server`
@@ -10911,6 +11465,7 @@ High-level multi-worker web and socket server orchestrator built on upflow, SO_R
 | `reqCountHandle` | `reqCountHandle: int` |
 | `activeConnHandle` | `activeConnHandle: int` |
 | `cancelCountHandle` | `cancelCountHandle: int` |
+| `drainingHandle` | `drainingHandle: int` |
 | `wakeFds` | `wakeFds: List<int>` |
 | `started` | `started: bool` |
 
@@ -10956,6 +11511,7 @@ func stopGraceful(graceMs: int, reason: str) -> bool
 ```
 
 Waits up to `graceMs` milliseconds for active client connections to finish cleanly before triggering cooperative shutdown.
+Stops accepting new connections immediately via the draining flag so in-flight requests can drain deterministically.
 
 | Parameter | Description |
 | --- | --- |
@@ -11086,6 +11642,42 @@ Initializes a static file serve result.
 | `bytesSent` | Total payload bytes transmitted. |
 | `servedZeroCopy` | True when kernel `sendfile(2)` transferred the file payload. |
 
+### `ByteRangeResult`
+
+```up
+class ByteRangeResult
+```
+
+Resolved RFC 9110 byte-range selection for static and media streaming responses (`200`, `206`, or `416`).
+
+#### Fields
+
+| Field | Declaration |
+| --- | --- |
+| `isPartial` | `isPartial: bool` |
+| `unsatisfiable` | `unsatisfiable: bool` |
+| `start` | `start: int` |
+| `end` | `end: int` |
+| `length` | `length: int` |
+| `contentRange` | `contentRange: str` |
+
+#### `init`
+
+```up
+func init(isPartial: bool, unsatisfiable: bool, start: int, end: int, length: int, contentRange: str)
+```
+
+Initializes a resolved byte-range result.
+
+| Parameter | Description |
+| --- | --- |
+| `isPartial` | True when a valid partial `206` slice was selected. |
+| `unsatisfiable` | True when the requested range cannot be satisfied (`416`). |
+| `start` | Inclusive starting byte offset. |
+| `end` | Inclusive ending byte offset (`-1` when empty or unsatisfiable). |
+| `length` | Exact byte length to transmit. |
+| `contentRange` | Formatted `Content-Range` header value (`bytes start-end/total` or `bytes */total`). |
+
 ### `CachedStaticFile`
 
 ```up
@@ -11196,6 +11788,23 @@ func closeAll()
 Closes all cached open file descriptors when a worker shuts down.
 
 ## Functions
+
+### `resolveByteRange`
+
+```up
+func resolveByteRange(req: HttpRequest, fileSize: int, etagVal: str) -> ByteRangeResult
+```
+
+Resolves an HTTP `Range` request against `fileSize` and optional `If-Range` ETag validation per RFC 9110 §14.
+Supports `bytes=start-end`, open-ended `bytes=start-`, and suffix `bytes=-length` ranges required by Safari/iOS media players.
+
+| Parameter | Description |
+| --- | --- |
+| `req` | Parsed HTTP request. |
+| `fileSize` | Total byte size of the target file. |
+| `etagVal` | Current resource ETag used for `If-Range` matching. |
+
+**Returns:** `ByteRangeResult` describing full `200`, partial `206`, or unsatisfiable `416` framing.
 
 ### `sanitizeStaticPath`
 

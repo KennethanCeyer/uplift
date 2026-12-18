@@ -1,0 +1,497 @@
+##! Production HTTP quality and DX tests: RFC 9110 Range (206/416/Accept-Ranges/If-Range) media streaming, Slowloris 408 timeouts, 413 Payload Too Large, graceful shutdown in-flight drain, RFC 7807 problem+json, dev colored logs, and accessible OpenAPI UI.
+
+import io
+import net
+import file
+import json
+import time
+import cancel
+import atomic
+import ServerConfig, TransportMode, mimeTypeForPath, statusReason from core.types
+import HttpRequest, parseHttpRequest, parseStrictNonNegInt from protocol.http_parser
+import HttpResponse, ProblemDetails from protocol.http_codec
+import TcpSocket, WsConn, wsEncodeFrame from protocol.socket
+import resolveByteRange from runtime.static_files
+import UpliftServer from runtime.server
+import UpliftApp, formatLatencyMs, formatAccessLogLine from app.app
+import Context from app.context
+import OpenApiGenerator from mvc.openapi
+import TestRequest, TestClient from testing.testing
+
+## Route sleeping briefly to test graceful shutdown in-flight request draining.
+@get("/api/drain-slow")
+func drainSlowHandler(c: Context) -> nil {
+    time.sleepMs(60)
+    c.json("{\"drained\":true}")
+}
+
+## Route exercising RFC 7807 Problem Details helpers on `Context`.
+@get("/api/problem-demo/:kind")
+func problemDemoHandler(c: Context) -> nil {
+    k = c.param("kind")
+    if k == "conflict" {
+        c.conflict("Resource version mismatch")
+    } else if k == "unprocessable" {
+        c.unprocessable("Field email is required")
+    } else if k == "payload" {
+        c.payloadTooLarge("Upload exceeds 1 MiB")
+    } else if k == "rate" {
+        c.tooManyRequests("Retry after 30s")
+    } else if k == "typed" {
+        c.problemWithType(400, "https://uplift.uplang.dev/problems/invalid-query", "Invalid Query", "limit must be positive")
+    } else if k == "abort" {
+        c.abortProblem(403, "Forbidden", "Scope admin required")
+    } else if k == "boom" {
+        throw "unexpected handler crash"
+    } else {
+        c.internalError("Downstream timeout")
+    }
+}
+
+## Reads raw response bytes from a TCP socket until EOF or bounded timeout.
+## @param fd Connected client socket descriptor.
+## @param timeoutMs Maximum wait duration in milliseconds.
+## @returns Accumulated response string.
+func readAllSocketTimeout(fd: int, timeoutMs: int) -> str {
+    net.setNonBlocking(fd, true)
+    sb = StrBuf()
+    deadline = time.nowMs() + timeoutMs
+    while time.nowMs() < deadline {
+        chunk = net.readFd(fd, 8192)
+        st = net.lastStatus()
+        if st > 0 {
+            sb.append(chunk)
+        } else if st == 0 {
+            break
+        } else if st == -2 {
+            if len(sb.str()) > 0 {
+                time.sleepMs(8)
+                more = net.readFd(fd, 8192)
+                if net.lastStatus() > 0 { sb.append(more) }
+                else { break }
+            } else {
+                time.sleepMs(5)
+            }
+        } else {
+            break
+        }
+    }
+    return sb.str()
+}
+
+## Background client verifying live TCP Range 206/416, Slowloris 408, 413 Payload Too Large, and graceful drain on `UpliftApp`.
+## @param port Bound ephemeral port.
+## @param cancelHandle App cancellation handle.
+## @returns `1` when all checks pass.
+func driveRangeAndHardeningClient(port: int, cancelHandle: int) -> int {
+    try {
+        time.sleepMs(25)
+        cli = TestClient("127.0.0.1", port)
+
+        # 1. Live SPA & prefix static media Range 206 (Safari/iOS probe 0-1, mid-range, suffix, open-ended, If-Range, 416)
+        fullMedia = cli.get("/media/clip.mp4").assertOk()
+        assertEq(fullMedia.headerOr("accept-ranges", ""), "bytes")
+        assertEq(fullMedia.headerOr("content-type", ""), "video/mp4")
+        assertEq(fullMedia.body, "ABCDEFGHIJKLMNOPQRSTUVWXYZ")
+        etag = fullMedia.headerOr("etag", "")
+        assertTrue(etag != "")
+
+        # Safari/iOS 2-byte initial probe
+        probe = cli.send(TestRequest("GET", "/media/clip.mp4").header("Range", "bytes=0-1"))
+        assertEq(probe.statusCode, 206)
+        assertEq(probe.headerOr("content-range", ""), "bytes 0-1/26")
+        assertEq(probe.headerOr("accept-ranges", ""), "bytes")
+        assertEq(probe.body, "AB")
+
+        # SPA audio Range 206 + suffix range + 416 + If-Range mismatch
+        spaProbe = cli.send(TestRequest("GET", "/track.mp3").header("Range", "bytes=20-"))
+        assertEq(spaProbe.statusCode, 206)
+        assertEq(spaProbe.headerOr("content-type", ""), "audio/mpeg")
+        assertEq(spaProbe.headerOr("content-range", ""), "bytes 20-25/26")
+        assertEq(spaProbe.body, "UVWXYZ")
+
+        spaSuffix = cli.send(TestRequest("GET", "/track.mp3").header("Range", "bytes=-4"))
+        assertEq(spaSuffix.statusCode, 206)
+        assertEq(spaSuffix.headerOr("content-range", ""), "bytes 22-25/26")
+        assertEq(spaSuffix.body, "WXYZ")
+
+        spaIfMatch = cli.send(TestRequest("GET", "/track.mp3").header("Range", "bytes=0-3").header("If-Range", "\"wrong-etag\""))
+        assertEq(spaIfMatch.statusCode, 200)
+        assertEq(spaIfMatch.body, "ABCDEFGHIJKLMNOPQRSTUVWXYZ")
+
+        spa416 = cli.send(TestRequest("GET", "/track.mp3").header("Range", "bytes=500-600"))
+        assertEq(spa416.statusCode, 416)
+        assertEq(spa416.headerOr("content-range", ""), "bytes */26")
+
+        # 2. 413 Payload Too Large (Content-Length > maxBodyBytes=64)
+        bigFd = net.connect("127.0.0.1", port)
+        assertTrue(bigFd >= 0)
+        bigReq = "POST /api/drain-slow HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: 128\r\n\r\n" + ("x" * 128)
+        net.writeAllFd(bigFd, bigReq)
+        bigResp = readAllSocketTimeout(bigFd, 500)
+        net.closeFd(bigFd)
+        assertTrue(bigResp.contains("HTTP/1.1 413 Payload Too Large"))
+        assertTrue(bigResp.contains("application/problem+json"))
+
+        # 3. Slowloris header trickle timeout -> 408 Request Timeout
+        slowFd = net.connect("127.0.0.1", port)
+        assertTrue(slowFd >= 0)
+        net.writeAllFd(slowFd, "GET /media/clip.mp4 HTTP/1.1\r\nHost: 127.0.0.1\r\n")
+        time.sleepMs(50)
+        net.writeAllFd(slowFd, "X-Slow-1: a\r\n")
+        time.sleepMs(50)
+        net.writeAllFd(slowFd, "X-Slow-2: b\r\n")
+        slowResp = readAllSocketTimeout(slowFd, 600)
+        net.closeFd(slowFd)
+        assertTrue(slowResp.contains("HTTP/1.1 408 Request Timeout"))
+        assertTrue(slowResp.contains("application/problem+json"))
+
+        # 4. Slowloris incomplete body timeout -> 408 Request Timeout
+        slowBodyFd = net.connect("127.0.0.1", port)
+        assertTrue(slowBodyFd >= 0)
+        net.writeAllFd(slowBodyFd, "POST /api/drain-slow HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: 40\r\n\r\npart")
+        slowBodyResp = readAllSocketTimeout(slowBodyFd, 600)
+        net.closeFd(slowBodyFd)
+        assertTrue(slowBodyResp.contains("HTTP/1.1 408 Request Timeout"))
+
+        return 1
+    } catch err {
+        io.eprintln("driveRangeAndHardeningClient failed: " + err.message())
+        cancel.triggerReason(cancelHandle, "range_hardening_err")
+        return -1
+    }
+}
+
+## Background client executing an in-flight slow request during graceful shutdown.
+## @param port Bound ephemeral port.
+## @returns `1` if the in-flight request completes with `200 OK` and expected JSON body.
+func driveInFlightDrainClient(port: int) -> int {
+    fd = net.connect("127.0.0.1", port)
+    if fd < 0 { return -1 }
+    req = "GET /api/drain-slow HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: keep-alive\r\n\r\n"
+    if net.writeAllFd(fd, req) < 0 {
+        net.closeFd(fd)
+        return -2
+    }
+    resp = readAllSocketTimeout(fd, 1500)
+    net.closeFd(fd)
+    if resp.contains("HTTP/1.1 200 OK") && resp.contains("\"drained\":true") {
+        return 1
+    }
+    io.eprintln("driveInFlightDrainClient unexpected resp: " + resp)
+    return -3
+}
+
+## Background driver for the live `UpliftApp` Range, Slowloris, 413, and graceful shutdown in-flight drain test.
+## @param port Bound ephemeral port.
+## @param cancelHandle App cancellation handle.
+## @param activeConnHandle App active connection atomic handle.
+## @param drainingHandle App draining atomic handle.
+## @returns `1` when all checks including graceful drain succeed.
+func driveAppFullHardening(port: int, cancelHandle: int, activeConnHandle: int, drainingHandle: int) -> int {
+    out cancel.triggerReason(cancelHandle, "range_hardening_done")
+    try {
+        rc1 = driveRangeAndHardeningClient(port, cancelHandle)
+        if rc1 != 1 { return -1 }
+
+        # Trigger an in-flight slow request, wait until accepted, then activate graceful drain while executing
+        inFlight = up driveInFlightDrainClient(port)
+        waitConnEnd = time.nowMs() + 500
+        while atomic.load(activeConnHandle) == 0 && time.nowMs() < waitConnEnd {
+            time.sleepMs(2)
+        }
+        atomic.store(drainingHandle, 1)
+        deadline = time.nowMs() + 1500
+        while atomic.load(activeConnHandle) > 0 && time.nowMs() < deadline {
+            time.sleepMs(2)
+        }
+        drained = atomic.load(activeConnHandle) == 0
+        cancel.triggerReason(cancelHandle, "graceful_drain_done")
+        if down inFlight != 1 { return -2 }
+        if !drained { return -3 }
+        return 1
+    } catch err {
+        io.eprintln("driveAppFullHardening failed: " + err.message())
+        return -4
+    }
+}
+
+## Background driver for the live `UpliftServer` Slowloris 408, 413 Payload Too Large, and graceful drain test.
+## @param port Bound ephemeral port.
+## @param cancelHandle Server cancellation handle.
+## @param activeConnHandle Server active connection atomic handle.
+## @param drainingHandle Server draining atomic handle.
+## @returns `1` when all checks pass.
+func driveServerHardening(port: int, cancelHandle: int, activeConnHandle: int, drainingHandle: int) -> int {
+    out cancel.triggerReason(cancelHandle, "srv_hardening_done")
+    try {
+        time.sleepMs(20)
+
+        # 413 Payload Too Large on UpliftServer event_loop
+        fd413 = net.connect("127.0.0.1", port)
+        assertTrue(fd413 >= 0)
+        net.writeAllFd(fd413, "POST /echo HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: 64\r\n\r\n" + ("z" * 64))
+        r413 = readAllSocketTimeout(fd413, 500)
+        net.closeFd(fd413)
+        assertTrue(r413.contains("HTTP/1.1 413 Payload Too Large"))
+        assertTrue(r413.contains("application/problem+json"))
+
+        # Slowloris 408 Request Timeout on UpliftServer event_loop
+        fd408 = net.connect("127.0.0.1", port)
+        assertTrue(fd408 >= 0)
+        net.writeAllFd(fd408, "GET /health HTTP/1.1\r\nHost: 127.0.0.1\r\n")
+        time.sleepMs(45)
+        net.writeAllFd(fd408, "X-Drip: 1\r\n")
+        r408 = readAllSocketTimeout(fd408, 600)
+        net.closeFd(fd408)
+        assertTrue(r408.contains("HTTP/1.1 408 Request Timeout"))
+
+        # Activate draining and verify active connections reach 0
+        atomic.store(drainingHandle, 1)
+        deadline = time.nowMs() + 500
+        while atomic.load(activeConnHandle) > 0 && time.nowMs() < deadline {
+            time.sleepMs(2)
+        }
+        assertEq(atomic.load(activeConnHandle), 0)
+        cancel.triggerReason(cancelHandle, "srv_hardening_done")
+        return 1
+    } catch err {
+        io.eprintln("driveServerHardening failed: " + err.message())
+        return -1
+    }
+}
+
+test "HTTP Range parser, resolveByteRange, media MIME types, and in-process UpliftApp 206/416/HEAD/If-Range" {
+    assertEq(parseStrictNonNegInt("0"), 0)
+    assertEq(parseStrictNonNegInt("1024"), 1024)
+    assertEq(parseStrictNonNegInt(""), -1)
+    assertEq(parseStrictNonNegInt("12a"), -1)
+
+    assertEq(mimeTypeForPath("/v/demo.mp4"), "video/mp4")
+    assertEq(mimeTypeForPath("/v/demo.webm"), "video/webm")
+    assertEq(mimeTypeForPath("/v/demo.mov"), "video/quicktime")
+    assertEq(mimeTypeForPath("/a/song.mp3"), "audio/mpeg")
+    assertEq(mimeTypeForPath("/a/song.m4a"), "audio/mp4")
+    assertEq(mimeTypeForPath("/a/song.ogg"), "audio/ogg")
+    assertEq(mimeTypeForPath("/a/song.opus"), "audio/opus")
+    assertEq(mimeTypeForPath("/a/song.wav"), "audio/wav")
+    assertEq(mimeTypeForPath("/a/song.flac"), "audio/flac")
+    assertEq(mimeTypeForPath("/a/song.aac"), "audio/aac")
+    assertEq(mimeTypeForPath("/s/live.m3u8"), "application/vnd.apple.mpegurl")
+    assertEq(mimeTypeForPath("/s/seg.ts"), "video/mp2t")
+    assertEq(mimeTypeForPath("/i/pic.avif"), "image/avif")
+    assertEq(statusReason(409), "Conflict")
+    assertEq(statusReason(422), "Unprocessable Entity")
+    assertEq(statusReason(431), "Request Header Fields Too Large")
+
+    # Parser edge cases: oversized header & oversized chunked body set payloadTooLarge
+    hugeHdr = "GET / HTTP/1.1\r\nX-Pad: " + ("a" * 66000) + "\r\n\r\n"
+    rHuge = parseHttpRequest(hugeHdr, 1024)
+    assertFalse(rHuge.valid)
+    assertTrue(rHuge.payloadTooLarge)
+
+    untermHuge = "GET / HTTP/1.1\r\nX-Pad: " + ("a" * 66000)
+    rUnterm = parseHttpRequest(untermHuge, 1024)
+    assertFalse(rUnterm.valid)
+    assertTrue(rUnterm.payloadTooLarge)
+
+    chunkTooBig = "POST / HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\n10\r\n0123456789abcdef\r\n0\r\n\r\n"
+    rChunk = parseHttpRequest(chunkTooBig, 8)
+    assertFalse(rChunk.valid)
+    assertTrue(rChunk.payloadTooLarge)
+
+    # Suffix, open-ended, multi-range, and invalid Range parsing
+    rSuf = parseHttpRequest("GET /f HTTP/1.1\r\nRange: bytes=-5\r\n\r\n", 1024)
+    assertTrue(rSuf.hasRange && rSuf.rangeIsSuffix && !rSuf.rangeInvalid)
+    brSuf = resolveByteRange(rSuf, 26, "\"e1\"")
+    assertTrue(brSuf.isPartial && !brSuf.unsatisfiable)
+    assertEq(brSuf.start, 21)
+    assertEq(brSuf.end, 25)
+    assertEq(brSuf.contentRange, "bytes 21-25/26")
+
+    rBad1 = parseHttpRequest("GET /f HTTP/1.1\r\nRange: bytes=abc-def\r\n\r\n", 1024)
+    assertTrue(rBad1.hasRange && rBad1.rangeInvalid)
+    assertTrue(resolveByteRange(rBad1, 26, "\"e1\"").unsatisfiable)
+
+    rBad2 = parseHttpRequest("GET /f HTTP/1.1\r\nRange: bytes=10-5\r\n\r\n", 1024)
+    assertTrue(rBad2.hasRange && rBad2.rangeInvalid)
+
+    rBad3 = parseHttpRequest("GET /f HTTP/1.1\r\nRange: bytes=-0\r\n\r\n", 1024)
+    assertTrue(rBad3.hasRange && rBad3.rangeInvalid)
+
+    rBad4 = parseHttpRequest("GET /f HTTP/1.1\r\nRange: bytes=-\r\n\r\n", 1024)
+    assertTrue(rBad4.hasRange && rBad4.rangeInvalid)
+
+    rMulti = parseHttpRequest("GET /f HTTP/1.1\r\nRange: bytes=0-3, 10-12\r\n\r\n", 1024)
+    brMulti = resolveByteRange(rMulti, 26, "\"e1\"")
+    assertTrue(brMulti.isPartial)
+    assertEq(brMulti.contentRange, "bytes 0-3/26")
+
+    # In-process UpliftApp static + SPA Range verification
+    stDir = file.tempDir().replace("\\", "/") + "/uplift_range_inproc"
+    file.mkdirAll(stDir)
+    file.writeAll(stDir + "/sample.mp4", "ABCDEFGHIJKLMNOPQRSTUVWXYZ")
+    file.writeAll(stDir + "/index.html", "<html>SPA</html>")
+
+    app = UpliftApp().useStatic("/media", stDir).useStaticSpa(stDir, "").useSecurityHeaders()
+
+    res206 = app.handle(TestRequest("GET", "/media/sample.mp4").header("Range", "bytes=0-1").toHttpRequest())
+    assertEq(res206.statusCode, 206)
+    assertEq(res206.body, "AB")
+    assertEq(res206.contentTypeVal, "video/mp4")
+
+    resHead = app.handle(TestRequest("HEAD", "/media/sample.mp4").header("Range", "bytes=5-9").toHttpRequest())
+    assertEq(resHead.statusCode, 206)
+    assertTrue(resHead.isHeadOnly)
+    assertEq(resHead.body, "")
+
+    res416 = app.handle(TestRequest("GET", "/media/sample.mp4").header("Range", "bytes=99-120").toHttpRequest())
+    assertEq(res416.statusCode, 416)
+
+    resSpa206 = app.handle(TestRequest("GET", "/sample.mp4").header("Range", "bytes=-6").toHttpRequest())
+    assertEq(resSpa206.statusCode, 206)
+    assertEq(resSpa206.body, "UVWXYZ")
+
+    app.close()
+}
+
+test "live UpliftApp Range 206/416, Slowloris 408 timeout, 413 Payload Too Large, and graceful shutdown in-flight drain" {
+    mediaDir = file.tempDir().replace("\\", "/") + "/uplift_range_live"
+    file.mkdirAll(mediaDir)
+    file.writeAll(mediaDir + "/clip.mp4", "ABCDEFGHIJKLMNOPQRSTUVWXYZ")
+    file.writeAll(mediaDir + "/track.mp3", "ABCDEFGHIJKLMNOPQRSTUVWXYZ")
+    file.writeAll(mediaDir + "/index.html", "<html>LIVE_SPA</html>")
+
+    app = UpliftApp()
+        .workers(1)
+        .maxBody(64)
+        .useRequestTimeout(130)
+        .useKeepAliveTimeout(2000)
+        .useStatic("/media", mediaDir)
+        .useStaticSpa(mediaDir, "")
+        .useProblemDetails()
+
+    port = app.bind("127.0.0.1", 0)
+    assertTrue(port > 0)
+
+    drvFlow = up driveAppFullHardening(port, app.cancelHandle, app.activeConnHandle, app.drainingHandle)
+    handled = app.serveBlocking(false)
+    assertEq(down drvFlow, 1)
+    assertTrue(handled >= 7)
+    assertEq(app.activeConnections(), 0)
+    assertTrue(app.stopGraceful(50, "already_drained"))
+    app.close()
+}
+
+test "live UpliftServer Slowloris 408 timeout, 413 Payload Too Large, and WsConn 1009 frame guard" {
+    cfg = ServerConfig("127.0.0.1", 0, 1)
+    cfg.maxBodyBytes = 32
+    cfg.requestTimeoutMs = 120
+    cfg.keepAliveTimeoutMs = 2000
+    srv = UpliftServer(cfg, TransportMode.Http)
+    port = srv.bind()
+    assertTrue(port > 0)
+
+    drvFlow = up driveServerHardening(port, srv.cancelHandle, srv.activeConnHandle, srv.drainingHandle)
+    srv.serveBlocking(false)
+    assertEq(down drvFlow, 1)
+    assertTrue(srv.stats().cancelledRequests >= 1)
+
+    # TcpSocket.readWithTimeout returns empty cleanly on silent peer without hanging
+    lfd = net.listenReuse("127.0.0.1", 0, 16)
+    lport = net.port(lfd)
+    c1 = net.connect("127.0.0.1", lport)
+    s1 = net.accept(lfd)
+    sock = TcpSocket(s1)
+    assertEq(sock.readWithTimeout(64, 25), "")
+
+    # WsConn maxFrameBytes rejects oversized frame with RFC 6455 close 1009
+    ws = WsConn("w1", s1).setMaxFrameBytes(16)
+    net.writeAllFd(c1, wsEncodeFrame(1, "01234567890123456789012345678901", true))
+    time.sleepMs(10)
+    assertTrue(ws.recv() == nil)
+    assertFalse(ws.isOpen())
+    net.closeFd(c1)
+    net.closeFd(lfd)
+
+    assertTrue(srv.stopGraceful(50, "done"))
+    srv.close()
+}
+
+test "Dev colored access logs, RFC 7807 ProblemDetails helpers, and accessible OpenAPI Swagger UI" {
+    assertEq(formatLatencyMs(0), "0.00ms")
+    assertEq(formatLatencyMs(80), "0.08ms")
+    assertEq(formatLatencyMs(1250), "1.25ms")
+
+    plain = formatAccessLogLine("GET", "/api/tasks", 200, 1540, "127.0.0.1", "req-9", false)
+    assertTrue(plain.contains("GET /api/tasks 200 1.54ms"))
+    assertTrue(plain.contains("rid=req-9"))
+
+    colored200 = formatAccessLogLine("POST", "/api/tasks", 201, 420, "127.0.0.1", "req-10", true)
+    assertTrue(colored200.contains("[1;32m"))
+    assertTrue(colored200.contains("0.42ms"))
+    assertTrue(colored200.contains("rid=req-10"))
+
+    colored404 = formatAccessLogLine("DELETE", "/api/tasks/1", 404, 150, "127.0.0.1", "", true)
+    assertTrue(colored404.contains("[1;31m"))
+    assertTrue(colored404.contains("[1;33m"))
+    assertTrue(colored404.contains("rid=-"))
+
+    colored500 = formatAccessLogLine("PUT", "/api/tasks/1", 500, 990, "127.0.0.1", "req-err", true)
+    assertTrue(colored500.contains("500"))
+
+    pd = ProblemDetails(422, "", "Validation failed")
+        .withType("https://uplift.uplang.dev/problems/validation")
+        .withInstance("/api/users")
+        .withRequestId("req-42")
+        .withExtension("field", "email")
+    pj = json.parse(pd.toJson())
+    assertEq(pj.get("title").asStr(), "Unprocessable Entity")
+    assertEq(pj.get("status").asInt(), 422)
+    assertEq(pj.get("requestId").asStr(), "req-42")
+    assertEq(pj.get("field").asStr(), "email")
+    pRes = pd.toResponse()
+    assertEq(pRes.statusCode, 422)
+    assertEq(pRes.contentTypeVal, "application/problem+json; charset=utf-8")
+
+    # UpliftApp.useDevMode() enables colored logs, X-Request-Id, and RFC 7807 problem+json errors
+    app = UpliftApp().useDevMode().useOpenApi("/openapi.json", "/docs")
+    r409 = app.handle(TestRequest("GET", "/api/problem-demo/conflict").header("X-Request-Id", "trace-7").toHttpRequest())
+    assertEq(r409.statusCode, 409)
+    assertEq(r409.contentTypeVal, "application/problem+json; charset=utf-8")
+    assertTrue(r409.body.contains("\"requestId\":\"trace-7\""))
+
+    assertEq(app.handle(TestRequest("GET", "/api/problem-demo/unprocessable").toHttpRequest()).statusCode, 422)
+    assertEq(app.handle(TestRequest("GET", "/api/problem-demo/payload").toHttpRequest()).statusCode, 413)
+    assertEq(app.handle(TestRequest("GET", "/api/problem-demo/rate").toHttpRequest()).statusCode, 429)
+    assertEq(app.handle(TestRequest("GET", "/api/problem-demo/typed").toHttpRequest()).body.contains("invalid-query"), true)
+    assertEq(app.handle(TestRequest("GET", "/api/problem-demo/abort").toHttpRequest()).statusCode, 403)
+    assertEq(app.handle(TestRequest("GET", "/api/problem-demo/other").toHttpRequest()).statusCode, 500)
+
+    rBoom = app.handle(TestRequest("GET", "/api/problem-demo/boom").toHttpRequest())
+    assertEq(rBoom.statusCode, 500)
+    assertEq(rBoom.contentTypeVal, "application/problem+json; charset=utf-8")
+    assertTrue(rBoom.body.contains("unexpected handler crash"))
+
+    r404 = app.handle(TestRequest("GET", "/no-such-endpoint").toHttpRequest())
+    assertEq(r404.statusCode, 404)
+    assertEq(r404.contentTypeVal, "application/problem+json; charset=utf-8")
+
+    r405 = app.handle(TestRequest("DELETE", "/api/drain-slow").toHttpRequest())
+    assertEq(r405.statusCode, 405)
+    assertEq(r405.contentTypeVal, "application/problem+json; charset=utf-8")
+
+    # Accessible OpenAPI /docs HTML UI checks
+    gen = OpenApiGenerator("Demo API", "1.0.0", "Desc", "http://localhost")
+    html = gen.renderDocsHtml("/openapi.json")
+    assertTrue(html.contains("Skip to API endpoints"))
+    assertTrue(html.contains("aria-live=\"polite\""))
+    assertTrue(html.contains("aria-expanded"))
+    assertTrue(html.contains("role=\"tablist\""))
+    assertTrue(html.contains("Copy Response"))
+    assertTrue(html.contains("Format JSON"))
+    assertTrue(html.contains("Ctrl+Enter to send"))
+    assertTrue(html.contains("x-request-id"))
+    assertTrue(html.contains("copyTextSafe"))
+    app.close()
+}

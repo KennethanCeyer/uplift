@@ -43,6 +43,9 @@ class HttpRequest {
     hasRange: bool
     rangeStart: int
     rangeEnd: int
+    rangeIsSuffix: bool
+    rangeInvalid: bool
+    payloadTooLarge: bool
     requestId: str
     cancelHandle: int
 
@@ -67,6 +70,9 @@ class HttpRequest {
         this.hasRange = false
         this.rangeStart = 0
         this.rangeEnd = -1
+        this.rangeIsSuffix = false
+        this.rangeInvalid = false
+        this.payloadTooLarge = false
         this.requestId = ""
         this.cancelHandle = 0
     }
@@ -199,21 +205,80 @@ func parseQueryString(rawQuery: str) -> Map<str, str> {
     return out
 }
 
-## Parses a single-range HTTP `Range: bytes=start-end` header value.
+## Parses an ASCII decimal string containing only digits `0`..`9` into a non-negative integer.
+## @param raw Input digit string.
+## @returns Non-negative integer value, or `-1` when empty or containing non-digit bytes.
+func parseStrictNonNegInt(raw: str) -> int {
+    n = len(raw)
+    if n == 0 || n > 18 { return -1 }
+    sp = raw.readN(0, n)
+    acc = 0
+    for i in range(n) {
+        b = sp.byteAt(i)
+        if b < 48 || b > 57 { return -1 }
+        acc = acc * 10 + (b - 48)
+    }
+    return acc
+}
+
+## Parses an RFC 9110 HTTP `Range: bytes=...` header supporting `start-end`, open-ended `start-`, and suffix `-length` forms.
+## Marks `req.rangeInvalid = true` for syntactically invalid byte ranges so static handlers return `416 Range Not Satisfiable`.
 ## @param val Raw Range header string.
-## @param req Request object to populate with `hasRange`, `rangeStart`, and `rangeEnd`.
+## @param req Request object to populate with `hasRange`, `rangeStart`, `rangeEnd`, `rangeIsSuffix`, and `rangeInvalid`.
 func parseRangeHeader(val: str, req: HttpRequest) -> nil {
-    if !val.startsWith("bytes=") { return }
-    spec = val.readN(6, len(val) - 6).toStr().trim()
+    trimmed = val.trim()
+    if len(trimmed) < 6 { return }
+    unit = trimmed.readN(0, 6).toStr().toLower()
+    if unit != "bytes=" { return }
+    specAll = trimmed.readN(6, len(trimmed) - 6).toStr().trim()
+    req.hasRange = true
+    req.rangeIsSuffix = false
+    req.rangeInvalid = false
+    if specAll == "" {
+        req.rangeInvalid = true
+        return
+    }
+    # Use the first byte-range-spec if a multi-range list was provided
+    spec = specAll
+    comma = specAll.indexOf(",")
+    if comma >= 0 {
+        spec = specAll.readN(0, comma).toStr().trim()
+    }
     dash = spec.indexOf("-")
-    if dash < 0 { return }
+    if dash < 0 {
+        req.rangeInvalid = true
+        return
+    }
     sPart = spec.readN(0, dash).toStr().trim()
     ePart = spec.readN(dash + 1, len(spec) - dash - 1).toStr().trim()
-    if sPart == "" { return }
-    req.hasRange = true
-    req.rangeStart = sPart.toInt()
+    if sPart == "" && ePart == "" {
+        req.rangeInvalid = true
+        return
+    }
+    if sPart == "" {
+        suf = parseStrictNonNegInt(ePart)
+        if suf <= 0 {
+            req.rangeInvalid = true
+            return
+        }
+        req.rangeIsSuffix = true
+        req.rangeStart = suf
+        req.rangeEnd = -1
+        return
+    }
+    st = parseStrictNonNegInt(sPart)
+    if st < 0 {
+        req.rangeInvalid = true
+        return
+    }
+    req.rangeStart = st
     if ePart != "" {
-        req.rangeEnd = ePart.toInt()
+        en = parseStrictNonNegInt(ePart)
+        if en < 0 || en < st {
+            req.rangeInvalid = true
+            return
+        }
+        req.rangeEnd = en
     } else {
         req.rangeEnd = -1
     }
@@ -305,8 +370,16 @@ func parseHttpRequest(raw: str, maxBodyBytes: int) -> HttpRequest {
 
     hdrEnd = findHeaderEnd(sp)
     if hdrEnd < 0 {
+        if n > 65536 {
+            req.payloadTooLarge = true
+            return req
+        }
         req.valid = true
         req.complete = false
+        return req
+    }
+    if hdrEnd > 65536 {
+        req.payloadTooLarge = true
         return req
     }
 
@@ -405,6 +478,10 @@ func parseHttpRequest(raw: str, maxBodyBytes: int) -> HttpRequest {
 
     bodyStart = hdrEnd + 4
     if req.isChunked {
+        if (n - bodyStart) > (maxBodyBytes + 65536) {
+            req.payloadTooLarge = true
+            return req
+        }
         cr = decodeChunkedBody(raw, bodyStart)
         if !cr.valid { return req }
         if !cr.complete {
@@ -412,7 +489,10 @@ func parseHttpRequest(raw: str, maxBodyBytes: int) -> HttpRequest {
             req.complete = false
             return req
         }
-        if len(cr.body) > maxBodyBytes { return req }
+        if len(cr.body) > maxBodyBytes {
+            req.payloadTooLarge = true
+            return req
+        }
         req.body = cr.body
         req.contentLength = len(cr.body)
         req.consumedBytes = bodyStart + cr.consumedBytes
@@ -421,7 +501,11 @@ func parseHttpRequest(raw: str, maxBodyBytes: int) -> HttpRequest {
         return req
     }
 
-    if req.contentLength < 0 || req.contentLength > maxBodyBytes {
+    if req.contentLength < 0 {
+        return req
+    }
+    if req.contentLength > maxBodyBytes {
+        req.payloadTooLarge = true
         return req
     }
     if bodyStart + req.contentLength > n {

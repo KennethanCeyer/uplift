@@ -25,6 +25,79 @@ class StaticServeResult {
     }
 }
 
+## Resolved RFC 9110 byte-range selection for static and media streaming responses (`200`, `206`, or `416`).
+class ByteRangeResult {
+    isPartial: bool
+    unsatisfiable: bool
+    start: int
+    end: int
+    length: int
+    contentRange: str
+
+    ## Initializes a resolved byte-range result.
+    ## @param isPartial True when a valid partial `206` slice was selected.
+    ## @param unsatisfiable True when the requested range cannot be satisfied (`416`).
+    ## @param start Inclusive starting byte offset.
+    ## @param end Inclusive ending byte offset (`-1` when empty or unsatisfiable).
+    ## @param length Exact byte length to transmit.
+    ## @param contentRange Formatted `Content-Range` header value (`bytes start-end/total` or `bytes */total`).
+    func init(isPartial: bool, unsatisfiable: bool, start: int, end: int, length: int, contentRange: str) {
+        this.isPartial = isPartial
+        this.unsatisfiable = unsatisfiable
+        this.start = start
+        this.end = end
+        this.length = length
+        this.contentRange = contentRange
+    }
+}
+
+## Resolves an HTTP `Range` request against `fileSize` and optional `If-Range` ETag validation per RFC 9110 §14.
+## Supports `bytes=start-end`, open-ended `bytes=start-`, and suffix `bytes=-length` ranges required by Safari/iOS media players.
+## @param req Parsed HTTP request.
+## @param fileSize Total byte size of the target file.
+## @param etagVal Current resource ETag used for `If-Range` matching.
+## @returns `ByteRangeResult` describing full `200`, partial `206`, or unsatisfiable `416` framing.
+func resolveByteRange(req: HttpRequest, fileSize: int, etagVal: str) -> ByteRangeResult {
+    if !req.hasRange {
+        endOff = fileSize - 1
+        if endOff < 0 { endOff = -1 }
+        return ByteRangeResult(false, false, 0, endOff, fileSize, "")
+    }
+    ifRange = req.headerOr("if-range", "").trim()
+    if ifRange != "" && etagVal != "" {
+        # RFC 9110 §13.1.5: If-Range mismatch falls back to full 200 OK representation
+        if ifRange != etagVal {
+            endOff2 = fileSize - 1
+            if endOff2 < 0 { endOff2 = -1 }
+            return ByteRangeResult(false, false, 0, endOff2, fileSize, "")
+        }
+    }
+    if fileSize <= 0 || req.rangeInvalid {
+        return ByteRangeResult(false, true, 0, -1, 0, "bytes */" + str(fileSize))
+    }
+    rStart = 0
+    rEnd = fileSize - 1
+    if req.rangeIsSuffix {
+        suf = req.rangeStart
+        if suf <= 0 {
+            return ByteRangeResult(false, true, 0, -1, 0, "bytes */" + str(fileSize))
+        }
+        rStart = fileSize - suf
+        if rStart < 0 { rStart = 0 }
+        rEnd = fileSize - 1
+    } else {
+        rStart = req.rangeStart
+        rEnd = req.rangeEnd
+        if rEnd < 0 || rEnd >= fileSize { rEnd = fileSize - 1 }
+        if rStart < 0 || rStart >= fileSize || rStart > rEnd {
+            return ByteRangeResult(false, true, 0, -1, 0, "bytes */" + str(fileSize))
+        }
+    }
+    rLen = (rEnd - rStart) + 1
+    hdr = "bytes " + str(rStart) + "-" + str(rEnd) + "/" + str(fileSize)
+    return ByteRangeResult(true, false, rStart, rEnd, rLen, hdr)
+}
+
 ## Cached open read-only file descriptor, pre-formatted HTTP/1.1 200 header blocks, and optional bounded hot-body buffer for a worker thread.
 class CachedStaticFile {
     fd: int
@@ -267,25 +340,20 @@ func serveStaticFileZeroCopy(clientFd: int, req: HttpRequest, rootDir: str, relP
     }
 
     mime = mimeTypeForPath(fullPath)
-    sendOff = 0
-    sendLen = fileSize
+    br = resolveByteRange(req, fileSize, etagVal)
+    if br.unsatisfiable {
+        net.closeFd(ffd)
+        res416 = HttpResponse().status(416).header("Accept-Ranges", "bytes").header("Content-Range", br.contentRange).setKeepAlive(req.keepAlive).text("Range Not Satisfiable")
+        res416.writeToFd(clientFd)
+        return StaticServeResult(416, 0, false)
+    }
+    sendOff = br.start
+    sendLen = br.length
     statusCode = 200
     rangeHdr = ""
-
-    if req.hasRange {
-        rStart = req.rangeStart
-        rEnd = req.rangeEnd
-        if rEnd < 0 || rEnd >= fileSize { rEnd = fileSize - 1 }
-        if rStart < 0 || rStart >= fileSize || rStart > rEnd {
-            net.closeFd(ffd)
-            res416 = HttpResponse().status(416).header("Content-Range", "bytes */" + str(fileSize)).setKeepAlive(req.keepAlive).text("Range Not Satisfiable")
-            res416.writeToFd(clientFd)
-            return StaticServeResult(416, 0, false)
-        }
-        sendOff = rStart
-        sendLen = (rEnd - rStart) + 1
+    if br.isPartial {
         statusCode = 206
-        rangeHdr = "bytes " + str(rStart) + "-" + str(rEnd) + "/" + str(fileSize)
+        rangeHdr = br.contentRange
     }
 
     res = HttpResponse().status(statusCode).contentType(mime).etag(etagVal).header("Accept-Ranges", "bytes").setKeepAlive(req.keepAlive)

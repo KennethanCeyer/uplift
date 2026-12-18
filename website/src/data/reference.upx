@@ -597,7 +597,7 @@ func writeCreated(clientFd: int) -> nil {
 func handleChat(hub: WsHub, userId: str, clientFd: int, wsKey: str) -> nil {
     wsOpt = wsAccept(userId, clientFd, wsKey)
     if wsOpt != nil {
-        with hub.openSession(wsOpt.expect("ws"), "lobby") as sess {
+        with hub.openSession(wsOpt, "lobby") as sess {
             sess.roomcastOthers("lobby", "{\\"event\\":\\"join\\"}")
             while sess.isOpen() {
                 msg = sess.recv()
