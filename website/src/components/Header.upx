@@ -10,22 +10,22 @@ func BrandLogo() {
 
 export func Header({ route, navigate, theme, toggleTheme, onOpenSearch }) {
     const startAndCore = DOC_CHAPTERS.filter((c) => c.group === DOC_GROUPS[0] || c.group === DOC_GROUPS[1])
-    const realtimeChapters = DOC_CHAPTERS.filter((c) => c.group === DOC_GROUPS[2])
-    const securityChapters = DOC_CHAPTERS.filter((c) => c.group === DOC_GROUPS[3])
+    const validationAndRealtime = DOC_CHAPTERS.filter((c) => c.group === DOC_GROUPS[2] || c.group === DOC_GROUPS[3])
+    const securityChapters = DOC_CHAPTERS.filter((c) => c.group === DOC_GROUPS[4])
 
     const docsColumns = [
         {
-            heading: "Getting Started & Core",
+            heading: "Start & Core HTTP",
             wide: true,
             items: startAndCore.map((ch) => ({ slug: ch.slug, title: ch.title, subtitle: ch.subtitle, href: "/docs/" + ch.slug }))
         },
         {
-            heading: "Real-Time & Runtime",
-            wide: false,
-            items: realtimeChapters.map((ch) => ({ slug: ch.slug, title: ch.title, subtitle: ch.subtitle, href: "/docs/" + ch.slug }))
+            heading: "API, Static & Real-Time",
+            wide: true,
+            items: validationAndRealtime.map((ch) => ({ slug: ch.slug, title: ch.title, subtitle: ch.subtitle, href: "/docs/" + ch.slug }))
         },
         {
-            heading: "Security, API & Tools",
+            heading: "Security, Ops & Tools",
             wide: false,
             items: securityChapters.map((ch) => ({ slug: ch.slug, title: ch.title, subtitle: ch.subtitle, href: "/docs/" + ch.slug })).concat([
                 { slug: "ref", title: "API Reference", subtitle: "All classes, methods, and signatures", href: "/reference" },

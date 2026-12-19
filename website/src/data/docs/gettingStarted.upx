@@ -1,0 +1,358 @@
+export const GETTING_STARTED_CHAPTERS = [
+    {
+        slug: "quickstart",
+        group: "Getting Started",
+        title: "Quickstart",
+        subtitle: "Install, write routes, and boot your first server",
+        description: "Install uplift, declare routes with @get/@post, verify with curl, and launch a multi-worker native HTTP + OpenAPI 3.1.0 server in under two minutes.",
+        editUrl: "https://github.com/KennethanCeyer/uplift/edit/main/docs/GETTING_STARTED.md",
+        mentalModel: {
+            stages: ["socket", "parser", "routing", "handler", "response"],
+            summary: "UpliftApp discovers every @get/@post/@route.group handler at compile time via reflect, compiles a native LLVM binary with 0 garbage collection, and serves keep-alive HTTP across SO_REUSEPORT epoll/kqueue workers."
+        },
+        sections: [
+            {
+                id: "install-add",
+                heading: "1. Add uplift to your up project",
+                body: "Install the standalone up v0.4.2+ toolchain and add uplift as a dependency in upkg.toml. Zero C compiler wrappers or external runtime VMs are required.",
+                codeTitle: "terminal",
+                codeLang: "bash",
+                code: `# Create a new project and add uplift
+mkdir hello-api && cd hello-api
+up pkg init hello-api
+up pkg add uplift`,
+                note: "Want the standalone CLI binary without writing a project first? Run the one-line installer on the Install page."
+            },
+            {
+                id: "first-server",
+                heading: "2. Write your first API server",
+                body: "Decorate plain functions with @get or @post, accept a Context parameter c, and call UpliftApp().listen(). Adding useDevMode() turns on colorized request logs with X-Request-Id and RFC 7807 Problem Details errors.",
+                steps: [
+                    { title: "Declare routes with decorators", text: "Attach @get(\"/api/users/:id\") directly to a function. No manual router registration boilerplate needed." },
+                    { title: "Read params, query, and JSON", text: "c.param(\"id\"), c.query(\"format\", \"full\"), and c.jsonBody() slice cleanly into the parsed request." },
+                    { title: "Enable OpenAPI 3.1.0 and dev mode", text: "Chain .useDevMode().useOpenApi(\"/openapi.json\", \"/docs\") before .workers(4).listen(...)." }
+                ],
+                codeTitle: "src/server.up",
+                codeLang: "up",
+                simPreset: "users_get",
+                code: `import UpliftApp from uplift.app.app
+import Context from uplift.app.context
+
+@get("/health")
+@apiSummary("Liveness check")
+func health(c: Context) -> nil {
+    c.json("{\\"status\\":\\"ok\\",\\"engine\\":\\"uplift\\"}")
+}
+
+@get("/api/users/:id")
+@apiSummary("Fetch user by ID")
+func getUser(c: Context) -> nil {
+    id = c.param("id")
+    fmt = c.query("format", "full")
+    c.json("{\\"id\\":\\"" + id + "\\",\\"name\\":\\"Ada Lovelace\\",\\"format\\":\\"" + fmt + "\\"}")
+}
+
+func main() {
+    app = UpliftApp()
+        .workers(4)
+        .useDevMode()
+        .useCors("*")
+        .useOpenApi("/openapi.json", "/docs")
+    app.listen("127.0.0.1", 8080)
+}`,
+                httpExample: {
+                    title: "Run & verify with curl",
+                    curl: "curl -i \"http://127.0.0.1:8080/api/users/42?format=compact\"",
+                    status: "HTTP/1.1 200 OK",
+                    headers: [
+                        "Content-Type: application/json; charset=utf-8",
+                        "X-Request-Id: req_01j9uplift",
+                        "Access-Control-Allow-Origin: *",
+                        "Content-Length: 59"
+                    ],
+                    body: "{\n  \"id\": \"42\",\n  \"name\": \"Ada Lovelace\",\n  \"format\": \"compact\"\n}"
+                }
+            },
+            {
+                id: "live-terminal-session",
+                heading: "3. Watch a live terminal session",
+                body: "Here is an end-to-end recording of installing uplift, starting 4 workers, sending authenticated REST requests, and streaming Server-Sent Events.",
+                widget: "cast",
+                castId: "session"
+            },
+            {
+                id: "try-inline-request",
+                heading: "4. Try a live request right here",
+                body: "Test the exact request lifecycle in your browser. Switch presets, toggle the response envelope interceptor, or trigger rate limiting to see how uplift executes every hook in microsecond order.",
+                widget: "inline-sim",
+                simConfig: {
+                    id: "qs-live",
+                    title: "Quickstart Live Request Simulator",
+                    caption: "Click Send or switch presets to inspect live HTTP headers, JSON body, and pipeline execution trace.",
+                    playgroundPreset: "users_get",
+                    cases: [
+                        { label: "GET /api/users/42", method: "GET", path: "/api/users/42?format=compact", authMode: "valid", envelopeEnabled: true, rateLimitExceeded: false },
+                        { label: "GET /health", method: "GET", path: "/health", authMode: "valid", envelopeEnabled: false, rateLimitExceeded: false },
+                        { label: "404 Not Found", method: "GET", path: "/api/unknown", authMode: "valid", envelopeEnabled: false, rateLimitExceeded: false }
+                    ]
+                }
+            }
+        ],
+        comparison: {
+            intro: "How uplift's quickstart model compares to mainstream frameworks:",
+            rows: [
+                { framework: "Express (Node.js)", equivalent: "app.get('/api/users/:id', (req, res) => ...)", tradeOff: "Express requires manual router mounting and separate swagger/validation packages; uplift compiles routes into a zero-GC native binary with built-in OpenAPI 3.1.0." },
+                { framework: "FastAPI (Python)", equivalent: "@app.get('/api/users/{id}')", tradeOff: "Similar decorator ergonomics and automatic OpenAPI docs, but uplift runs natively on epoll/kqueue at 370k req/s and 6.6 MB RSS instead of an ASGI Python process." },
+                { framework: "Axum (Rust)", equivalent: "Router::new().route('/api/users/:id', get(handler))", tradeOff: "Comparable native performance and memory discipline, while uplift avoids async trait lifetime boilerplate and includes built-in Swagger UI, MCP, and JWT/OAuth2." },
+                { framework: "Gin (Go)", equivalent: "r.GET('/api/users/:id', func(c *gin.Context))", tradeOff: "Very similar Context API (c.param, c.query, c.json), with zero stop-the-world GC pauses and deterministic scope teardown." }
+            ]
+        },
+        pitfalls: [
+            { title: "Binding 127.0.0.1 vs 0.0.0.0 in containers", detail: "Local examples bind 127.0.0.1 for safety. Inside Docker or Kubernetes, bind 0.0.0.0 so the container port is reachable from the host or ingress controller." },
+            { title: "Forgetting useDevMode() during local debugging", detail: "By default uplift favors minimal hot-path overhead. Call .useDevMode() in development to get ANSI color request logs with latency and RFC 7807 error details." }
+        ],
+        related: ["architecture", "routing", "context", "examples"]
+    },
+    {
+        slug: "architecture",
+        group: "Getting Started",
+        title: "Architecture & Request Lifecycle",
+        subtitle: "epoll/kqueue workers, StrSpan parsing, and zero-GC teardown",
+        description: "Understand how uplift sustains 370,015 req/s at a flat 6.6 MB RSS: SO_REUSEPORT multi-worker event loops, zero-copy StrSpan slicing, compile-time dispatch, and lexical scope memory reclamation.",
+        editUrl: "https://github.com/KennethanCeyer/uplift/edit/main/docs/ARCHITECTURE.md",
+        mentalModel: {
+            stages: ["socket", "parser", "routing", "middleware", "interceptor", "handler", "response"],
+            summary: "Every HTTP request travels through seven deterministic stages inside a single worker thread with zero mutex contention on the hot path and zero garbage collector pauses."
+        },
+        sections: [
+            {
+                id: "worker-topology",
+                heading: "Multi-worker SO_REUSEPORT architecture",
+                body: "On Linux, uplift opens one SO_REUSEPORT listening socket per worker thread so the kernel distributes incoming TCP connections directly to per-worker epoll loops without a shared acceptor lock. On macOS (kqueue) and Windows (WSAPoll), a lightweight acceptor fans connections round-robin across lock-free per-worker descriptor queues.",
+                widget: "diagram",
+                diagramId: "workers",
+                caption: "Figure 1: Each worker owns its own epoll/kqueue loop, StrSpan scratch buffer, and SSE frame buffer — eliminating cross-core cache bouncing."
+            },
+            {
+                id: "seven-stages",
+                heading: "The 7 stages of a request",
+                body: "Knowing the exact execution order prevents subtle bugs around headers, authentication, error recovery, and telemetry.",
+                steps: [
+                    { title: "1. Socket accept & TLS/ALPN", text: "Batch accept pulls ready connections and performs an opportunistic immediate read. If TLS is enabled, OpenSSL negotiates h2 or http/1.1 via ALPN." },
+                    { title: "2. Zero-copy parse & limits", text: "http_parser slices method, path, query, and headers via StrSpan without allocating intermediate copies. Header/body caps (413), Slowloris timers (408), and smuggling checks (400) run immediately." },
+                    { title: "3. Radix route match", text: "O(k) radix tree resolves static, :param, and *wildcard paths in deterministic priority order." },
+                    { title: "4. Global @before & @middleware", text: "Request ID assignment, CORS, Rate Limiting, JWT/CSRF guards, and RequestSchema validation run top-to-bottom. Any c.abort() stops ingress immediately." },
+                    { title: "5. @interceptor.before -> Handler", text: "Named interceptors run before() in registration order, then reflect.invokeId() dispatches the handler with O(1) LLVM jump table overhead." },
+                    { title: "6. Reverse-onion @interceptor.after / onError", text: "If c.hasErr() is false, interceptors unwind after() in reverse order. If an error was raised, after() is skipped and onError() recovers cleanly." },
+                    { title: "7. Global @after & vectored flush", text: "Telemetry, JSON/dev access logs, and Prometheus histograms record latency; writev2Fd() or sendfile(2) flushes bytes and lexical scope exit reclaims memory immediately." }
+                ]
+            },
+            {
+                id: "measured-performance",
+                heading: "Verified GCP n2-standard-8 performance",
+                body: "On isolated 8-vCPU Intel Ice Lake hardware (GCP n2-standard-8, Ubuntu 24.04), uplift achieves a 4/4 clean sweep across REST, 64 KiB File Serving, SSE Streaming, and WebSockets while holding RSS flat at 6.58-7.37 MB.",
+                figure: {
+                    lightSrc: "/docs-assets/bench_throughput_light.svg",
+                    darkSrc: "/docs-assets/bench_throughput_dark.svg",
+                    alt: "Throughput benchmark chart comparing uplift against actix, fiber, nginx, Minimal API, express, FastAPI, and Rails across REST, File Serving, SSE, and WebSockets",
+                    caption: "Real isolated GCP n2-standard-8 throughput sweep (run 50118969076): uplift leads REST (370k req/s), Files (142.9k req/s), SSE (80.6k streams/s), and WebSockets (350.3k msg/s)."
+                }
+            },
+            {
+                id: "memory-profile",
+                heading: "Flat RSS with zero GC pauses",
+                body: "Because up compiles to deterministic lexical scope destructors instead of a tracing garbage collector, request allocations are freed as soon as the scope exits — keeping p99 latency predictable under sustained keep-alive load.",
+                figure: {
+                    lightSrc: "/docs-assets/bench_memory_light.svg",
+                    darkSrc: "/docs-assets/bench_memory_dark.svg",
+                    alt: "Peak RSS memory comparison showing uplift at 6.6 MB across workloads compared to managed runtimes",
+                    caption: "Flat 6.58-7.37 MB RSS across all four benchmark suites with 0 bytes leaked."
+                }
+            }
+        ],
+        comparison: {
+            intro: "Runtime architecture trade-offs compared with peer ecosystems:",
+            rows: [
+                { framework: "Express / Fastify (Node.js)", equivalent: "Single-threaded libuv event loop + V8 GC", tradeOff: "Scaling across cores requires PM2/cluster IPC processes; V8 heap spikes under burst traffic. uplift scales natively across threads in one 6.6 MB binary." },
+                { framework: "FastAPI / Uvicorn (Python)", equivalent: "asyncio event loop + gunicorn workers", tradeOff: "Each worker duplicates a ~45-80 MB Python interpreter. uplift shares read-only routing tables across native threads." },
+                { framework: "Axum / Tokio (Rust)", equivalent: "Work-stealing async executor", tradeOff: "Both offer zero-GC native speed; uplift uses shared-nothing per-worker event loops (similar to Glommio/Seastar/nginx) to avoid cross-thread task stealing." },
+                { framework: "Gin / Fiber (Go)", equivalent: "Goroutine-per-connection + Go GC", tradeOff: "Go's runtime scheduler is convenient but adds GC tail latency and ~25-45 MB RSS. uplift trades goroutine preemption for deterministic non-blocking I/O." }
+            ]
+        },
+        pitfalls: [
+            { title: "Blocking system calls inside a worker handler", detail: "Because each worker runs an event loop handling many concurrent connections, never run long synchronous sleeps or unindexed CPU loops directly inside a handler; offload heavy work or use timeouts." },
+            { title: "Assuming worker-local globals are shared across threads", detail: "Per-worker buffers are isolated for lock-free speed. Use atomic counters, Redis/DB, or dedicated shared brokers (WsHub/SseBroker) for cross-worker state." }
+        ],
+        related: ["workers", "middleware", "interceptors", "deployment"]
+    },
+    {
+        slug: "cli",
+        group: "Getting Started",
+        title: "CLI Commands",
+        subtitle: "Run, inspect, and serve projects from the terminal",
+        description: "Use the standalone uplift CLI binary to launch multi-worker static + API servers, inspect runtime capabilities, and verify health and graceful shutdown from the command line.",
+        editUrl: "https://github.com/KennethanCeyer/uplift/edit/main/docs/GETTING_STARTED.md",
+        mentalModel: {
+            stages: ["socket", "routing", "response"],
+            summary: "The uplift binary compiles src/main.up into a standalone native executable with zero runtime dependencies, exposing serve, info, and version subcommands."
+        },
+        sections: [
+            {
+                id: "cli-commands-table",
+                heading: "Available subcommands",
+                body: "Whether you install the prebuilt uplift binary or build it from source with up build -O3, these commands work identically on Linux, macOS, and Windows.",
+                table: {
+                    headers: ["Command", "Purpose", "Example"],
+                    rows: [
+                        ["uplift serve", "Start multi-worker HTTP server with optional static directory and port", "uplift serve --host 0.0.0.0 --port 8080 --workers 4"],
+                        ["uplift info", "Print detected CPU count, OS poller (epoll/kqueue/WSAPoll), TLS availability, and defaults", "uplift info"],
+                        ["uplift version", "Print exact uplift + up compiler version and target triple", "uplift version"],
+                        ["up run src/server.up", "Compile and execute your custom UpliftApp project immediately", "up run examples/07_mvc_rest_openapi.up"],
+                        ["up build -O3", "Compile an optimized standalone production binary", "up build -O3 src/server.up -o build/my-api"]
+                    ]
+                }
+            },
+            {
+                id: "cli-live-cast",
+                heading: "CLI workflow & graceful shutdown in action",
+                body: "Watch uplift version, uplift serve, live /healthz probing, and clean SIGTERM connection draining.",
+                widget: "cast",
+                castId: "cli"
+            },
+            {
+                id: "cli-curl-check",
+                heading: "Inspecting a running CLI server",
+                body: "Every server booted via uplift serve exposes /healthz, /api/routes, and static assets out of the box.",
+                codeTitle: "terminal",
+                codeLang: "bash",
+                code: `# Start server with 4 workers on port 8080
+uplift serve --host 127.0.0.1 --port 8080 --workers 4`,
+                httpExample: {
+                    title: "Verify health and runtime info",
+                    curl: "curl -i http://127.0.0.1:8080/health",
+                    status: "HTTP/1.1 200 OK",
+                    headers: [
+                        "Content-Type: application/json; charset=utf-8",
+                        "Connection: keep-alive",
+                        "Content-Length: 28"
+                    ],
+                    body: "{\n  \"status\": \"ok\",\n  \"workers\": 4\n}"
+                }
+            }
+        ],
+        comparison: {
+            intro: "How uplift's CLI workflow compares to other stacks:",
+            rows: [
+                { framework: "Express (Node.js)", equivalent: "node dist/server.js / npx tsx", tradeOff: "Needs Node runtime + node_modules on target host. uplift builds a single ~1-3 MB native binary." },
+                { framework: "FastAPI (Python)", equivalent: "uvicorn app:app --workers 4", tradeOff: "Uvicorn spawns separate OS processes per worker; uplift manages native threads inside one process." },
+                { framework: "Caddy", equivalent: "caddy file-server --listen :8080", tradeOff: "uplift serve mirrors Caddy's instant static-file ergonomics while letting you drop into compiled up routes whenever needed." }
+            ]
+        },
+        pitfalls: [
+            { title: "Using debug builds for load testing", detail: "up run uses fast debug compilation. Always compile with up build -O3 before benchmarking or deploying to production." },
+            { title: "Over-allocating worker threads", detail: "Set --workers to match physical/vCPU count (e.g. 4 or 8). Spawning 64 workers on a 4-core VM degrades cache locality." }
+        ],
+        related: ["quickstart", "workers", "deployment", "examples"]
+    },
+    {
+        slug: "examples",
+        group: "Getting Started",
+        title: "Examples Cookbook",
+        subtitle: "12 runnable production recipes from Hello REST to full API blueprints",
+        description: "Browse all 12 verified runnable examples in the repository — every file is typechecked by CI and runs directly with up run.",
+        editUrl: "https://github.com/KennethanCeyer/uplift/edit/main/examples/README.md",
+        mentalModel: {
+            stages: ["routing", "middleware", "interceptor", "handler", "response"],
+            summary: "Each example isolates a single real-world integration pattern — from bare multi-worker HTTP to full TLS/ALPN, OAuth 2.0, CSRF, Uploads, and production blueprints."
+        },
+        sections: [
+            {
+                id: "examples-catalog",
+                heading: "Complete runnable catalog",
+                body: "Clone repos/uplift and run any recipe immediately with up run examples/<file>.up.",
+                table: {
+                    headers: ["Example", "Demonstrates", "Key APIs"],
+                    rows: [
+                        ["examples/01_hello_rest.up", "Multi-worker HTTP server with RAII cleanup", "newHttpServer, with, serveBlocking"],
+                        ["examples/02_routing_middleware.up", "Radix router, RouteGroup, MiddlewarePipeline", "Router, RouteGroup, MiddlewarePipeline"],
+                        ["examples/03_static_files.up", "Zero-copy static assets & HTTP Range 206", "serveStaticFileZeroCopy, useStatic"],
+                        ["examples/04_sse_stream.up", "Server-Sent Events streaming & SseBroker", "SseBroker, SseEvent, Last-Event-ID"],
+                        ["examples/05_websocket_tcp.up", "WebSocket rooms (WsHub) & raw TCP framing", "WsHub, WsConn, TcpSocket"],
+                        ["examples/06_cancellation.up", "Cooperative cancellation & SIGTERM drain", "CancellationToken, stopGraceful"],
+                        ["examples/07_mvc_rest_openapi.up", "Nested @route.group, @interceptor, OpenAPI 3.1.0", "UpliftApp, @route.group, @apiSchema"],
+                        ["examples/08_https_tls_alpn.up", "HTTPS TLS 1.3 + ALPN h2/http1.1 negotiation", "TlsConfig, useTlsConfig, tlsConnect"],
+                        ["examples/09_cors_security_csrf.up", "CORS allow-list, CSP/HSTS, CSRF tokens", "CorsConfig, SecurityHeadersConfig, useCsrf"],
+                        ["examples/10_cookies_forms_uploads_compression.up", "Signed cookies, multipart uploads, gzip/br", "setSignedCookie, multipartStrict, useCompression"],
+                        ["examples/11_auth_jwt_oauth2.up", "HS256 JWT + OAuth 2.0 PKCE & refresh rotation", "JwtService, OAuth2Provider"],
+                        ["examples/12_production_api_blueprint.up", "End-to-end hardened production service", "useDevLogger, useMetrics, useGracefulShutdown"]
+                    ]
+                }
+            },
+            {
+                id: "cookbook-production-snippet",
+                heading: "Recipe: Hardened production API bootstrap",
+                body: "Combining request IDs, structured JSON access logs, security headers, rate limiting, Prometheus metrics, OpenAPI 3.1.0, and graceful shutdown takes fewer than 20 lines.",
+                codeTitle: "src/prod_bootstrap.up",
+                codeLang: "up",
+                code: `import UpliftApp from uplift.app.app
+import Context from uplift.app.context
+import CorsConfig from uplift.middleware.web_security
+
+@get("/api/v1/status")
+@apiSummary("Service status")
+func serviceStatus(c: Context) -> nil {
+    c.json("{\\"service\\":\\"orders\\",\\"healthy\\":true}")
+}
+
+func buildProductionApp() -> UpliftApp {
+    cors = CorsConfig()
+        .allowOrigin("https://app.example.com")
+        .withCredentials(true)
+
+    return UpliftApp()
+        .workers(4)
+        .useTrustProxy(true)
+        .useRequestId()
+        .useJsonAccessLog()
+        .useSecurityHeaders()
+        .useCorsConfig(cors)
+        .useTokenBucketRateLimit(200, 50)
+        .useEtagCache(true)
+        .useProblemDetails()
+        .useRequestTimeout(15000)
+        .useGracefulShutdown(5000)
+        .useHealthChecks("/healthz", "/readyz")
+        .useMetrics("/metrics")
+        .useOpenApi("/openapi.json", "/docs")
+}`,
+                httpExample: {
+                    title: "Expected production response",
+                    curl: "curl -i -H \"Origin: https://app.example.com\" http://127.0.0.1:8080/api/v1/status",
+                    status: "HTTP/1.1 200 OK",
+                    headers: [
+                        "Content-Type: application/json; charset=utf-8",
+                        "X-Request-Id: req_01j9uplift",
+                        "X-Content-Type-Options: nosniff",
+                        "Access-Control-Allow-Origin: https://app.example.com",
+                        "Access-Control-Allow-Credentials: true",
+                        "ETag: W/\"35-a1b2c3d4\""
+                    ],
+                    body: "{\n  \"service\": \"orders\",\n  \"healthy\": true\n}"
+                }
+            }
+        ],
+        comparison: {
+            intro: "Why these 12 examples need zero third-party middleware packages:",
+            rows: [
+                { framework: "Express (Node.js)", equivalent: "helmet + cors + express-rate-limit + multer + swagger-ui + prom-client", tradeOff: "Typical production Express APIs assemble 8-12 third-party npm packages with diverging error formats. uplift ships all of them coherently in one codebase." },
+                { framework: "FastAPI (Python)", equivalent: "FastAPI + slowapi + python-jose + prometheus-fastapi-instrumentator", tradeOff: "FastAPI includes OpenAPI and Pydantic out of the box, while rate limiting, CSRF, JWT, and static sendfile require add-ons." },
+                { framework: "Axum (Rust)", equivalent: "axum + tower-http + utoipa + jsonwebtoken + metrics-exporter-prometheus", tradeOff: "Tower middleware composition is powerful, while uplift favors zero-ceremony builder methods directly on UpliftApp." }
+            ]
+        },
+        pitfalls: [
+            { title: "Running examples from outside the repo root", detail: "Examples import local package paths relative to repos/uplift. Run `up run examples/07_mvc_rest_openapi.up` from the repository root." },
+            { title: "Port 8080 already in use", detail: "Stop any previous background server or pass a different port when testing multiple examples side by side." }
+        ],
+        related: ["quickstart", "route-groups", "schema-validation", "deployment"]
+    }
+]

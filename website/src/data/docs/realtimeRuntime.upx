@@ -1,0 +1,432 @@
+export const REALTIME_RUNTIME_CHAPTERS = [
+    {
+        slug: "sse",
+        group: "Real-Time & Runtime",
+        title: "Server-Sent Events (SSE)",
+        subtitle: "Zero-alloc SseBroker, Last-Event-ID replay, retry hints, and heartbeats",
+        description: "Push real-time server events over standard HTTP at 80,582 streams/s (1.14x faster than nginx static SSE at 3.94x lower RSS) with worker-local scratch buffers, topic fanout, and Last-Event-ID replay.",
+        editUrl: "https://github.com/KennethanCeyer/uplift/edit/main/docs/guides/websockets_and_sse.md",
+        mentalModel: {
+            stages: ["routing", "handler", "response"],
+            summary: "SSE upgrades a normal HTTP GET into a long-lived text/event-stream connection; uplift formats events into a reusable worker-local sseScratch buffer and flushes in one syscall with zero per-event heap allocations."
+        },
+        sections: [
+            {
+                id: "sse-handler-replay",
+                heading: "Streaming events with Last-Event-ID replay",
+                body: "Use c.sseEvents() for bounded replay bursts or SseBroker for live pub/sub fanout across subscribers. Reading c.lastEventId() automatically resumes missed events after a client reconnects.",
+                codeTitle: "src/sse_events.up",
+                codeLang: "up",
+                code: `import Context from uplift.app.context
+import SseEvent, SseBroker, sseHeartbeatFrame from uplift.protocol.sse
+
+@get("/api/v1/events")
+@apiSummary("Stream live notifications via SSE")
+func streamEvents(c: Context) -> nil {
+    lastId = c.lastEventId()
+    events: List<SseEvent> = []
+    for seq in range(lastId + 1, lastId + 4) {
+        events.push(SseEvent(str(seq), "tick", "{\\"seq\\":" + str(seq) + ",\\"status\\":\\"ok\\"}", 3000))
+    }
+    c.sseEvents(events, 3000)
+}
+
+func demoBrokerReplay() -> int {
+    broker = SseBroker(64)
+    broker.publish("alert", "{\\"level\\":\\"info\\"}")
+    broker.publish("alert", "{\\"level\\":\\"warn\\"}")
+    missed = broker.replayAfter(1)
+    hb = sseHeartbeatFrame()
+    return len(missed) + len(hb)
+}`,
+                httpExample: {
+                    title: "Streaming SSE frames with Last-Event-ID resume",
+                    curl: "curl -N -i -H \"Last-Event-ID: 10\" http://127.0.0.1:8080/api/v1/events",
+                    status: "HTTP/1.1 200 OK",
+                    headers: [
+                        "Content-Type: text/event-stream",
+                        "Cache-Control: no-cache",
+                        "Connection: keep-alive",
+                        "X-Accel-Buffering: no"
+                    ],
+                    body: "retry: 3000\n\nid: 11\nevent: tick\ndata: {\"seq\":11,\"status\":\"ok\"}\n\nid: 12\nevent: tick\ndata: {\"seq\":12,\"status\":\"ok\"}\n\nid: 13\nevent: tick\ndata: {\"seq\":13,\"status\":\"ok\"}"
+                }
+            },
+            {
+                id: "sse-bench-proof",
+                heading: "Measured SSE throughput vs nginx, actix, and Fiber",
+                body: "By reusing per-worker scratch buffers and flushing headers + frames in a single vectored write, uplift delivers 80,582 streams/s at 333 us avg latency and 6.58 MB RSS on GCP n2-standard-8.",
+                table: {
+                    headers: ["Server", "Throughput", "Avg Latency", "Peak RSS"],
+                    rows: [
+                        ["uplift (up 0.3.0 / 0.4.2)", "80,582 streams/s", "333.0 us", "6.58 MB"],
+                        ["nginx (static SSE)", "70,741 streams/s", "383.0 us", "25.91 MB"],
+                        ["actix-web (Rust)", "62,480 streams/s", "441.2 us", "13.20 MB"],
+                        ["Fiber (Go)", "46,010 streams/s", "618.4 us", "29.40 MB"]
+                    ]
+                }
+            }
+        ],
+        comparison: {
+            intro: "When to choose SSE vs WebSockets and how uplift compares:",
+            rows: [
+                { framework: "Express (Node.js)", equivalent: "res.setHeader('Content-Type', 'text/event-stream'); res.write(...)", tradeOff: "Express has no built-in Last-Event-ID ring buffer or topic broker; uplift ships SseBroker with replay and heartbeat frames." },
+                { framework: "FastAPI (Python)", equivalent: "StreamingResponse / sse-starlette", tradeOff: "Async Python generators add per-frame coroutine overhead; uplift writes directly into a reusable native StrBuf." },
+                { framework: "Axum (Rust)", equivalent: "axum::response::Sse<S>", tradeOff: "Both offer zero-GC streaming and clean keep-alive heartbeats." }
+            ]
+        },
+        pitfalls: [
+            { title: "Disable proxy buffering for SSE behind nginx", detail: "uplift emits `X-Accel-Buffering: no`, but double-check CDN/proxy read timeouts (proxy_read_timeout) and call broker.broadcastHeartbeat() every 15-25s to keep idle streams alive." },
+            { title: "Never emit HTTP 500 after starting an SSE stream", detail: "Once 200 text/event-stream headers flush, report mid-stream faults using a dedicated `event: error` SSE message and close gracefully." }
+        ],
+        related: ["websockets", "response-building", "cancellation", "deployment"]
+    },
+    {
+        slug: "websockets",
+        group: "Real-Time & Runtime",
+        title: "WebSockets (RFC 6455)",
+        subtitle: "Masking, fragmentation reassembly, Ping/Pong, Close codes, and WsHub rooms",
+        description: "Build full-duplex real-time chat, telemetry, and collaborative apps at 350,314 msg/s (63.0 us avg) with RFC 6455 framing, multi-frame fragmentation reassembly, automatic Pong replies, and multi-room WsHub.",
+        editUrl: "https://github.com/KennethanCeyer/uplift/edit/main/docs/guides/websockets_and_sse.md",
+        mentalModel: {
+            stages: ["socket", "parser", "handler"],
+            summary: "An HTTP Upgrade: websocket handshake computes Sec-WebSocket-Accept (SHA-1 + RFC 6455 GUID), switches the socket out of HTTP mode, and hands the live WsConn to your frame loop or WsHub room broker."
+        },
+        sections: [
+            {
+                id: "ws-codec-hub",
+                heading: "RFC 6455 handshake, fragmentation, and WsHub rooms",
+                body: "uplift handles client frame unmasking, FIN=0 + Continuation multi-frame reassembly (preserving NUL bytes in binary payloads), interleaved Ping control frames, Close status codes (1000, 1002, 1009), and multi-room fanout via WsHub.",
+                codeTitle: "src/ws_rooms.up",
+                codeLang: "up",
+                code: `import wsHandshakeResponse, wsEncodeFrame, wsEncodeClientFrame, wsDecodeFrame, WsHub from uplift.protocol.socket
+
+func demoWsProtocol() -> int {
+    # 1. RFC 6455 Upgrade handshake
+    upgrade = wsHandshakeResponse("dGhlIHNhbXBsZSBub25jZQ==")
+    if !upgrade.contains("s3pPLMBiTxaQ9kYGzzhZRbK+xOo=") {
+        return 1
+    }
+
+    # 2. Client masked frame decode & server frame encode
+    masked = wsEncodeClientFrame(1, "hello room", true, "1234")
+    decoded = wsDecodeFrame(masked)
+    serverFrame = wsEncodeFrame(1, decoded.payload, true)
+
+    # 3. Multi-room hub tracking (join, roomcast, disconnect cleanup)
+    hub = WsHub()
+    hub.connectFd("conn-1", -1)
+    hub.join("conn-1", "lobby")
+    hub.join("conn-1", "alerts")
+    count = hub.memberCount("lobby")
+    hub.disconnect("conn-1")
+    return len(serverFrame) + count
+}`,
+                httpExample: {
+                    title: "HTTP 101 Switching Protocols WebSocket upgrade",
+                    curl: "curl -i -N \\\n  -H \"Connection: Upgrade\" \\\n  -H \"Upgrade: websocket\" \\\n  -H \"Sec-WebSocket-Version: 13\" \\\n  -H \"Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\" \\\n  http://127.0.0.1:8080/ws",
+                    status: "HTTP/1.1 101 Switching Protocols",
+                    headers: [
+                        "Upgrade: websocket",
+                        "Connection: Upgrade",
+                        "Sec-WebSocket-Accept: s3pPLMBiTxaQ9kYGzzhZRbK+xOo="
+                    ],
+                    body: "(Full-duplex RFC 6455 binary/text frames begin immediately)"
+                }
+            },
+            {
+                id: "ws-safety-table",
+                heading: "RFC 6455 compliance & safety controls",
+                body: "All critical wire edge cases are verified by loopback integration tests.",
+                table: {
+                    headers: ["Feature", "Behavior", "API"],
+                    rows: [
+                        ["Max frame size guard", "Closes with RFC 6455 status 1009 (Message Too Big) if exceeded", "conn.setMaxFrameBytes(65536)"],
+                        ["Multi-frame fragmentation", "Reassembles FIN=0 + Continuation frames seamlessly", "conn.readMessage()"],
+                        ["Interleaved Ping/Pong", "Automatically replies with Pong preserving payload even mid-fragment", "conn.readMessage() / conn.sendPong()"],
+                        ["Close handshake", "Parses 2-byte close code + UTF-8 reason and echoes Close frame", "conn.closeWith(1000, \"normal\")"],
+                        ["Room fanout", "Broadcast, roomcast, roomcastExcept, unicastEvent, multicastRooms", "WsHub / WsSession"]
+                    ]
+                }
+            }
+        ],
+        comparison: {
+            intro: "WebSocket tooling compared:",
+            rows: [
+                { framework: "Express (Node.js)", equivalent: "ws / Socket.IO", tradeOff: "Express has no built-in WebSockets; uplift includes RFC 6455 framing + WsHub rooms natively at 350k msg/s." },
+                { framework: "Axum (Rust)", equivalent: "axum::extract::ws::WebSocketUpgrade", tradeOff: "Similar native speed; uplift ships WsHub room management out of the box." },
+                { framework: "FastAPI (Python)", equivalent: "@app.websocket('/ws')", tradeOff: "uplift avoids Python GIL contention when broadcasting across thousands of active room members." }
+            ]
+        },
+        pitfalls: [
+            { title: "Always set setMaxFrameBytes() on public WebSockets", detail: "Cap incoming frame sizes (e.g. 64 KiB for chat, 1 MiB for binary sync) so a malicious client cannot force giant reassembly buffers." },
+            { title: "Configure proxy Upgrade headers in nginx/Caddy", detail: "Behind nginx, set `proxy_http_version 1.1`, `proxy_set_header Upgrade $http_upgrade`, and `proxy_set_header Connection \"upgrade\"`." }
+        ],
+        related: ["sse", "sockets", "cancellation", "deployment"]
+    },
+    {
+        slug: "http2-http3",
+        group: "Real-Time & Runtime",
+        title: "HTTP/2 & HTTP/3 Framing",
+        subtitle: "HPACK dynamic table, WINDOW_UPDATE flow control, and multiplexed streams",
+        description: "Serve multiplexed HTTP/2 (RFC 9113) with HPACK dynamic table eviction, stream/connection flow control, CONTINUATION headers, RST_STREAM/GOAWAY, and HTTP/3 Alt-Svc advertisement.",
+        editUrl: "https://github.com/KennethanCeyer/uplift/edit/main/src/protocol/http2.up",
+        mentalModel: {
+            stages: ["socket", "parser", "handler", "response"],
+            summary: "Over TLS ALPN h2 (or cleartext h2c), H2Session demultiplexes concurrent stream IDs, tracks per-stream and connection send/receive windows, and chunks large DATA responses to respect maxFrameSize."
+        },
+        sections: [
+            {
+                id: "h2-diagram",
+                heading: "Multiplexed streams & flow control architecture",
+                body: "Unlike HTTP/1.1 head-of-line blocking, a single HTTP/2 connection multiplexes interleaved HEADERS, CONTINUATION, DATA, SETTINGS, and WINDOW_UPDATE frames across concurrent streams.",
+                widget: "diagram",
+                diagramId: "http2",
+                caption: "Figure 4: H2Session maintains per-stream and connection flow-control windows and pauses/resumes DATA chunks automatically on WINDOW_UPDATE."
+            },
+            {
+                id: "h2-session-code",
+                heading: "Working with H2Session, HPACK, and HTTP/3 Alt-Svc",
+                body: "Enable HTTP/2 automatically via TLS ALPN ([\"h2\", \"http/1.1\"]) and advertise HTTP/3 via .useHttp3AltSvc(443, 86400). You can also drive H2Session directly for protocol gateways or unit tests.",
+                codeTitle: "src/http2_demo.up",
+                codeLang: "up",
+                code: `import UpliftApp from uplift.app.app
+import H2Session, hpackEncodeRequestHeaders, h2EncodeFrame, h2EncodeWindowUpdate from uplift.protocol.http2
+import HttpResponse from uplift.protocol.http_codec
+
+func buildH2H3App() -> UpliftApp {
+    return UpliftApp()
+        .workers(4)
+        .useHttp3AltSvc(443, 86400)
+}
+
+func demoH2FlowControl() -> int {
+    sess = H2Session()
+    hdrBlock = hpackEncodeRequestHeaders("GET", "/api/items", "api.example.com", "https", [], [])
+    req = sess.onHeaders(1, 5, hdrBlock)
+
+    res = HttpResponse()
+    res.status(200).json("{\\"path\\":\\"" + req.path + "\\"}")
+    wire = sess.encodeFlowControlledResponse(1, res)
+    winFrame = h2EncodeWindowUpdate(1, 65536)
+    return len(wire) + len(winFrame)
+}`,
+                httpExample: {
+                    title: "Inspecting HTTP/2 negotiation with curl --http2",
+                    curl: "curl -i --http2 -k https://127.0.0.1:8443/api/status",
+                    status: "HTTP/2 200",
+                    headers: [
+                        "content-type: application/json; charset=utf-8",
+                        "alt-svc: h3=\":443\"; ma=86400",
+                        "x-request-id: req_01j9uplift"
+                    ],
+                    body: "{\n  \"ok\": true,\n  \"scheme\": \"https\",\n  \"secure\": true\n}"
+                }
+            }
+        ],
+        comparison: {
+            intro: "HTTP/2 & HTTP/3 support across frameworks:",
+            rows: [
+                { framework: "Express (Node.js)", equivalent: "Requires spdy / manual node:http2 wrapper", tradeOff: "Express v4 does not natively run on node:http2; uplift speaks HTTP/1.1, HTTP/2, and HTTP/3 stream framing natively." },
+                { framework: "Axum / Hyper (Rust)", equivalent: "hyper h2 + h3 crates", tradeOff: "Both implement full RFC 9113 HPACK + flow control with zero GC." },
+                { framework: "Caddy", equivalent: "Automatic HTTP/2 + HTTP/3 via QUIC", tradeOff: "In production you can either terminate h2/h3 directly or run uplift behind Caddy for automatic ACME certificates." }
+            ]
+        },
+        pitfalls: [
+            { title: "Browsers require TLS ALPN for HTTP/2", detail: "Chrome, Safari, and Firefox only negotiate HTTP/2 over HTTPS (ALPN h2). Cleartext h2c is useful for internal gRPC/microservice links and curl --http2-prior-knowledge." },
+            { title: "Never exceed advertised SETTINGS_MAX_FRAME_SIZE", detail: "H2Session.encodeFlowControlledResponse() automatically chunks DATA frames to peerMaxFrameSize and queues overflow until WINDOW_UPDATE arrives." }
+        ],
+        related: ["https-tls", "architecture", "deployment", "websockets"]
+    },
+    {
+        slug: "sockets",
+        group: "Real-Time & Runtime",
+        title: "TCP & UDP Sockets",
+        subtitle: "Low-level TcpSocket timeouts and UdpSocket datagrams",
+        description: "Drop below HTTP whenever you need custom binary protocols, Redis/DB drivers, health probes, or low-latency UDP telemetry with TcpSocket and UdpSocket.",
+        editUrl: "https://github.com/KennethanCeyer/uplift/edit/main/docs/guides/sse_and_sockets.md",
+        mentalModel: {
+            stages: ["socket"],
+            summary: "TcpSocket and UdpSocket wrap raw OS file descriptors with deterministic RAII deinit() cleanup and non-blocking poll-backed timeouts."
+        },
+        sections: [
+            {
+                id: "tcp-udp-usage",
+                heading: "Bounded TCP reads with timeouts and UDP datagrams",
+                body: "Always pair raw socket reads with TcpSocket.readWithTimeout(maxBytes, timeoutMs) so slow or dead peers never pin a worker indefinitely.",
+                codeTitle: "src/raw_sockets.up",
+                codeLang: "up",
+                code: `import TcpSocket, UdpSocket from uplift.protocol.socket
+
+func inspectSocketApi() -> int {
+    # UdpSocket binds an ephemeral port when given 0
+    udp = UdpSocket("127.0.0.1", 0)
+    bound = udp.boundPort
+    udp.close()
+
+    # TcpSocket wraps a connected descriptor with RAII deinit()
+    sock = TcpSocket(-1)
+    sock.close()
+    return bound
+}`,
+                note: "Use `with TcpSocket(fd) as sock { ... }` so descriptors are guaranteed closed on every exit path, preventing fd leaks."
+            }
+        ],
+        comparison: {
+            intro: "Raw transport access compared:",
+            rows: [
+                { framework: "Express / FastAPI", equivalent: "Separate net / asyncio.start_server APIs", tradeOff: "uplift shares the exact same non-blocking socket primitives between HTTP, WebSocket, and custom protocols." },
+                { framework: "Gin / Go net", equivalent: "net.DialTimeout / net.ListenUDP", tradeOff: "Comparable simplicity with deterministic RAII descriptor cleanup." }
+            ]
+        },
+        pitfalls: [
+            { title: "Always handle short writes and EAGAIN on non-blocking fds", detail: "Prefer TcpSocket.writeAll() and readWithTimeout() over raw OS send/recv calls so partial writes and temporary backpressure are handled cleanly." }
+        ],
+        related: ["websockets", "workers", "cancellation", "architecture"]
+    },
+    {
+        slug: "workers",
+        group: "Real-Time & Runtime",
+        title: "Background Workers & Multi-Worker Pool",
+        subtitle: "Scale across CPU cores with SO_REUSEPORT and shared-nothing event loops",
+        description: "Configure uplift's multi-worker pool, tune thread counts to your hardware, and run background tasks cleanly using up's structured concurrency (up/down) alongside your HTTP workers.",
+        editUrl: "https://github.com/KennethanCeyer/uplift/edit/main/docs/ARCHITECTURE.md",
+        mentalModel: {
+            stages: ["socket", "response"],
+            summary: "Each HTTP worker thread runs an independent OS poller (epoll on Linux, kqueue on macOS, WSAPoll on Windows) with lock-free connection ownership and atomic global request/connection counters."
+        },
+        sections: [
+            {
+                id: "worker-pool-config",
+                heading: "Sizing workers and running background jobs",
+                body: "Set .workers(count) to match your available CPU cores. Use `up` / `down` structured futures to run periodic maintenance, cache warmers, or metrics exporters alongside `app.serveBlocking(true)`.",
+                codeTitle: "src/worker_pool.up",
+                codeLang: "up",
+                code: `import os
+import time
+import UpliftApp from uplift.app.app
+
+func backgroundMetricsFlush(app: UpliftApp) -> int {
+    # Periodically inspect atomic counters without locking request workers
+    total = app.totalRequests()
+    active = app.activeConnections()
+    time.sleepMs(5)
+    return total + active
+}
+
+func configureWorkers() -> UpliftApp {
+    n = os.cpuCount()
+    if n > 8 { n = 8 }
+    return UpliftApp()
+        .workers(n)
+        .useGracefulShutdown(5000)
+}`,
+                httpExample: {
+                    title: "Inspecting active workers and flat RSS under load",
+                    curl: "curl -s http://127.0.0.1:8080/health",
+                    status: "HTTP/1.1 200 OK",
+                    headers: [
+                        "Content-Type: application/json; charset=utf-8"
+                    ],
+                    body: "{\n  \"status\": \"ok\",\n  \"workers\": 4\n}"
+                }
+            },
+            {
+                id: "os-poller-table",
+                heading: "Platform poller abstraction",
+                body: "src/runtime/poller.up selects the fastest native I/O multiplexer on each operating system automatically.",
+                table: {
+                    headers: ["Operating System", "Poller Backend", "Connection Distribution"],
+                    rows: [
+                        ["Linux (x86_64 / arm64)", "epoll + SO_REUSEPORT", "Kernel hashes 4-tuple directly to per-worker listen fd"],
+                        ["macOS (Apple Silicon / Intel)", "kqueue", "Acceptor round-robin to per-worker lock-free fd queues"],
+                        ["Windows (x86_64)", "WSAPoll", "Acceptor round-robin to per-worker fd queues"]
+                    ]
+                }
+            }
+        ],
+        comparison: {
+            intro: "Multi-core scaling compared:",
+            rows: [
+                { framework: "Express (Node.js)", equivalent: "cluster / PM2 multi-process", tradeOff: "Each Node process duplicates ~50 MB of V8 heap; uplift spawns lightweight native worker threads totaling ~6.6 MB RSS." },
+                { framework: "FastAPI (Python)", equivalent: "gunicorn -w 4 -k uvicorn.workers.UvicornWorker", tradeOff: "Eliminates multi-process memory multiplication and IPC serialization overhead." },
+                { framework: "nginx", equivalent: "worker_processes auto; reuseport;", tradeOff: "Adopts nginx's exact battle-tested SO_REUSEPORT shared-nothing worker design." }
+            ]
+        },
+        pitfalls: [
+            { title: "Avoid blocking I/O inside request handlers", detail: "Keep handlers non-blocking or bounded with strict timeouts; one blocked thread stalls all connections assigned to that worker." },
+            { title: "Watch container cgroup CPU limits", detail: "In Kubernetes pods with limits.cpu: 2, explicitly set .workers(2) via an environment variable rather than blindly using host os.cpuCount()." }
+        ],
+        related: ["architecture", "cancellation", "observability", "deployment"]
+    },
+    {
+        slug: "cancellation",
+        group: "Real-Time & Runtime",
+        title: "Cancellation & Graceful Shutdown",
+        subtitle: "Hierarchical CancelContext, SIGTERM/SIGINT hooks, and in-flight draining",
+        description: "Propagate request deadlines and shutdown signals cooperatively with newCancelContext() and drain active in-flight HTTP requests cleanly on SIGTERM/SIGINT with stopGraceful().",
+        editUrl: "https://github.com/KennethanCeyer/uplift/edit/main/docs/guides/cancellation.md",
+        mentalModel: {
+            stages: ["socket", "handler", "response"],
+            summary: "When SIGTERM arrives (or stopGraceful() is called), uplift sets its atomic draining flag to stop accepting new connections, lets in-flight requests finish up to graceMs, and then cancels remaining tokens cleanly."
+        },
+        sections: [
+            {
+                id: "cancel-hierarchy",
+                heading: "Cooperative cancellation tree with automatic cleanup",
+                body: "Derive per-request deadlines from a root shutdown context using `with` blocks so child tasks abort immediately when a client disconnects, a deadline expires, or the server begins shutdown.",
+                codeTitle: "src/cancellation_tree.up",
+                codeLang: "up",
+                code: `import time
+import newCancelContext from uplift.core.cancel
+
+func runWithDeadline() -> str {
+    with newCancelContext() as rootCtx {
+        with rootCtx.deriveTimeout(50) as reqCtx {
+            with reqCtx.deriveChild() as dbSub {
+                if !dbSub.isCancelled() {
+                    time.sleepMs(60)
+                }
+                return dbSub.reason()
+            }
+        }
+    }
+}`
+            },
+            {
+                id: "graceful-shutdown-drain",
+                heading: "Zero-downtime SIGTERM graceful shutdown",
+                body: "Configure .useGracefulShutdown(5000) so rolling Kubernetes deployments wait for in-flight HTTP responses to complete before closing sockets.",
+                codeTitle: "src/graceful_shutdown.up",
+                codeLang: "up",
+                code: `import UpliftApp from uplift.app.app
+
+func buildGracefulApp() -> UpliftApp {
+    return UpliftApp()
+        .workers(4)
+        .useGracefulShutdown(5000)
+        .useHealthChecks("/healthz", "/readyz")
+}`,
+                steps: [
+                    { title: "1. SIGTERM / SIGINT received", text: "uplift flips the atomic draining flag and marks /readyz unhealthy so load balancers stop sending new traffic." },
+                    { title: "2. Stop accepting new sockets", text: "Worker loops stop accepting new client connections while keeping active sockets polling." },
+                    { title: "3. Drain active requests", text: "stopGraceful(graceMs, reason) waits until activeConnections() reaches 0 or the grace deadline expires." },
+                    { title: "4. Deterministic teardown", text: "Listening sockets, OpenSSL contexts, and worker handles close with 0-byte memory leaks." }
+                ]
+            }
+        ],
+        comparison: {
+            intro: "Cancellation and shutdown compared:",
+            rows: [
+                { framework: "Go (Gin / net/http)", equivalent: "context.WithTimeout + srv.Shutdown(ctx)", tradeOff: "Directly inspired by Go's context.Context tree and http.Server.Shutdown, enhanced with lexical `with` auto-release." },
+                { framework: "Express (Node.js)", equivalent: "process.on('SIGTERM') + server.close() + manual socket tracking", tradeOff: "Express/Node keep-alive sockets notoriously hang server.close(); uplift tracks active connections atomically and drains cleanly." },
+                { framework: "Axum (Rust)", equivalent: "with_graceful_shutdown(shutdown_signal())", tradeOff: "Comparable zero-dropped-request rolling deploy guarantees." }
+            ]
+        },
+        pitfalls: [
+            { title: "Match Kubernetes terminationGracePeriodSeconds", detail: "Ensure your pod's terminationGracePeriodSeconds (e.g. 30s) is larger than useGracefulShutdown(15000) so kubelet does not SIGKILL mid-drain." },
+            { title: "Always check ctx.isCancelled() inside long SSE loops", detail: "Polling cancellation inside streaming generators lets SSE connections close immediately during deploys instead of stalling shutdown." }
+        ],
+        related: ["workers", "sse", "deployment", "observability"]
+    }
+]

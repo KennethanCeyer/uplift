@@ -3,6 +3,7 @@ const CR = "\r\n"
 const B = ESC + "[1m"
 const D = ESC + "[2m"
 const G = ESC + "[32m"
+const Y = ESC + "[33m"
 const C = ESC + "[36m"
 const R = ESC + "[0m"
 
@@ -21,19 +22,92 @@ func buildCast(title, width, height, events) {
     return lines.join("\n")
 }
 
-export const UPLIFT_SESSION_CAST = buildCast("uplift quickstart", 80, 16, [
+export const UPLIFT_SESSION_CAST = buildCast("uplift quickstart", 82, 16, [
     [0.15, "o", B + "$" + R + " "],
     [0.45, "o", "up pkg add uplift" + CR],
-    [1.00, "o", G + "[pkg] " + R + " resolved uplift v0.1.0 (LLVM 18 native target, 0 extra deps)" + CR + CR],
-    [1.90, "o", B + "$" + R + " uplift serve --workers 4 --port 8080" + CR],
-    [2.45, "o", G + "[boot]" + R + " 4 epoll workers listening on http://127.0.0.1:8080 (RSS 5.1 MB)" + CR],
-    [2.80, "o", C + "[docs]" + R + " OpenAPI 3.1.0 ready at /openapi.json and /docs" + CR + CR],
-    [3.80, "o", B + "$" + R + " curl -s -H \"x-api-token: dev-42\" http://127.0.0.1:8080/api/v1/tasks/42" + CR],
-    [4.35, "o", "{\"ok\":true,\"data\":{\"id\":\"42\",\"caller\":\"dev-42\"}}" + CR],
-    [4.70, "o", D + "[http]" + R + " GET /api/v1/tasks/42 -> 200 OK  0.14 ms  (auth -> envelope)" + CR + CR],
-    [5.80, "o", B + "$" + R + " curl -sN \"http://127.0.0.1:8080/events?count=2\"" + CR],
-    [6.35, "o", C + "id:" + R + " 1   " + C + "event:" + R + " tick   " + D + "data: {\"seq\":1,\"topic\":\"tick\"}" + R + CR],
-    [6.85, "o", C + "id:" + R + " 2   " + C + "event:" + R + " tick   " + D + "data: {\"seq\":2,\"topic\":\"tick\"}" + R + CR],
-    [7.40, "o", G + "[sse] " + R + " 2 events streamed with Last-Event-ID replay ready" + CR],
-    [9.40, "o", ""]
+    [1.00, "o", G + "[pkg] " + R + " resolved uplift v0.1.0 (up v0.4.2 LLVM native, 0 extra deps)" + CR + CR],
+    [1.80, "o", B + "$" + R + " up run src/server.up" + CR],
+    [2.35, "o", G + "[boot]" + R + " 4 SO_REUSEPORT epoll workers listening on http://127.0.0.1:8080 (RSS 6.6 MB)" + CR],
+    [2.75, "o", C + "[docs]" + R + " OpenAPI 3.1.0 ready at /openapi.json and /docs" + CR + CR],
+    [3.65, "o", B + "$" + R + " curl -i -H \"x-api-token: dev-42\" http://127.0.0.1:8080/api/v1/tasks/42" + CR],
+    [4.15, "o", C + "HTTP/1.1 200 OK" + R + "  content-type: application/json  x-request-id: req_01j9" + CR],
+    [4.45, "o", "{\"ok\":true,\"data\":{\"id\":\"42\",\"caller\":\"dev-42\"}}" + CR],
+    [4.80, "o", D + "[http]" + R + " GET /api/v1/tasks/42 -> 200 OK  0.14 ms  rid=req_01j9" + CR + CR],
+    [5.70, "o", B + "$" + R + " curl -sN \"http://127.0.0.1:8080/events?count=2\"" + CR],
+    [6.20, "o", C + "id:" + R + " 1   " + C + "event:" + R + " tick   " + D + "data: {\"seq\":1,\"topic\":\"tick\"}" + R + CR],
+    [6.70, "o", C + "id:" + R + " 2   " + C + "event:" + R + " tick   " + D + "data: {\"seq\":2,\"topic\":\"tick\"}" + R + CR],
+    [7.20, "o", G + "[sse] " + R + " 2 events streamed with Last-Event-ID replay ready" + CR],
+    [9.00, "o", ""]
 ])
+
+export const UPLIFT_CLI_CAST = buildCast("uplift cli workflow", 82, 16, [
+    [0.15, "o", B + "$" + R + " uplift version" + CR],
+    [0.55, "o", "uplift 0.1.0 (up 0.4.2 native LLVM-18, linux/x86_64)" + CR + CR],
+    [1.20, "o", B + "$" + R + " uplift serve --workers 4 --port 8080 --static ./public" + CR],
+    [1.75, "o", G + "[boot]" + R + " binding 127.0.0.1:8080 with 4 workers (SO_REUSEPORT=on)" + CR],
+    [2.15, "o", C + "[static]" + R + " serving ./public via sendfile(2) + HTTP Range (206)" + CR],
+    [2.50, "o", C + "[health]" + R + " GET /healthz (live)  GET /readyz (ready)  GET /metrics (Prometheus)" + CR + CR],
+    [3.50, "o", B + "$" + R + " curl -s http://127.0.0.1:8080/healthz" + CR],
+    [3.95, "o", "{\"status\":\"ok\",\"workers\":4,\"rssMb\":6.6}" + CR + CR],
+    [4.90, "o", Y + "[signal]" + R + " SIGTERM received -> draining 3 in-flight requests (grace=5000ms)" + CR],
+    [5.65, "o", G + "[drain]" + R + " 3/3 active connections completed cleanly in 12 ms" + CR],
+    [6.10, "o", D + "[exit] " + R + " uplift exited 0 (0-byte memory leaks)" + CR],
+    [7.80, "o", ""]
+])
+
+export const UPLIFT_TEST_CAST = buildCast("uplift test suite", 82, 15, [
+    [0.15, "o", B + "$" + R + " up test --coverage --min-coverage 95 --no-cache tests/" + CR],
+    [0.75, "o", G + "PASS" + R + " tests/router_test.up                  (12 ms)" + CR],
+    [1.15, "o", G + "PASS" + R + " tests/http_range_slowloris_dx_test.up   (38 ms)" + CR],
+    [1.55, "o", G + "PASS" + R + " tests/protocol_integration_test.up      (64 ms)" + CR],
+    [1.95, "o", G + "PASS" + R + " tests/security_adversarial_test.up      (29 ms)" + CR],
+    [2.35, "o", G + "PASS" + R + " tests/openapi_mcp_test.up               (19 ms)" + CR + CR],
+    [2.95, "o", B + "Summary:" + R + " 69/69 test files passed (1,946 assertions, 0 failed)" + CR],
+    [3.35, "o", G + "Coverage:" + R + " 95.9% line coverage (9,036 / 9,418 lines, gate >= 95%)" + CR],
+    [3.75, "o", C + "Memory:  " + R + " 0 bytes leaked across all in-process & loopback suites" + CR],
+    [5.50, "o", ""]
+])
+
+export const UPLIFT_BENCH_CAST = buildCast("uplift gcp n2-standard-8 bench", 82, 15, [
+    [0.15, "o", B + "$" + R + " # Isolated GCP n2-standard-8 (Intel Ice Lake, 8 vCPU, Ubuntu 24.04)" + CR],
+    [0.70, "o", B + "$" + R + " uplift bench --profile web-servers --compare all" + CR + CR],
+    [1.45, "o", G + "[1/4 REST]  " + R + " uplift 370,015 req/s  (152.9 us avg, 6.61 MB RSS)  #1" + CR],
+    [2.15, "o", G + "[2/4 FILES] " + R + " uplift 142,928 req/s  (209.8 us avg, 7.37 MB RSS)  #1 vs nginx" + CR],
+    [2.85, "o", G + "[3/4 SSE]   " + R + " uplift  80,582 str/s  (333.0 us avg, 6.58 MB RSS)  #1 vs nginx" + CR],
+    [3.55, "o", G + "[4/4 WS/TCP]" + R + " uplift 350,314 msg/s  ( 63.0 us avg, 6.90 MB RSS)  #1 vs actix" + CR + CR],
+    [4.25, "o", C + "[result] " + R + " 4/4 clean sweep (0 errors, lowest flat RSS on every workload)" + CR],
+    [6.00, "o", ""]
+])
+
+export func getCastById(id) {
+    if id === "cli" {
+        return {
+            title: "uplift CLI & Graceful Shutdown",
+            cast: UPLIFT_CLI_CAST,
+            cols: 82,
+            rows: 16
+        }
+    }
+    if id === "test" {
+        return {
+            title: "up test --coverage --min-coverage 95",
+            cast: UPLIFT_TEST_CAST,
+            cols: 82,
+            rows: 15
+        }
+    }
+    if id === "bench" {
+        return {
+            title: "Isolated GCP n2-standard-8 Benchmark Summary",
+            cast: UPLIFT_BENCH_CAST,
+            cols: 82,
+            rows: 15
+        }
+    }
+    return {
+        title: "uplift Quickstart Session",
+        cast: UPLIFT_SESSION_CAST,
+        cols: 82,
+        rows: 16
+    }
+}

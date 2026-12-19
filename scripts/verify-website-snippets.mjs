@@ -177,15 +177,45 @@ async function main() {
     console.log(`[verify] examples/*.up: ${exPassed}/${exampleFiles.length} passed`);
   }
 
-  // 2. Verify all Playground presets & simPreset references execute cleanly
+  // 2. Verify all Playground presets, simPreset references, and Docs Standard v2 integrity
   const presetIds = new Set(simMod.SIM_PRESETS.map((p) => p.id));
+  const chapterSlugs = new Set(docsMod.DOC_CHAPTERS.map((c) => c.slug));
+  let inlineSimCount = 0;
+  let httpExampleCount = 0;
+  let visualCount = 0;
   for (const ch of docsMod.DOC_CHAPTERS) {
+    if (!ch.mentalModel || !Array.isArray(ch.mentalModel.stages) || ch.mentalModel.stages.length === 0) {
+      fail(`DOC:${ch.slug} missing mentalModel`);
+    }
+    if (!ch.comparison || !Array.isArray(ch.comparison.rows) || ch.comparison.rows.length === 0) {
+      fail(`DOC:${ch.slug} missing framework comparison`);
+    }
+    if (!Array.isArray(ch.pitfalls) || ch.pitfalls.length === 0) {
+      fail(`DOC:${ch.slug} missing production pitfalls`);
+    }
+    if (!Array.isArray(ch.related) || ch.related.length < 2 || ch.related.length > 4) {
+      fail(`DOC:${ch.slug} must have 2-4 related docs (got ${ch.related ? ch.related.length : 0})`);
+    } else {
+      for (const rel of ch.related) {
+        if (!chapterSlugs.has(rel)) {
+          fail(`DOC:${ch.slug} references unknown related chapter '${rel}'`);
+        }
+      }
+    }
     for (const sec of ch.sections) {
       if (sec.simPreset && !presetIds.has(sec.simPreset)) {
         fail(`DOC:${ch.slug}#${sec.id} references unknown simPreset '${sec.simPreset}'`);
       }
+      if (sec.widget === "inline-sim") inlineSimCount += 1;
+      if (sec.httpExample) httpExampleCount += 1;
+      if (sec.figure || sec.widget === "diagram" || sec.widget === "cast" || sec.widget === "openapi-preview") {
+        visualCount += 1;
+      }
     }
   }
+  console.log(
+    `[verify] Docs Standard v2: ${docsMod.DOC_CHAPTERS.length} chapters, ${inlineSimCount} inline live sims, ${httpExampleCount} HTTP request/response outputs, ${visualCount} visual figures/diagrams/casts`
+  );
   for (const mod of refMod.UPLIFT_REF_MODULES) {
     for (const sym of mod.symbols) {
       if (sym.simPreset && !presetIds.has(sym.simPreset)) {
@@ -239,7 +269,7 @@ async function main() {
   let checkedAssets = 0;
   for (const htmlFile of htmlFiles) {
     const html = fs.readFileSync(htmlFile, "utf8");
-    for (const m of html.matchAll(/(?:href|src)="(\/(?:assets\/[^"]+|favicon[^"]*|apple-touch-icon\.png[^"]*|og-image\.png[^"]*))"/g)) {
+    for (const m of html.matchAll(/(?:href|src)="(\/(?:assets\/[^"]+|docs-assets\/[^"]+|favicon[^"]*|apple-touch-icon\.png[^"]*|og-image\.png[^"]*))"/g)) {
       const rel = m[1].split(/[?#]/)[0].replace(/^\/+/, "");
       const target = path.join(distDir, rel);
       checkedAssets += 1;

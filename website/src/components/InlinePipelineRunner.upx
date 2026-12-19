@@ -1,0 +1,312 @@
+import { useEffect, useState } from 'react'
+import { runPipelineSimulation } from '../lib/pipelineSim.upx'
+import { highlightCode } from './CodeBlock.upx'
+
+func buildCurlPreview(cfg) {
+    const method = (cfg.method || "GET").toUpperCase()
+    const path = cfg.path || "/api/users/42"
+    const parts = ["curl -i"]
+    if method !== "GET" {
+        parts.push("-X " + method)
+    }
+    if cfg.authMode === "valid" && (path.startsWith("/api/orders") || path.startsWith("/api/admin") || path.startsWith("/api/pay") || path.startsWith("/api/v1/profile")) {
+        parts.push("-H \"Authorization: Bearer eyJhbGciOiJIUzI1NiJ9...\"")
+    } else if cfg.authMode === "expired" {
+        parts.push("-H \"Authorization: Bearer expired.jwt.token\"")
+    }
+    if path.startsWith("/api/v1/profile") && cfg.csrfValid !== false {
+        parts.push("-H \"X-CSRF-Token: csrf_9a8f...\" -H \"Cookie: csrf_token=csrf_9a8f...\"")
+    }
+    if cfg.rangeHeader && cfg.rangeHeader !== "" {
+        parts.push("-H \"Range: " + cfg.rangeHeader + "\"")
+    }
+    if cfg.ifNoneMatch {
+        parts.push("-H 'If-None-Match: W/\"cat-v4-8f2a\"'")
+    }
+    if cfg.body && cfg.body.trim() !== "" {
+        parts.push("-H \"Content-Type: application/json\"")
+        parts.push("-d '" + cfg.body.replace(/\s+/g, " ").trim() + "'")
+    }
+    parts.push("http://127.0.0.1:8080" + path)
+    return parts.join(" ")
+}
+
+func statusClassName(code) {
+    if code >= 200 && code < 300 { return "inline-sim-status is-ok" }
+    if code >= 300 && code < 400 { return "inline-sim-status is-info" }
+    if code >= 400 && code < 500 { return "inline-sim-status is-warn" }
+    return "inline-sim-status is-err"
+}
+
+export func InlinePipelineRunner({ config, openPlaygroundWith }) {
+    const cases = config && config.cases && config.cases.length > 0 ? config.cases : [
+        {
+            label: "200 OK",
+            method: (config && config.method) || "GET",
+            path: (config && config.path) || "/api/users/42?format=compact",
+            authMode: (config && config.authMode) || "valid",
+            timingEnabled: true,
+            envelopeEnabled: config && config.envelopeEnabled !== undefined ? config.envelopeEnabled : true,
+            rateLimitExceeded: false,
+            csrfValid: true,
+            ifNoneMatch: false,
+            rangeHeader: "",
+            body: (config && config.body) || ""
+        }
+    ]
+
+    const [activeCaseIdx, setActiveCaseIdx] = useState(0)
+    const [method, setMethod] = useState(cases[0].method || "GET")
+    const [path, setPath] = useState(cases[0].path || "/api/users/42")
+    const [authMode, setAuthMode] = useState(cases[0].authMode || "valid")
+    const [envelopeEnabled, setEnvelopeEnabled] = useState(cases[0].envelopeEnabled !== undefined ? cases[0].envelopeEnabled : true)
+    const [rateLimitExceeded, setRateLimitExceeded] = useState(Boolean(cases[0].rateLimitExceeded))
+    const [csrfValid, setCsrfValid] = useState(cases[0].csrfValid !== false)
+    const [ifNoneMatch, setIfNoneMatch] = useState(Boolean(cases[0].ifNoneMatch))
+    const [rangeHeader, setRangeHeader] = useState(cases[0].rangeHeader || "")
+    const [body, setBody] = useState(cases[0].body || "")
+    const [runCount, setRunCount] = useState(1)
+    const [result, setResult] = useState(() => runPipelineSimulation(cases[0]))
+    const [viewTab, setViewTab] = useState("response")
+    const [announce, setAnnounce] = useState("")
+
+    const applyCase = (idx, list) => {
+        const c = (list || cases)[idx] || cases[0]
+        setActiveCaseIdx(idx)
+        setMethod(c.method || "GET")
+        setPath(c.path || "/api/users/42")
+        setAuthMode(c.authMode || "valid")
+        setEnvelopeEnabled(c.envelopeEnabled !== undefined ? c.envelopeEnabled : true)
+        setRateLimitExceeded(Boolean(c.rateLimitExceeded))
+        setCsrfValid(c.csrfValid !== false)
+        setIfNoneMatch(Boolean(c.ifNoneMatch))
+        setRangeHeader(c.rangeHeader || "")
+        setBody(c.body || "")
+        const nextRes = runPipelineSimulation(c)
+        setResult(nextRes)
+        setRunCount((n) => n + 1)
+        setAnnounce("Simulated " + (c.method || "GET") + " " + (c.path || "") + " -> " + nextRes.statusCode + " " + nextRes.statusText)
+    }
+
+    useEffect(() => {
+        applyCase(0, cases)
+    }, [config && config.id])
+
+    const currentCfg = {
+        method: method,
+        path: path,
+        authMode: authMode,
+        timingEnabled: true,
+        envelopeEnabled: envelopeEnabled,
+        rateLimitExceeded: rateLimitExceeded,
+        csrfValid: csrfValid,
+        ifNoneMatch: ifNoneMatch,
+        rangeHeader: rangeHeader,
+        body: body
+    }
+
+    const executeCurrent = (overrides) => {
+        const merged = Object.assign({}, currentCfg, overrides || {})
+        const nextRes = runPipelineSimulation(merged)
+        setResult(nextRes)
+        setRunCount((n) => n + 1)
+        setAnnounce("Simulated " + merged.method + " " + merged.path + " -> " + nextRes.statusCode + " " + nextRes.statusText)
+    }
+
+    const curlText = buildCurlPreview(currentCfg)
+    const headerKeys = Object.keys(result.headers || {})
+
+    return <div className="inline-sim" role="region" aria-label={(config && config.title) || "Interactive HTTP Pipeline Runner"}>
+        <div className="inline-sim-head">
+            <div className="inline-sim-title-wrap">
+                <span className="inline-sim-badge">
+                    <i className="ri-play-circle-line" aria-hidden="true" />
+                    <span>LIVE RUNNER</span>
+                </span>
+                <strong className="inline-sim-title">{(config && config.title) || "Interactive Request Pipeline"}</strong>
+            </div>
+            <div className="inline-sim-head-actions">
+                {config && config.playgroundPreset && openPlaygroundWith && <button
+                    type="button"
+                    className="code-action-btn"
+                    onClick={() => openPlaygroundWith(config.playgroundPreset, "pipeline")}
+                >
+                    <i className="ri-external-link-line" aria-hidden="true" />
+                    <span>Full Playground</span>
+                </button>}
+            </div>
+        </div>
+
+        {config && config.caption && <p className="inline-sim-caption">{config.caption}</p>}
+
+        {cases.length > 1 && <div className="inline-sim-cases" role="group" aria-label="Preset scenarios">
+            {cases.map((c, idx) => <button
+                key={c.label + idx}
+                type="button"
+                className={idx === activeCaseIdx ? "inline-sim-case-btn is-active" : "inline-sim-case-btn"}
+                onClick={() => applyCase(idx)}
+            >
+                {c.label}
+            </button>)}
+        </div>}
+
+        <div className="inline-sim-bar">
+            <span className="inline-sim-method tnum">{method}</span>
+            <input
+                type="text"
+                className="inline-sim-path"
+                value={path}
+                onChange={(e) => setPath(e.target.value)}
+                onKeyDown={(e) => { if e.key === "Enter" { executeCurrent() } }}
+                aria-label="Request path"
+            />
+            <button
+                type="button"
+                className="inline-sim-send"
+                onClick={() => executeCurrent()}
+            >
+                <i className="ri-send-plane-2-line" aria-hidden="true" />
+                <span>Send</span>
+            </button>
+        </div>
+
+        <div className="inline-sim-toggles">
+            <label className="inline-sim-toggle">
+                <input
+                    type="checkbox"
+                    checked={envelopeEnabled}
+                    onChange={(e) => {
+                        const v = e.target.checked
+                        setEnvelopeEnabled(v)
+                        executeCurrent({ envelopeEnabled: v })
+                    }}
+                />
+                <span>@intercept("envelope")</span>
+            </label>
+            <label className="inline-sim-toggle">
+                <input
+                    type="checkbox"
+                    checked={rateLimitExceeded}
+                    onChange={(e) => {
+                        const v = e.target.checked
+                        setRateLimitExceeded(v)
+                        executeCurrent({ rateLimitExceeded: v })
+                    }}
+                />
+                <span>Trigger 429 Rate Limit</span>
+            </label>
+            {(path.startsWith("/api/orders") || path.startsWith("/api/admin") || path.startsWith("/api/pay") || path.startsWith("/api/v1/profile")) && <label className="inline-sim-toggle">
+                <span>Auth:</span>
+                <select
+                    className="inline-sim-select"
+                    value={authMode}
+                    onChange={(e) => {
+                        const v = e.target.value
+                        setAuthMode(v)
+                        executeCurrent({ authMode: v })
+                    }}
+                    aria-label="Authorization mode"
+                >
+                    <option value="valid">Valid JWT</option>
+                    <option value="missing">Missing</option>
+                    <option value="expired">Expired</option>
+                </select>
+            </label>}
+            {path.startsWith("/api/v1/profile") && <label className="inline-sim-toggle">
+                <input
+                    type="checkbox"
+                    checked={csrfValid}
+                    onChange={(e) => {
+                        const v = e.target.checked
+                        setCsrfValid(v)
+                        executeCurrent({ csrfValid: v })
+                    }}
+                />
+                <span>Valid X-CSRF-Token</span>
+            </label>}
+            {path.startsWith("/api/v1/catalog") && <label className="inline-sim-toggle">
+                <input
+                    type="checkbox"
+                    checked={ifNoneMatch}
+                    onChange={(e) => {
+                        const v = e.target.checked
+                        setIfNoneMatch(v)
+                        executeCurrent({ ifNoneMatch: v })
+                    }}
+                />
+                <span>Send If-None-Match</span>
+            </label>}
+        </div>
+
+        {(method === "POST" || method === "PUT" || method === "PATCH") && <div className="inline-sim-body-wrap">
+            <label className="inline-sim-sublabel" htmlFor={"sim-body-" + ((config && config.id) || "default")}>Request JSON Body</label>
+            <textarea
+                id={"sim-body-" + ((config && config.id) || "default")}
+                className="inline-sim-textarea"
+                rows={3}
+                value={body}
+                onChange={(e) => setBody(e.target.value)}
+            />
+        </div>}
+
+        <div className="inline-sim-curl">
+            <span className="inline-sim-curl-tag">cURL</span>
+            <code>{curlText}</code>
+        </div>
+
+        <div className="inline-sim-output-bar">
+            <div className="inline-sim-status-group">
+                <span className={statusClassName(result.statusCode) + " tnum"}>
+                    HTTP/1.1 {result.statusCode} {result.statusText}
+                </span>
+                <span className="inline-sim-latency tnum">{result.totalUs} us</span>
+                <span className="inline-sim-route tnum">{result.matchedRoute}</span>
+            </div>
+            <div className="inline-sim-tabs" role="tablist" aria-label="Simulation output view">
+                <button
+                    type="button"
+                    role="tab"
+                    aria-selected={viewTab === "response"}
+                    className={viewTab === "response" ? "inline-sim-tab is-active" : "inline-sim-tab"}
+                    onClick={() => setViewTab("response")}
+                >
+                    Response
+                </button>
+                <button
+                    type="button"
+                    role="tab"
+                    aria-selected={viewTab === "trace"}
+                    className={viewTab === "trace" ? "inline-sim-tab is-active" : "inline-sim-tab"}
+                    onClick={() => setViewTab("trace")}
+                >
+                    Pipeline Trace ({result.steps.length})
+                </button>
+            </div>
+        </div>
+
+        {viewTab === "response" ? <div className="inline-sim-resp">
+            <div className="inline-sim-headers">
+                {headerKeys.map((k) => <div key={k} className="inline-sim-hdr-row">
+                    <span className="inline-sim-hdr-key">{k}:</span>
+                    <span className="inline-sim-hdr-val">{result.headers[k]}</span>
+                </div>)}
+            </div>
+            <pre className="inline-sim-pre"><code>{highlightCode(result.displayBody || result.bodyJson, result.headers["Content-Type"] && result.headers["Content-Type"].indexOf("text/plain") >= 0 ? "bash" : "json")}</code></pre>
+        </div> : <div className="inline-sim-trace">
+            {result.steps.map((st, idx) => <div key={st.stage + idx} className={"inline-sim-step is-" + st.state}>
+                <span className="inline-sim-step-idx tnum">0{idx + 1}</span>
+                <div className="inline-sim-step-main">
+                    <div className="inline-sim-step-top">
+                        <code className="inline-sim-step-stage">{st.stage}</code>
+                        <span className={"inline-sim-step-pill is-" + st.state}>{st.state}</span>
+                        <span className="inline-sim-step-us tnum">{st.us} us</span>
+                    </div>
+                    <p className="inline-sim-step-detail">{st.detail}</p>
+                    {st.mutation && <code className="inline-sim-step-mut">{st.mutation}</code>}
+                </div>
+            </div>)}
+        </div>}
+
+        <span className="sr-only" role="status" aria-live="polite" key={runCount}>{announce}</span>
+    </div>
+}

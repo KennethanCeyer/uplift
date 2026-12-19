@@ -131,8 +131,8 @@ const FAQ_ITEMS = [
             "REST Keep-Alive reaches `370,015 req/s` at `6.61 MB` flat RSS on GCP n2-standard-8",
             "Dynamic SSE hits `80,582 streams/s` and WebSocket echo hits `350,314 msg/s` at `6.60 MB` RSS"
         ],
-        docHref: "/docs/workers-architecture",
-        docLabel: "Workers & Architecture"
+        docHref: "/docs/architecture",
+        docLabel: "Architecture & Request Lifecycle"
     },
     {
         id: "openapi-zero-cdn",
@@ -145,8 +145,8 @@ const FAQ_ITEMS = [
             "Built-in `/docs` console adapts to Light and Dark themes with zero CDN",
             "Includes live Try-It-Out fetch, OAuth Authorize, and cURL export"
         ],
-        docHref: "/docs/openapi-mcp",
-        docLabel: "OpenAPI & MCP Guide"
+        docHref: "/docs/openapi",
+        docLabel: "OpenAPI & Swagger Guide"
     },
     {
         id: "tls-prod",
@@ -159,8 +159,8 @@ const FAQ_ITEMS = [
             "Call `.useHttp3AltSvc(443, 86400)` to advertise HTTP/3 (`h3`) via RFC 7838 `Alt-Svc` and dispatch QPACK streams with `handleHttp3Stream(...)`",
             "Set a 32-byte `UPLIFT_JWT_SECRET`, enable `.useSecurityHeaders()`, and drain gracefully on `SIGINT`/`SIGTERM`"
         ],
-        docHref: "/docs/deployment-cli",
-        docLabel: "CLI & Deployment Guide"
+        docHref: "/docs/deployment",
+        docLabel: "Deployment & Production Guide"
     }
 ]
 

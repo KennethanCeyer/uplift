@@ -81,6 +81,18 @@ func buildIndex() {
 
     for (let i = 0; i < DOC_CHAPTERS.length; i = i + 1) {
         const ch = DOC_CHAPTERS[i]
+        let extraMeta = ""
+        if ch.mentalModel && ch.mentalModel.summary { extraMeta = extraMeta + " " + ch.mentalModel.summary }
+        if ch.comparison && ch.comparison.rows {
+            for (let c = 0; c < ch.comparison.rows.length; c = c + 1) {
+                extraMeta = extraMeta + " " + ch.comparison.rows[c].framework + " " + ch.comparison.rows[c].equivalent + " " + ch.comparison.rows[c].tradeOff
+            }
+        }
+        if ch.pitfalls {
+            for (let p = 0; p < ch.pitfalls.length; p = p + 1) {
+                extraMeta = extraMeta + " " + ch.pitfalls[p].title + " " + ch.pitfalls[p].detail
+            }
+        }
         items.push({
             id: "ch-" + ch.slug,
             kind: "chapter",
@@ -88,7 +100,7 @@ func buildIndex() {
             title: ch.title,
             crumb: "Docs / " + ch.group,
             excerpt: cleanText(ch.description),
-            searchText: (ch.title + " " + (ch.subtitle || "") + " " + ch.group + " " + ch.description).toLowerCase(),
+            searchText: (ch.title + " " + (ch.subtitle || "") + " " + ch.group + " " + ch.description + extraMeta).toLowerCase(),
             path: "/docs/" + ch.slug,
             hash: ""
         })

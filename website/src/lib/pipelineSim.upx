@@ -3,9 +3,14 @@
 const STATUS_TEXT = {
     200: "OK",
     201: "Created",
+    206: "Partial Content",
+    304: "Not Modified",
     400: "Bad Request",
     401: "Unauthorized",
+    403: "Forbidden",
     404: "Not Found",
+    416: "Range Not Satisfiable",
+    422: "Unprocessable Entity",
     429: "Too Many Requests",
     500: "Internal Server Error",
     502: "Bad Gateway"
@@ -33,21 +38,36 @@ func matchRoute(method, pathname) {
     const m = (method || "GET").toUpperCase()
     if m === "GET" && pathname.startsWith("/api/users/") {
         const id = pathname.slice(11).split("/")[0] || "42"
-        return { matched: true, route: "UsersRoutes.getOne", pattern: "/api/users/:id", requireJwt: false, params: { id: id } }
+        return { matched: true, route: "UsersRoutes.getOne", pattern: "/api/users/:id", requireJwt: false, requireCsrf: false, validateSchema: false, params: { id: id } }
     }
     if m === "POST" && (pathname === "/api/orders" || pathname === "/api/orders/") {
-        return { matched: true, route: "OrdersRoutes.create", pattern: "/api/orders", requireJwt: true, params: {} }
+        return { matched: true, route: "OrdersRoutes.create", pattern: "/api/orders", requireJwt: true, requireCsrf: false, validateSchema: false, params: {} }
     }
     if m === "GET" && (pathname === "/api/admin/audit" || pathname === "/api/admin/audit/") {
-        return { matched: true, route: "AdminRoutes.auditLog", pattern: "/api/admin/audit", requireJwt: true, params: {} }
+        return { matched: true, route: "AdminRoutes.auditLog", pattern: "/api/admin/audit", requireJwt: true, requireCsrf: false, validateSchema: false, params: {} }
     }
     if m === "POST" && (pathname === "/api/pay" || pathname === "/api/pay/") {
-        return { matched: true, route: "PaymentRoutes.charge", pattern: "/api/pay", requireJwt: true, params: {} }
+        return { matched: true, route: "PaymentRoutes.charge", pattern: "/api/pay", requireJwt: true, requireCsrf: false, validateSchema: false, params: {} }
+    }
+    if m === "POST" && (pathname === "/api/v1/signup" || pathname === "/api/v1/signup/") {
+        return { matched: true, route: "SignupRoutes.create", pattern: "/api/v1/signup", requireJwt: false, requireCsrf: false, validateSchema: true, params: {} }
+    }
+    if m === "POST" && (pathname === "/api/v1/profile" || pathname === "/api/v1/profile/") {
+        return { matched: true, route: "ProfileRoutes.update", pattern: "/api/v1/profile", requireJwt: true, requireCsrf: true, validateSchema: false, params: {} }
+    }
+    if m === "GET" && (pathname === "/api/v1/catalog" || pathname === "/api/v1/catalog/") {
+        return { matched: true, route: "CatalogRoutes.list", pattern: "/api/v1/catalog", requireJwt: false, requireCsrf: false, validateSchema: false, params: {} }
+    }
+    if m === "GET" && pathname.startsWith("/static/") {
+        return { matched: true, route: "StaticFileHandler", pattern: "/static/*filepath", requireJwt: false, requireCsrf: false, validateSchema: false, params: { filepath: pathname.slice(8) } }
+    }
+    if m === "GET" && pathname === "/metrics" {
+        return { matched: true, route: "PrometheusMetrics.render", pattern: "/metrics", requireJwt: false, requireCsrf: false, validateSchema: false, params: {} }
     }
     if m === "GET" && pathname === "/health" {
-        return { matched: true, route: "health", pattern: "/health", requireJwt: false, params: {} }
+        return { matched: true, route: "health", pattern: "/health", requireJwt: false, requireCsrf: false, validateSchema: false, params: {} }
     }
-    return { matched: false, route: "not_found", pattern: pathname, requireJwt: false, params: {} }
+    return { matched: false, route: "not_found", pattern: pathname, requireJwt: false, requireCsrf: false, validateSchema: false, params: {} }
 }
 
 export func runPipelineSimulation(config) {
@@ -65,6 +85,7 @@ export func runPipelineSimulation(config) {
 
     let statusCode = 200
     let bodyObj = null
+    let rawBodyText = ""
     let aborted = false
     let errMsg = ""
     let totalUs = 0
@@ -98,23 +119,25 @@ export func runPipelineSimulation(config) {
         aborted = true
         statusCode = 429
         headers["Retry-After"] = "60"
+        headers["X-RateLimit-Limit"] = "120"
         headers["X-RateLimit-Remaining"] = "0"
         bodyObj = { error: "rate_limit_exceeded", retryAfterSec: 60 }
         pushStep(
             "@rateLimit(120)",
             "middleware",
             "short-circuit",
-            "Fixed-window counter exceeded 120 req/min. Aborted request before downstream hooks.",
+            "Rate limiter exceeded 120 req/min. Aborted request before downstream hooks.",
             "c.abort(429, \"{\\\"error\\\":\\\"rate_limit_exceeded\\\"}\")",
             9
         )
     } else {
+        headers["X-RateLimit-Limit"] = "120"
         headers["X-RateLimit-Remaining"] = "119"
         pushStep(
             "@rateLimit(120)",
             "middleware",
             "executed",
-            "Fixed-window allowance passed (1 / 120 requests in current window).",
+            "Rate limiter allowance passed (1 / 120 requests in current window).",
             "c.setHeader(\"X-RateLimit-Remaining\", \"119\")",
             6
         )
@@ -179,6 +202,119 @@ export func runPipelineSimulation(config) {
                 "c.abort(401, \"{\\\"error\\\":\\\"" + reason + "\\\"}\")",
                 11
             )
+        }
+    }
+
+    // 4b. CSRF guard (for state-changing cookie/browser routes)
+    if route.requireCsrf {
+        if aborted {
+            pushStep(
+                "csrf.verify",
+                "middleware",
+                "skipped",
+                "Skipped because pipeline was already aborted.",
+                "",
+                0
+            )
+        } else if config.csrfValid === false {
+            aborted = true
+            statusCode = 403
+            headers["Content-Type"] = "application/problem+json"
+            bodyObj = {
+                type: "https://uplift.uplang.dev/problems/csrf-mismatch",
+                title: "Forbidden",
+                status: 403,
+                detail: "Missing or mismatched X-CSRF-Token header",
+                instance: parsed.pathname,
+                request_id: "req_01j9uplift"
+            }
+            pushStep(
+                "csrf.verify",
+                "middleware",
+                "short-circuit",
+                "Double-Submit / Synchronizer CSRF token check failed via constant-time compare.",
+                "c.abortProblem(403, \"Forbidden\", \"Missing or mismatched X-CSRF-Token header\")",
+                9
+            )
+        } else {
+            headers["X-Frame-Options"] = "DENY"
+            headers["Strict-Transport-Security"] = "max-age=63072000; includeSubDomains"
+            pushStep(
+                "csrf.verify",
+                "middleware",
+                "executed",
+                "Verified X-CSRF-Token matches signed session token via crypto.constEq.",
+                "verifyCsrfRequest(req, \"csrf_token\", \"x-csrf-token\") -> true",
+                8
+            )
+        }
+    }
+
+    // 4c. Declarative RequestSchema validation
+    if route.validateSchema {
+        if aborted {
+            pushStep(
+                "schema.validate",
+                "middleware",
+                "skipped",
+                "Skipped because pipeline was already aborted.",
+                "",
+                0
+            )
+        } else {
+            let reqData = {}
+            let parseErr = false
+            if config.body && config.body.trim() !== "" {
+                try { reqData = JSON.parse(config.body) } catch (e) { parseErr = true }
+            }
+            const fieldErrors = []
+            if parseErr {
+                fieldErrors.push({ location: "body", field: "$", code: "invalid_json", message: "Request body must be valid JSON" })
+            } else {
+                const emailVal = reqData.email ? String(reqData.email) : ""
+                if emailVal === "" || emailVal.indexOf("@") < 1 || emailVal.indexOf(".") < emailVal.indexOf("@") + 2 {
+                    fieldErrors.push({ location: "body", field: "email", code: "invalid_email", message: "Must be a valid email address" })
+                }
+                const ageVal = Number(reqData.age)
+                if reqData.age === undefined || Number.isNaN(ageVal) || ageVal < 13 || ageVal > 120 {
+                    fieldErrors.push({ location: "body", field: "age", code: "out_of_range", message: "Must be an integer between 13 and 120" })
+                }
+                const roleVal = reqData.role ? String(reqData.role) : ""
+                if roleVal !== "user" && roleVal !== "editor" && roleVal !== "admin" {
+                    fieldErrors.push({ location: "body", field: "role", code: "invalid_enum", message: "Allowed values: user, editor, admin" })
+                }
+            }
+            if fieldErrors.length > 0 {
+                aborted = true
+                statusCode = 422
+                headers["Content-Type"] = "application/problem+json"
+                bodyObj = {
+                    type: "https://uplift.uplang.dev/problems/validation-error",
+                    title: "Unprocessable Entity",
+                    status: 422,
+                    detail: "Request failed declarative RequestSchema validation",
+                    instance: parsed.pathname,
+                    request_id: "req_01j9uplift",
+                    errors: fieldErrors
+                }
+                pushStep(
+                    "schema.validate",
+                    "middleware",
+                    "short-circuit",
+                    "RequestSchema rejected " + fieldErrors.length + " invalid field(s) and emitted RFC 7807 422 Problem Details.",
+                    "c.validate(signupSchema) -> 422 application/problem+json",
+                    13
+                )
+            } else {
+                pushStep(
+                    "schema.validate",
+                    "middleware",
+                    "executed",
+                    "RequestSchema validated email, age (13..120), and role enum with 0 errors.",
+                    "schema.validate(req) -> ok",
+                    11
+                )
+            }
         }
     }
 
@@ -335,6 +471,137 @@ export func runPipelineSimulation(config) {
                 28
             )
         }
+    } else if route.route === "SignupRoutes.create" {
+        let reqData = {}
+        try {
+            if config.body && config.body.trim() !== "" { reqData = JSON.parse(config.body) }
+        } catch (e) {}
+        statusCode = 201
+        bodyObj = {
+            userId: "usr_9104",
+            email: reqData.email || "ada@uplang.dev",
+            age: reqData.age || 28,
+            role: reqData.role || "editor"
+        }
+        pushStep(
+            "handler: SignupRoutes.create",
+            "handler",
+            "executed",
+            "Schema-validated payload persisted and emitted 201 Created.",
+            "c.created(userJson)",
+            18
+        )
+    } else if route.route === "ProfileRoutes.update" {
+        let reqData = {}
+        try {
+            if config.body && config.body.trim() !== "" { reqData = JSON.parse(config.body) }
+        } catch (e) {}
+        statusCode = 200
+        bodyObj = {
+            updated: true,
+            subject: "user:42",
+            displayName: reqData.displayName || "Ada Lovelace"
+        }
+        pushStep(
+            "handler: ProfileRoutes.update",
+            "handler",
+            "executed",
+            "Authenticated & CSRF-verified profile update committed.",
+            "c.json(profilePayload)",
+            17
+        )
+    } else if route.route === "CatalogRoutes.list" {
+        const etag = "W/\"cat-v4-8f2a\""
+        headers["ETag"] = etag
+        headers["Cache-Control"] = "public, max-age=60"
+        if config.ifNoneMatch {
+            statusCode = 304
+            rawBodyText = ""
+            bodyObj = { cached: true, etag: etag, bytesSaved: 1842 }
+            pushStep(
+                "handler: CatalogRoutes.list",
+                "handler",
+                "executed",
+                "If-None-Match matched ETag " + etag + "; returned 304 Not Modified with 0 body bytes.",
+                "applyEtagCache(req, res, true) -> 304",
+                9
+            )
+        } else {
+            statusCode = 200
+            bodyObj = {
+                version: 4,
+                items: [
+                    { sku: "up-book-01", title: "Native Web Systems in up", priceCents: 3900 },
+                    { sku: "up-tee-02", title: "Zero-GC Runtime Tee", priceCents: 2800 }
+                ]
+            }
+            pushStep(
+                "handler: CatalogRoutes.list",
+                "handler",
+                "executed",
+                "Serialized catalog JSON and computed weak ETag " + etag + ".",
+                "c.json(catalogPayload)",
+                16
+            )
+        }
+    } else if route.route === "StaticFileHandler" {
+        headers["Accept-Ranges"] = "bytes"
+        headers["ETag"] = "\"clip-65536-a91c\""
+        const rangeHdr = (config.rangeHeader || "").trim()
+        if rangeHdr === "bytes=0-1023" {
+            statusCode = 206
+            headers["Content-Type"] = "video/mp4"
+            headers["Content-Range"] = "bytes 0-1023/65536"
+            headers["Content-Length"] = "1024"
+            bodyObj = { partial: true, file: route.params.filepath, range: "bytes 0-1023/65536", transport: "sendfile(2) zero-copy" }
+            pushStep(
+                "handler: StaticFileHandler",
+                "handler",
+                "executed",
+                "Parsed RFC 9110 Range header and streamed 1,024-byte slice via kernel sendfile(2).",
+                "serveStaticFileZeroCopy(fd, path, range=0..1023) -> 206",
+                12
+            )
+        } else if rangeHdr === "bytes=999999-" {
+            statusCode = 416
+            headers["Content-Range"] = "bytes */65536"
+            headers["Content-Type"] = "application/problem+json"
+            bodyObj = { type: "about:blank", title: "Range Not Satisfiable", status: 416, detail: "Requested byte range exceeds file length 65536" }
+            pushStep(
+                "handler: StaticFileHandler",
+                "handler",
+                "error",
+                "Byte range start 999999 exceeds file size 65536; returned 416 with Content-Range: bytes */65536.",
+                "resolveByteRange(65536, header) -> 416",
+                7
+            )
+        } else {
+            statusCode = 200
+            headers["Content-Type"] = "video/mp4"
+            headers["Content-Length"] = "65536"
+            bodyObj = { partial: false, file: route.params.filepath, bytes: 65536, transport: "sendfile(2) zero-copy" }
+            pushStep(
+                "handler: StaticFileHandler",
+                "handler",
+                "executed",
+                "Served full 65,536-byte asset via sendfile(2) with Accept-Ranges: bytes advertised.",
+                "serveStaticFileZeroCopy(fd, path) -> 200",
+                14
+            )
+        }
+    } else if route.route === "PrometheusMetrics.render" {
+        statusCode = 200
+        headers["Content-Type"] = "text/plain; version=0.0.4; charset=utf-8"
+        rawBodyText = "# HELP uplift_http_requests_total Total HTTP requests handled\n# TYPE uplift_http_requests_total counter\nuplift_http_requests_total{method=\"GET\",status=\"2xx\"} 48210\nuplift_http_requests_total{method=\"POST\",status=\"2xx\"} 9140\nuplift_http_requests_total{method=\"POST\",status=\"4xx\"} 112\n# HELP uplift_http_request_duration_seconds Request latency histogram\n# TYPE uplift_http_request_duration_seconds histogram\nuplift_http_request_duration_seconds_bucket{le=\"0.001\"} 56902\nuplift_http_request_duration_seconds_bucket{le=\"0.005\"} 57420\nuplift_http_request_duration_seconds_bucket{le=\"+Inf\"} 57462\nuplift_active_connections 14"
+        bodyObj = { format: "prometheus/0.0.4", totalRequests: 57462, activeConnections: 14 }
+        pushStep(
+            "handler: PrometheusMetrics.render",
+            "handler",
+            "executed",
+            "Rendered lock-free atomic counters and latency histogram buckets in Prometheus text format.",
+            "metrics.renderPrometheusText()",
+            11
+        )
     } else {
         statusCode = 200
         bodyObj = { status: "ok", workers: 4 }
@@ -349,6 +616,7 @@ export func runPipelineSimulation(config) {
     }
 
     // 7. Reverse-onion @intercept.after or @intercept.error
+    const isBinaryOrPlain = route.route === "StaticFileHandler" || route.route === "PrometheusMetrics.render" || statusCode === 304
     if config.envelopeEnabled {
         if aborted {
             pushStep(
@@ -383,7 +651,7 @@ export func runPipelineSimulation(config) {
                 "c.clearError().status(" + statusCode + ").json(errorEnvelope)",
                 12
             )
-        } else if statusCode >= 200 && statusCode < 300 {
+        } else if !isBinaryOrPlain && statusCode >= 200 && statusCode < 300 {
             bodyObj = {
                 ok: true,
                 data: bodyObj
@@ -401,7 +669,7 @@ export func runPipelineSimulation(config) {
                 "@intercept.after(\"envelope\")",
                 "interceptor",
                 "executed",
-                "Passed through non-2xx response unchanged.",
+                "Passed through non-JSON or non-2xx response unchanged.",
                 "no-op",
                 4
             )
@@ -425,6 +693,7 @@ export func runPipelineSimulation(config) {
 
     const statusText = STATUS_TEXT[statusCode] || "OK"
     const bodyJson = JSON.stringify(bodyObj || {}, null, 2)
+    const displayBody = rawBodyText !== "" ? rawBodyText : (statusCode === 304 ? "(empty body — 304 Not Modified)" : bodyJson)
 
     return {
         statusCode: statusCode,
@@ -432,6 +701,7 @@ export func runPipelineSimulation(config) {
         totalUs: totalUs,
         headers: headers,
         bodyJson: bodyJson,
+        displayBody: displayBody,
         steps: steps,
         matchedRoute: route.route,
         aborted: aborted,

@@ -1,0 +1,577 @@
+export const SECURITY_OPS_CHAPTERS = [
+    {
+        slug: "cors-security-headers",
+        group: "Security, Observability & Ops",
+        title: "CORS & Security Headers",
+        subtitle: "CORS allow-lists, CSP/HSTS, CSRF tokens, and TokenBucket rate limiting",
+        description: "Harden browser-facing APIs with strict CORS allow-lists, CSP/HSTS/X-Content-Type-Options security headers, Double-Submit & Synchronizer CSRF tokens, and TokenBucket/SlidingWindow rate limiters.",
+        editUrl: "https://github.com/KennethanCeyer/uplift/edit/main/src/middleware/web_security.up",
+        mentalModel: {
+            stages: ["middleware", "response"],
+            summary: "CORS preflight (OPTIONS), CSRF verification, and rate limiters execute early on ingress before handlers run; security headers (CSP, HSTS, X-Frame-Options, nosniff) stamp every outgoing response."
+        },
+        sections: [
+            {
+                id: "cors-headers-csrf",
+                heading: "Full browser security middleware stack",
+                body: "Compose CorsConfig, SecurityHeadersConfig, Double-Submit CSRF verification, and TokenBucket or SlidingWindow rate limiting directly on UpliftApp.",
+                codeTitle: "src/security_stack.up",
+                codeLang: "up",
+                code: `import UpliftApp from uplift.app.app
+import CorsConfig, SecurityHeadersConfig, generateSynchronizerCsrfToken, verifySynchronizerCsrfToken from uplift.middleware.web_security
+
+func buildHardenedBrowserApi() -> UpliftApp {
+    cors = CorsConfig()
+        .allowOrigin("https://app.example.com")
+        .withMethods(["GET", "POST", "PUT", "DELETE", "OPTIONS"])
+        .withHeaders(["Authorization", "Content-Type", "X-CSRF-Token"])
+        .withCredentials(true)
+        .withMaxAge(3600)
+
+    sec = SecurityHeadersConfig()
+        .withCsp("default-src 'self'; object-src 'none'; frame-ancestors 'none'")
+        .withHsts(63072000, true, false)
+        .withFrameOptions("DENY")
+        .withReferrerPolicy("strict-origin-when-cross-origin")
+
+    return UpliftApp()
+        .useCorsConfig(cors)
+        .useSecurityHeadersConfig(sec)
+        .useCsrf("csrf_token", "x-csrf-token")
+        .useTokenBucketRateLimit(120, 20)
+}
+
+func demoSynchronizerCsrf(sessionId: str, secret: str) -> bool {
+    tok = generateSynchronizerCsrfToken(sessionId, secret)
+    return verifySynchronizerCsrfToken(tok, sessionId, secret)
+}`,
+                httpExample: {
+                    title: "CORS preflight + security headers response",
+                    curl: "curl -i -X OPTIONS http://127.0.0.1:8080/api/v1/profile \\\n  -H \"Origin: https://app.example.com\" \\\n  -H \"Access-Control-Request-Method: POST\"",
+                    status: "HTTP/1.1 204 No Content",
+                    headers: [
+                        "Access-Control-Allow-Origin: https://app.example.com",
+                        "Access-Control-Allow-Credentials: true",
+                        "Access-Control-Allow-Methods: GET, POST, PUT, DELETE, OPTIONS",
+                        "Access-Control-Max-Age: 3600",
+                        "Strict-Transport-Security: max-age=63072000; includeSubDomains",
+                        "X-Content-Type-Options: nosniff",
+                        "X-Frame-Options: DENY"
+                    ],
+                    body: "(empty 204 preflight response)"
+                }
+            },
+            {
+                id: "csrf-ratelimit-sim",
+                heading: "Test CSRF & Rate Limit guards live",
+                body: "Toggle Valid X-CSRF-Token and Trigger 429 Rate Limit below to inspect how uplift protects state-changing endpoints with RFC 7807 403 and 429 + Retry-After responses.",
+                widget: "inline-sim",
+                simConfig: {
+                    id: "sec-csrf-live",
+                    title: "Live CSRF & Rate Limit Guard Simulator",
+                    cases: [
+                        { label: "Valid JWT + CSRF (200)", method: "POST", path: "/api/v1/profile", authMode: "valid", csrfValid: true, rateLimitExceeded: false, envelopeEnabled: false, body: "{\"displayName\":\"Ada Lovelace\"}" },
+                        { label: "Missing/Forged CSRF (403)", method: "POST", path: "/api/v1/profile", authMode: "valid", csrfValid: false, rateLimitExceeded: false, envelopeEnabled: false, body: "{\"displayName\":\"Mallory\"}" },
+                        { label: "Rate Limit Exceeded (429)", method: "POST", path: "/api/v1/profile", authMode: "valid", csrfValid: true, rateLimitExceeded: true, envelopeEnabled: false, body: "{\"displayName\":\"Burst\"}" }
+                    ]
+                }
+            }
+        ],
+        comparison: {
+            intro: "Security middleware compared:",
+            rows: [
+                { framework: "Express (Node.js)", equivalent: "cors + helmet + csurf (deprecated) + express-rate-limit", tradeOff: "Express requires assembling 4 external packages (and csurf was archived); uplift provides CORS, CSP/HSTS, constant-time CSRF, and TokenBucket/SlidingWindow limiters natively." },
+                { framework: "FastAPI (Python)", equivalent: "CORSMiddleware + external security/rate-limit packages", tradeOff: "uplift ships HSTS, CSP, CSRF, and rate limiting with zero extra dependencies." },
+                { framework: "Hono (TypeScript)", equivalent: "hono/cors + hono/secure-headers + hono/csrf", tradeOff: "Very similar batteries-included philosophy, compiled to a native binary." }
+            ]
+        },
+        pitfalls: [
+            { title: "Never combine wildcard origin '*' with allowCredentials(true)", detail: "Browsers reject Access-Control-Allow-Origin: * whenever Access-Control-Allow-Credentials: true is set. Always configure explicit trusted origins via CorsConfig().allowOrigin(...)." },
+            { title: "Enable useTrustProxy(true) only behind a trusted reverse proxy", detail: "Rate limiting keys by client IP. Turning on useTrustProxy(true) without a proxy stripping X-Forwarded-For allows clients to spoof arbitrary IPs." }
+        ],
+        related: ["auth-sessions", "https-tls", "request-limits", "middleware"]
+    },
+    {
+        slug: "https-tls",
+        group: "Security, Observability & Ops",
+        title: "HTTPS & TLS Configuration",
+        subtitle: "TLS 1.2/1.3, ALPN h2/http1.1 negotiation, and HTTPS redirect",
+        description: "Terminate TLS 1.3 directly inside uplift with OpenSSL ALPN negotiation for HTTP/2 and HTTP/1.1, or run behind Caddy/nginx with trusted proxy headers and automatic HTTP-to-HTTPS redirects.",
+        editUrl: "https://github.com/KennethanCeyer/uplift/edit/main/examples/08_https_tls_alpn.up",
+        mentalModel: {
+            stages: ["socket", "parser"],
+            summary: "When useTlsConfig() is active, each worker completes the non-blocking TLS handshake and ALPN protocol selection right after accept(), routing h2 connections to H2Session and http/1.1 to the HTTP/1.1 parser."
+        },
+        sections: [
+            {
+                id: "tls-config-example",
+                heading: "Configure TLS 1.2/1.3 with ALPN h2 + http/1.1",
+                body: "Build a TlsConfig with your certificate chain and private key PEM files, enforce TLS 1.2+ minimum version, advertise [\"h2\", \"http/1.1\"] via ALPN, and optionally redirect cleartext HTTP traffic with useHttpsRedirect(443).",
+                codeTitle: "src/https_server.up",
+                codeLang: "up",
+                code: `import UpliftApp from uplift.app.app
+import TlsConfig, tlsAvailable from uplift.protocol.tls
+
+func buildTlsApp(certPem: str, keyPem: str) -> UpliftApp {
+    app = UpliftApp()
+        .workers(4)
+        .useSecurityHeaders()
+
+    if tlsAvailable() {
+        tls = TlsConfig(certPem, keyPem)
+            .withMinVersion("1.2")
+            .withAlpn(["h2", "http/1.1"])
+        app.useTlsConfig(tls)
+    }
+    return app
+}`,
+                httpExample: {
+                    title: "Verify TLS 1.3 + ALPN h2 handshake",
+                    curl: "curl -v --http2 https://api.example.com/healthz",
+                    status: "HTTP/2 200",
+                    headers: [
+                        "content-type: application/json; charset=utf-8",
+                        "strict-transport-security: max-age=63072000; includeSubDomains"
+                    ],
+                    body: "{\n  \"status\": \"ok\"\n}"
+                }
+            },
+            {
+                id: "direct-tls-vs-proxy",
+                heading: "Direct TLS vs reverse proxy termination",
+                body: "Choose the topology that fits your infrastructure.",
+                table: {
+                    headers: ["Topology", "Best For", "Recommended uplift Flags"],
+                    rows: [
+                        ["Direct uplift TLS", "Single-binary edge services, mTLS internal APIs, low-hop latency", ".useTlsConfig(tls).useSecurityHeaders()"],
+                        ["Behind Caddy / nginx / ALB", "Automatic Let's Encrypt ACME renewal, multi-service routing, WAF", ".useTrustProxy(true).useHttpsRedirect(443)"]
+                    ]
+                }
+            }
+        ],
+        comparison: {
+            intro: "TLS termination compared:",
+            rows: [
+                { framework: "Caddy", equivalent: "Automatic ACME TLS 1.3 + HTTP/2 + HTTP/3", tradeOff: "Caddy excels at automatic Let's Encrypt certificate provisioning; pair Caddy at the edge or use uplift's direct TLS when deploying standalone." },
+                { framework: "Express (Node.js)", equivalent: "https.createServer({ cert, key }, app)", tradeOff: "uplift integrates ALPN h2 + HTTP/1.1 directly on the worker loop without separate http2 compatibility shims." },
+                { framework: "Axum (Rust)", equivalent: "axum-server + rustls", tradeOff: "Both offer zero-GC TLS 1.3 with ALPN." }
+            ]
+        },
+        pitfalls: [
+            { title: "Use fullchain.pem, not just leaf cert.pem", detail: "Intermediate CA certificates must be included in certFile (fullchain.pem) so mobile Safari and strict curl clients verify the chain without errors." },
+            { title: "Test HSTS with a short max-age first", detail: "Do not add preload or 2-year HSTS until every subdomain and health endpoint serves valid HTTPS." }
+        ],
+        related: ["http2-http3", "cors-security-headers", "deployment", "architecture"]
+    },
+    {
+        slug: "auth-sessions",
+        group: "Security, Observability & Ops",
+        title: "Authentication, Cookies & Sessions",
+        subtitle: "HS256 JWT, HMAC signed cookies, and Encrypt-then-MAC session cookies",
+        description: "Authenticate callers cleanly with HS256 Bearer JWT verification (constant-time signature & scope checks) and tamper-proof signed or Encrypt-then-MAC encrypted HttpOnly cookies.",
+        editUrl: "https://github.com/KennethanCeyer/uplift/edit/main/docs/guides/auth_and_oauth.md",
+        mentalModel: {
+            stages: ["middleware", "handler", "response"],
+            summary: "Authentication runs in @middleware before route handlers: valid JWT claims or decrypted session IDs are attached to Context locals, while missing/expired credentials abort immediately with 401."
+        },
+        sections: [
+            {
+                id: "jwt-cookies-code",
+                heading: "Bearer JWT + Encrypted HttpOnly Session Cookies",
+                body: "Use JwtService for stateless API tokens and c.setEncryptedCookie() / c.encryptedCookie() (Encrypt-then-MAC with per-cookie nonce) for confidential browser sessions.",
+                codeTitle: "src/auth_cookies_jwt.up",
+                codeLang: "up",
+                simPreset: "orders_post",
+                code: `import Context from uplift.app.context
+import CookieOptions from uplift.protocol.form
+import JwtConfig, JwtService, JwtClaims, authenticateBearer from uplift.security.jwt
+
+func buildJwtService() -> JwtService {
+    cfg = JwtConfig("replace-with-32-byte-secret-key!", "https://auth.example.com", "orders-api")
+    return JwtService(cfg)
+}
+
+@middleware("jwt_bearer")
+func requireJwtBearer(c: Context) -> nil {
+    jwt = buildJwtService()
+    res = authenticateBearer(jwt, c.header("authorization"), ["orders:write"])
+    if !res.ok {
+        c.setHeader("WWW-Authenticate", "Bearer realm=\\"uplift\\", error=\\"invalid_token\\"")
+        c.abortProblem(401, "Unauthorized", res.error)
+        return
+    }
+    c.setLocal("sub", res.claims.sub)
+}
+
+@post("/api/v1/session/login")
+func loginSession(c: Context) -> nil {
+    opts = CookieOptions()
+        .withPath("/")
+        .withHttpOnly(true)
+        .withSecure(true)
+        .withSameSite("Lax")
+        .withMaxAge(86400)
+    c.setEncryptedCookie("sid", "usr_42:role=editor", "cookie-master-secret-32-bytes!!", opts)
+    c.json("{\\"authenticated\\":true}")
+}`,
+                httpExample: {
+                    title: "Authenticated order creation with Bearer JWT",
+                    curl: "curl -i -X POST http://127.0.0.1:8080/api/orders \\\n  -H \"Authorization: Bearer eyJhbGciOiJIUzI1NiJ9...\" \\\n  -H \"Content-Type: application/json\" \\\n  -d '{\"sku\":\"up-book-01\",\"qty\":2}'",
+                    status: "HTTP/1.1 201 Created",
+                    headers: [
+                        "Content-Type: application/json; charset=utf-8",
+                        "X-Request-Id: req_01j9uplift"
+                    ],
+                    body: "{\n  \"ok\": true,\n  \"data\": {\n    \"orderId\": \"ord_8042\",\n    \"sku\": \"up-book-01\",\n    \"qty\": 2,\n    \"owner\": \"user:42\",\n    \"status\": \"created\"\n  }\n}"
+                }
+            },
+            {
+                id: "auth-live-sim",
+                heading: "Test JWT authentication states live",
+                body: "Switch between Valid JWT, Missing JWT, and Expired JWT to observe exact 201 vs 401 WWW-Authenticate behavior and trace skipping.",
+                widget: "inline-sim",
+                simConfig: {
+                    id: "auth-jwt-live",
+                    title: "Live Bearer JWT Middleware Simulator",
+                    playgroundPreset: "orders_post",
+                    cases: [
+                        { label: "Valid JWT (201 Created)", method: "POST", path: "/api/orders", authMode: "valid", envelopeEnabled: true, body: "{\"sku\":\"up-book-01\",\"qty\":2}" },
+                        { label: "Missing Header (401)", method: "POST", path: "/api/orders", authMode: "missing", envelopeEnabled: true, body: "{\"sku\":\"up-book-01\",\"qty\":2}" },
+                        { label: "Expired Token (401)", method: "POST", path: "/api/orders", authMode: "expired", envelopeEnabled: true, body: "{\"sku\":\"up-book-01\",\"qty\":2}" }
+                    ]
+                }
+            }
+        ],
+        comparison: {
+            intro: "Auth & cookie primitives compared:",
+            rows: [
+                { framework: "Express (Node.js)", equivalent: "jsonwebtoken + cookie-parser + express-session", tradeOff: "uplift bundles constant-time HS256 JWT, HMAC signed cookies, and Encrypt-then-MAC cookies without third-party dependencies." },
+                { framework: "FastAPI (Python)", equivalent: "OAuth2PasswordBearer + python-jose", tradeOff: "Same clean middleware/dependency pattern with built-in scope checking and cookie encryption." },
+                { framework: "Hono (TypeScript)", equivalent: "hono/jwt + hono/cookie", tradeOff: "Comparable batteries-included DX with Encrypt-then-MAC cookie support included." }
+            ]
+        },
+        pitfalls: [
+            { title: "Never hardcode JWT or cookie secrets in source code", detail: "Load secrets from environment variables (os.env(\"JWT_SECRET\")) or a secret manager, and enforce >= 32 bytes of entropy." },
+            { title: "Pair browser session cookies with CSRF protection", detail: "HttpOnly + SameSite=Lax blocks most cross-site leaks, and adding useCsrf() protects legacy clients and cross-subdomain POSTs." }
+        ],
+        related: ["oauth2", "cors-security-headers", "middleware", "https-tls"]
+    },
+    {
+        slug: "oauth2",
+        group: "Security, Observability & Ops",
+        title: "OAuth 2.0 Provider",
+        subtitle: "Authorization Code + PKCE S256, Client Credentials, and Refresh Rotation",
+        description: "Run a standards-compliant OAuth 2.0 authorization server directly inside uplift with PKCE S256 verification, single-use authorization codes, refresh token rotation, and token introspection.",
+        editUrl: "https://github.com/KennethanCeyer/uplift/edit/main/docs/guides/auth_and_oauth.md",
+        mentalModel: {
+            stages: ["routing", "handler", "response"],
+            summary: "OAuth2Provider validates client registrations, PKCE S256 challenges, and grant types in-process, issuing signed JWT access tokens and rotating refresh tokens atomically."
+        },
+        sections: [
+            {
+                id: "oauth2-pkce-code",
+                heading: "Authorization Code + PKCE S256 flow",
+                body: "Create an OAuth2Provider backed by JwtService, register public or confidential clients, verify PKCE S256 code_challenge/code_verifier pairs, and exchange codes for access + refresh tokens.",
+                codeTitle: "src/oauth2_pkce.up",
+                codeLang: "up",
+                code: `import createDefaultOAuth2Provider, pkceComputeS256, pkceVerify from uplift.security.oauth2
+
+func verifyPkceAndProvider() -> bool {
+    verifier = "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk"
+    challenge = pkceComputeS256(verifier)
+    ok = pkceVerify(verifier, challenge, "S256")
+    provider = createDefaultOAuth2Provider("https://auth.example.com", "super-secret-oauth2-signing-key!!")
+    return ok && provider.issuer == "https://auth.example.com"
+}`,
+                httpExample: {
+                    title: "Exchanging an authorization code with PKCE verifier",
+                    curl: "curl -i -X POST http://127.0.0.1:8080/oauth/token \\\n  -H \"Content-Type: application/x-www-form-urlencoded\" \\\n  -d \"grant_type=authorization_code&client_id=web-spa&code=ac_89f1&code_verifier=dBjftJeZ4CVP...\"",
+                    status: "HTTP/1.1 200 OK",
+                    headers: [
+                        "Content-Type: application/json; charset=utf-8",
+                        "Cache-Control: no-store",
+                        "Pragma: no-cache"
+                    ],
+                    body: "{\n  \"access_token\": \"eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9...\",\n  \"token_type\": \"Bearer\",\n  \"expires_in\": 3600,\n  \"refresh_token\": \"rt_94b1e7...\",\n  \"scope\": \"read write\"\n}"
+                }
+            }
+        ],
+        comparison: {
+            intro: "OAuth 2.0 server support compared:",
+            rows: [
+                { framework: "Express / FastAPI / Axum", equivalent: "External Authlib / oauth2-server / Ory Hydra", tradeOff: "Web frameworks rarely include a spec-compliant PKCE + refresh-rotation provider; uplift ships OAuth2Provider out of the box for self-contained SaaS and internal platforms." }
+            ]
+        },
+        pitfalls: [
+            { title: "Always require PKCE S256 for public SPA and mobile clients", detail: "Never accept plain PKCE or implicit grants in modern browsers; S256 prevents authorization code interception attacks." },
+            { title: "Revoke the token family on refresh token reuse", detail: "Refresh tokens are rotated on every use — if an old refresh token is replayed, treat it as theft and force re-authentication." }
+        ],
+        related: ["auth-sessions", "https-tls", "cors-security-headers", "testing"]
+    },
+    {
+        slug: "observability",
+        group: "Security, Observability & Ops",
+        title: "Observability (Logging, Metrics, Tracing)",
+        subtitle: "X-Request-Id propagation, JSON/Dev access logs, and Prometheus /metrics",
+        description: "Monitor production latency, error rates, and active connections out of the box with X-Request-Id correlation, ANSI dev logging, structured JSON logs, and Prometheus /metrics histograms.",
+        editUrl: "https://github.com/KennethanCeyer/uplift/edit/main/src/app/observability.up",
+        mentalModel: {
+            stages: ["middleware", "response"],
+            summary: "X-Request-Id is assigned (or echoed from upstream gateways) during @before; Prometheus counters, latency histogram buckets, and structured access logs record atomically during @after."
+        },
+        sections: [
+            {
+                id: "obs-setup",
+                heading: "Enable structured JSON logs, dev logger, and Prometheus /metrics",
+                body: "Switch seamlessly between colorized local dev logs (useDevLogger(true)) and machine-parseable JSON logs for Loki/Datadog/Cloud Logging (useJsonAccessLog()), while exposing a zero-allocation /metrics scrape endpoint.",
+                codeTitle: "src/observability_setup.up",
+                codeLang: "up",
+                code: `import UpliftApp from uplift.app.app
+import formatJsonAccessLogLine, PrometheusMetrics from uplift.app.observability
+
+func buildObservableApp() -> UpliftApp {
+    return UpliftApp()
+        .workers(4)
+        .useRequestId()
+        .useJsonAccessLog()
+        .useHealthChecks("/healthz", "/readyz")
+        .useMetrics("/metrics")
+}
+
+func demoMetricsOutput() -> str {
+    m = PrometheusMetrics()
+    m.record("GET", 200, 145)
+    m.record("POST", 201, 420)
+    line = formatJsonAccessLogLine("GET", "/api/v1/users/42", 200, 145, "127.0.0.1", "req_01j9", 64)
+    return line + "\n" + m.renderPrometheusText()
+}`,
+                httpExample: {
+                    title: "Prometheus /metrics scrape response",
+                    curl: "curl -i http://127.0.0.1:8080/metrics",
+                    status: "HTTP/1.1 200 OK",
+                    headers: [
+                        "Content-Type: text/plain; version=0.0.4; charset=utf-8"
+                    ],
+                    body: "# HELP uplift_http_requests_total Total HTTP requests handled\n# TYPE uplift_http_requests_total counter\nuplift_http_requests_total{method=\"GET\",status=\"2xx\"} 48210\nuplift_http_requests_total{method=\"POST\",status=\"2xx\"} 9140\n# HELP uplift_http_request_duration_seconds Request latency histogram\n# TYPE uplift_http_request_duration_seconds histogram\nuplift_http_request_duration_seconds_bucket{le=\"0.001\"} 56902\nuplift_active_connections 14"
+                }
+            },
+            {
+                id: "obs-live-sim",
+                heading: "Inspect live /metrics exposition output",
+                body: "Run a live request against /metrics or /health below and check both the Response tab and Pipeline Trace.",
+                widget: "inline-sim",
+                simConfig: {
+                    id: "obs-metrics-live",
+                    title: "Live Prometheus /metrics & Health Probe Simulator",
+                    cases: [
+                        { label: "GET /metrics (Prometheus)", method: "GET", path: "/metrics", envelopeEnabled: false },
+                        { label: "GET /health (Liveness)", method: "GET", path: "/health", envelopeEnabled: false }
+                    ]
+                }
+            }
+        ],
+        comparison: {
+            intro: "Observability compared:",
+            rows: [
+                { framework: "Express (Node.js)", equivalent: "morgan / pino + prom-client + uuid", tradeOff: "uplift includes X-Request-Id, dev color logs, JSON logs, and Prometheus histograms with zero extra runtime packages." },
+                { framework: "FastAPI (Python)", equivalent: "structlog + prometheus-fastapi-instrumentator", tradeOff: "Metrics recording in uplift uses native atomic integers with sub-microsecond overhead." },
+                { framework: "Axum (Rust)", equivalent: "tower-http TraceLayer + metrics-exporter-prometheus", tradeOff: "Similar zero-allocation philosophy with simpler one-line UpliftApp registration." }
+            ]
+        },
+        pitfalls: [
+            { title: "Restrict /metrics to internal VPC or scrape network", detail: "Do not expose raw /metrics publicly through your edge ingress; configure nginx/Kubernetes ServiceMonitor to scrape /metrics internally." },
+            { title: "Never put high-cardinality IDs in Prometheus labels", detail: "uplift labels counters by HTTP method and status class (2xx/4xx/5xx) rather than raw URL paths to prevent time-series cardinality explosions." }
+        ],
+        related: ["error-handling", "cancellation", "deployment", "architecture"]
+    },
+    {
+        slug: "testing",
+        group: "Security, Observability & Ops",
+        title: "Testing HTTP Endpoints",
+        subtitle: "Zero-port TestApp dispatch, live loopback tests, and 0-byte leak checks",
+        description: "Test routes, middleware, interceptors, RFC 7807 errors, and OpenAPI specs instantaneously in-process with TestApp and TestRequest — or run real TCP/TLS loopback integration tests with TestClient.",
+        editUrl: "https://github.com/KennethanCeyer/uplift/edit/main/docs/guides/testing.md",
+        mentalModel: {
+            stages: ["routing", "middleware", "interceptor", "handler", "response"],
+            summary: "TestApp invokes the exact same UpliftApp.handle() pipeline in memory without opening sockets, giving sub-millisecond deterministic unit tests while TestClient exercises the real TCP/TLS wire stack."
+        },
+        sections: [
+            {
+                id: "testapp-example",
+                heading: "In-process endpoint testing with TestApp & TestRequest",
+                body: "Send requests with headers, query params, cookies, and JSON bodies directly through UpliftApp and assert status codes, headers, and JSON paths cleanly.",
+                codeTitle: "tests/orders_endpoint_test.up",
+                codeLang: "up",
+                code: `import UpliftApp from uplift.app.app
+import Context from uplift.app.context
+import TestApp, TestRequest from uplift.testing.testing
+
+@get("/api/v1/ping")
+func pingRoute(c: Context) -> nil {
+    c.json("{\\"pong\\":true,\\"source\\":\\"" + c.headerOr("x-client", "cli") + "\\"}")
+}
+
+func runEndpointTest() -> bool {
+    app = UpliftApp().useRequestId()
+    t = TestApp(app)
+    res = t.send(TestRequest("GET", "/api/v1/ping").header("X-Client", "ci"))
+    return res.statusCode == 200 && res.body.contains("pong")
+}`,
+                note: "Run your entire suite with coverage and automatic leak detection via `up test --coverage --min-coverage 95 --no-cache tests/`."
+            },
+            {
+                id: "test-suite-cast",
+                heading: "Real test suite & coverage gate output",
+                body: "uplift's own repository enforces >= 95% line coverage, 100% doc coverage, and 0-byte memory leaks across 69 test files (1,946 assertions) on Linux, macOS, and Windows.",
+                widget: "cast",
+                castId: "test"
+            }
+        ],
+        comparison: {
+            intro: "Testing tools compared:",
+            rows: [
+                { framework: "Express (Node.js)", equivalent: "supertest(app)", tradeOff: "Supertest binds ephemeral sockets and spins up Jest/Vitest; TestApp runs purely in-process in microseconds with built-in leak verification." },
+                { framework: "FastAPI (Python)", equivalent: "fastapi.testclient.TestClient(app)", tradeOff: "Direct conceptual match — in-process request dispatch with fluent header/JSON builders." },
+                { framework: "Axum (Rust)", equivalent: "tower::ServiceExt::oneshot", tradeOff: "Same zero-socket determinism with cleaner response assertion helpers." }
+            ]
+        },
+        pitfalls: [
+            { title: "Test both TestApp (fast unit) and real loopback (protocol)", detail: "Use TestApp for 90% of business logic and middleware tests, and add targeted loopback tests for Slowloris timeouts, HTTP/2 multiplexing, Range 206, and SIGTERM draining." },
+            { title: "Bind port 0 in loopback integration tests", detail: "Passing port 0 to app.bind(\"127.0.0.1\", 0) lets the OS assign a free ephemeral port so parallel CI runs never collide." }
+        ],
+        related: ["schema-validation", "error-handling", "observability", "quickstart"]
+    },
+    {
+        slug: "deployment",
+        group: "Security, Observability & Ops",
+        title: "Deployment & Production Tuning",
+        subtitle: "Multi-stage Docker, systemd, Caddy/nginx reverse proxy, and kernel tuning",
+        description: "Ship your uplift service as a single -O3 native binary inside a ~15 MB Docker image or systemd unit, tuned for sustained high concurrency with clean SIGTERM draining.",
+        editUrl: "https://github.com/KennethanCeyer/uplift/edit/main/docs/GETTING_STARTED.md",
+        mentalModel: {
+            stages: ["socket", "parser", "response"],
+            summary: "A release-compiled uplift binary (up build -O3) starts in ~2 ms, consumes ~6.6 MB RSS, exposes /healthz + /readyz + /metrics, and drains gracefully on SIGTERM."
+        },
+        sections: [
+            {
+                id: "docker-systemd",
+                heading: "Release build & minimal Docker image",
+                body: "Compile with -O3 in a builder stage and copy the standalone native binary into a slim runtime image.",
+                codeTitle: "Dockerfile",
+                codeLang: "bash",
+                code: `# 1. Build optimized native binary
+up build -O3 src/server.up -o dist/api-server
+
+# 2. Minimal production container
+FROM debian:bookworm-slim
+RUN apt-get update && apt-get install -y --no-install-recommends libssl3 ca-certificates && rm -rf /var/lib/apt/lists/*
+COPY dist/api-server /usr/local/bin/api-server
+EXPOSE 8080
+USER 65532:65532
+ENTRYPOINT ["/usr/local/bin/api-server"]`
+            },
+            {
+                id: "caddy-nginx-proxy",
+                heading: "Reverse proxy configs (Caddy & nginx)",
+                body: "When placing uplift behind Caddy or nginx for automatic ACME HTTPS, forward proxy headers and disable buffering for SSE/WebSockets.",
+                codeTitle: "Caddyfile",
+                codeLang: "bash",
+                code: `api.example.com {
+    reverse_proxy 127.0.0.1:8080 {
+        flush_interval -1
+        header_up X-Forwarded-Proto {scheme}
+    }
+}`
+            },
+            {
+                id: "deploy-bench-cast",
+                heading: "Verified GCP n2-standard-8 production numbers",
+                body: "Measured on isolated 8-vCPU Intel Ice Lake hardware across all 4 workloads with 0 errors.",
+                widget: "cast",
+                castId: "bench"
+            },
+            {
+                id: "deploy-latency-figure",
+                heading: "Latency distribution across servers",
+                body: "Deterministic lexical teardown keeps average and tail latency consistently low across REST, static files, SSE, and WebSockets.",
+                figure: {
+                    lightSrc: "/docs-assets/bench_latency_light.svg",
+                    darkSrc: "/docs-assets/bench_latency_dark.svg",
+                    alt: "Average and tail latency comparison chart showing uplift leading across REST, File Serving, SSE, and WebSockets",
+                    caption: "Isolated GCP n2-standard-8 latency comparison (lower is better)."
+                }
+            }
+        ],
+        comparison: {
+            intro: "Deployment footprint compared:",
+            rows: [
+                { framework: "Express (Node.js)", equivalent: "~180 MB node:22-slim image, ~55-90 MB RSS per worker", tradeOff: "uplift cuts container size and memory footprint by ~10x, enabling far higher pod density." },
+                { framework: "FastAPI (Python)", equivalent: "~220 MB python:3.12-slim + gunicorn workers (~200+ MB RSS)", tradeOff: "Single native binary with 2 ms cold start — ideal for scale-to-zero Cloud Run / Fly.io." },
+                { framework: "Axum / Go", equivalent: "Single native binary (~10-25 MB container)", tradeOff: "Same lean cloud-native deployment profile with 6.6 MB flat RSS." }
+            ]
+        },
+        pitfalls: [
+            { title: "Raise ulimit -n (nofile) for >1,000 concurrent connections", detail: "Set `LimitNOFILE=65536` in systemd or Docker ulimits so epoll workers never hit EMFILE during traffic spikes." },
+            { title: "Configure Kubernetes readinessProbe on /readyz and livenessProbe on /healthz", detail: "/readyz flips to 503 immediately on SIGTERM so kube-proxy removes the pod before graceful draining finishes." }
+        ],
+        related: ["architecture", "workers", "cancellation", "observability"]
+    },
+    {
+        slug: "mcp",
+        group: "Security, Observability & Ops",
+        title: "Built-In MCP Server",
+        subtitle: "Expose tools, resources, and prompts to AI agents via JSON-RPC 2.0",
+        description: "Turn any uplift service into a Model Context Protocol (MCP) server out of the box — letting AI coding agents discover routes, read OpenAPI specs, and invoke typed tools over HTTP/SSE.",
+        editUrl: "https://github.com/KennethanCeyer/uplift/edit/main/docs/guides/mcp.md",
+        mentalModel: {
+            stages: ["routing", "handler", "response"],
+            summary: "McpServer speaks JSON-RPC 2.0 (initialize, tools/list, tools/call, resources/list, prompts/list) directly over your existing HTTP endpoints without spawning a separate sidecar process."
+        },
+        sections: [
+            {
+                id: "mcp-register",
+                heading: "Register MCP tools, resources, and prompts",
+                body: "Create an McpServer (or boot createBuiltInUpliftMcpServer() wired directly to your OpenAPI 3.1.0 spec), register typed JSON-Schema tools, and dispatch incoming JSON-RPC payloads.",
+                codeTitle: "src/mcp_agent_server.up",
+                codeLang: "up",
+                code: `import McpServer, McpToolSpec, McpResourceSpec from uplift.mcp.mcp
+
+func buildMcpServer() -> McpServer {
+    srv = McpServer("orders-mcp", "1.0.0")
+    srv.registerTool(McpToolSpec(
+        "lookup_order",
+        "Fetch order status and line items by order ID",
+        "{\\"type\\":\\"object\\",\\"properties\\":{\\"orderId\\":{\\"type\\":\\"string\\"}},\\"required\\":[\\"orderId\\"]}"
+    ))
+    srv.registerResource(McpResourceSpec(
+        "uplift://docs/sla",
+        "Orders API SLA",
+        "Service level agreement and rate limits",
+        "text/plain",
+        "99.95% uptime, 120 req/min default quota"
+    ))
+    return srv
+}`,
+                httpExample: {
+                    title: "Calling tools/list over JSON-RPC 2.0",
+                    curl: "curl -i -X POST http://127.0.0.1:8080/mcp \\\n  -H \"Content-Type: application/json\" \\\n  -d '{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/list\",\"params\":{}}'",
+                    status: "HTTP/1.1 200 OK",
+                    headers: [
+                        "Content-Type: application/json; charset=utf-8"
+                    ],
+                    body: "{\n  \"jsonrpc\": \"2.0\",\n  \"id\": 1,\n  \"result\": {\n    \"tools\": [\n      {\n        \"name\": \"lookup_order\",\n        \"description\": \"Fetch order status and line items by order ID\"\n      }\n    ]\n  }\n}"
+                }
+            }
+        ],
+        comparison: {
+            intro: "MCP integration compared:",
+            rows: [
+                { framework: "Express / FastAPI / Axum", equivalent: "External @modelcontextprotocol/sdk / fastmcp", tradeOff: "uplift ships native JSON-RPC 2.0 MCP server primitives in the core framework, auto-bridging your OpenAPI spec and route registry." }
+            ]
+        },
+        pitfalls: [
+            { title: "Gate write-capable MCP tools behind Bearer JWT scopes", detail: "Treat MCP tool invocations with the exact same authentication and authorization middleware as public REST endpoints." }
+        ],
+        related: ["openapi", "auth-sessions", "sse", "testing"]
+    }
+]

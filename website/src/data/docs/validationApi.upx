@@ -1,0 +1,540 @@
+export const VALIDATION_API_CHAPTERS = [
+    {
+        slug: "schema-validation",
+        group: "Validation, API & Static",
+        title: "Schema Validation",
+        subtitle: "Declarative RequestSchema, RFC 7807 422 errors, and OpenAPI 3.1 sync",
+        description: "Validate path params, query strings, headers, and JSON request bodies declaratively with RequestSchema — automatically emitting RFC 7807 422 Unprocessable Entity errors and exporting schemas to OpenAPI 3.1.0.",
+        editUrl: "https://github.com/KennethanCeyer/uplift/edit/main/src/app/validation.up",
+        mentalModel: {
+            stages: ["parser", "middleware", "handler"],
+            summary: "Schemas registered via app.validateRoute() or group.validate() run before the handler, rejecting invalid payloads with field-level RFC 7807 422 Problem Details and syncing directly into /openapi.json."
+        },
+        sections: [
+            {
+                id: "declarative-request-schema",
+                heading: "Define once, validate & document automatically",
+                body: "Build a RequestSchema with fluent path, query, header, and JSON body rules (type, integer range, length bounds, regex pattern, email, enum, and strictBody unknown-field rejection). Attach it via app.validateRoute() or invoke c.validate(schema) inside a handler.",
+                steps: [
+                    { title: "Declare rules fluently", text: "Chain .bodyEmail(), .bodyInt(), .bodyEnum(), .queryInt(), .pathInt(), and .strictBody(true)." },
+                    { title: "Register on app or group", text: "app.validateRoute(\"POST\", \"/api/v1/signup\", schema) enforces validation before handler dispatch AND populates OpenAPI 3.1 parameters, requestBody, and 422 response." },
+                    { title: "Receive structured field errors", text: "Invalid requests get Content-Type: application/problem+json with status 422 and an errors[] array pinpointing location, field, code, and message." }
+                ],
+                codeTitle: "src/schema_validation.up",
+                codeLang: "up",
+                code: `import UpliftApp from uplift.app.app
+import Context from uplift.app.context
+import RequestSchema from uplift.app.validation
+
+@post("/api/v1/signup")
+@apiSummary("Register a new account")
+func signup(c: Context) -> nil {
+    body = c.jsonBody()
+    email = body.get("email").asStr()
+    c.created("{\\"userId\\":\\"usr_9104\\",\\"email\\":\\"" + email + "\\"}")
+}
+
+func configureValidatedApp() -> UpliftApp {
+    signupSchema = RequestSchema()
+        .strictBody(true)
+        .bodyEmail("email", true)
+        .bodyInt("age", true, 13, 120)
+        .bodyEnum("role", true, ["user", "editor", "admin"])
+
+    return UpliftApp()
+        .useProblemDetails()
+        .validateRoute("POST", "/api/v1/signup", signupSchema)
+        .useOpenApi("/openapi.json", "/docs")
+}`,
+                httpExample: {
+                    title: "Invalid payload triggers RFC 7807 422 automatically",
+                    curl: "curl -i -X POST http://127.0.0.1:8080/api/v1/signup \\\n  -H \"Content-Type: application/json\" \\\n  -d '{\"email\":\"not-an-email\",\"age\":9,\"role\":\"superadmin\"}'",
+                    status: "HTTP/1.1 422 Unprocessable Entity",
+                    headers: [
+                        "Content-Type: application/problem+json",
+                        "X-Request-Id: req_01j9uplift"
+                    ],
+                    body: "{\n  \"type\": \"https://uplift.uplang.dev/problems/validation-error\",\n  \"title\": \"Unprocessable Entity\",\n  \"status\": 422,\n  \"detail\": \"Request failed declarative RequestSchema validation\",\n  \"errors\": [\n    { \"location\": \"body\", \"field\": \"email\", \"code\": \"invalid_email\", \"message\": \"Must be a valid email address\" },\n    { \"location\": \"body\", \"field\": \"age\", \"code\": \"out_of_range\", \"message\": \"Must be an integer between 13 and 120\" },\n    { \"location\": \"body\", \"field\": \"role\", \"code\": \"invalid_enum\", \"message\": \"Allowed values: user, editor, admin\" }\n  ]\n}"
+                }
+            },
+            {
+                id: "schema-live-sim",
+                heading: "Test RequestSchema validation live",
+                body: "Switch between Invalid Payload (422) and Valid Payload (201) — or edit the JSON body directly and press Send to inspect field-level RFC 7807 validation.",
+                widget: "inline-sim",
+                simConfig: {
+                    id: "schema-live",
+                    title: "Live Declarative Schema Validation Simulator",
+                    cases: [
+                        { label: "Invalid Payload (422)", method: "POST", path: "/api/v1/signup", envelopeEnabled: false, body: "{\n  \"email\": \"bad-email\",\n  \"age\": 9,\n  \"role\": \"root\"\n}" },
+                        { label: "Valid Payload (201)", method: "POST", path: "/api/v1/signup", envelopeEnabled: false, body: "{\n  \"email\": \"ada@uplang.dev\",\n  \"age\": 28,\n  \"role\": \"editor\"\n}" }
+                    ]
+                }
+            },
+            {
+                id: "schema-rules-table",
+                heading: "Supported RequestSchema builders",
+                body: "Every builder produces both runtime validation checks and OpenAPI 3.1 JSON Schema metadata.",
+                table: {
+                    headers: ["Method", "Location", "Constraints"],
+                    rows: [
+                        ["pathInt(name, min, max)", "Path", "Strict signed integer within [min, max]"],
+                        ["pathPattern(name, regex)", "Path", "Anchored regex pattern match"],
+                        ["queryInt(name, req, min, max)", "Query", "Optional/required integer range"],
+                        ["queryEnum(name, req, allowed)", "Query", "Whitelist of allowed string values"],
+                        ["headerRequired(name, regex)", "Header", "Required header matching regex"],
+                        ["bodyStr(name, req, minL, maxL, pat)", "JSON Body", "String length bounds + regex pattern"],
+                        ["bodyEmail(name, req)", "JSON Body", "RFC-style email validation"],
+                        ["bodyInt(name, req, min, max)", "JSON Body", "Integer type + inclusive range"],
+                        ["bodyBool(name, req)", "JSON Body", "Strict JSON boolean"],
+                        ["bodyEnum(name, req, allowed)", "JSON Body", "Allowed enum values"],
+                        ["strictBody(true)", "JSON Body", "Rejects unknown/extra JSON keys"]
+                    ]
+                }
+            }
+        ],
+        comparison: {
+            intro: "Validation ergonomics across frameworks:",
+            rows: [
+                { framework: "FastAPI (Python)", equivalent: "Pydantic BaseModel -> 422 JSON", tradeOff: "Same single-source-of-truth validation + OpenAPI export, with RFC 7807 problem+json output and native microsecond speed." },
+                { framework: "Hono (TypeScript)", equivalent: "@hono/zod-validator + @hono/zod-openapi", tradeOff: "No separate Zod runtime package required; RequestSchema ships built in." },
+                { framework: "Express (Node.js)", equivalent: "express-validator / joi / zod middleware", tradeOff: "Eliminates drift between validation middleware and OpenAPI specs." },
+                { framework: "Axum (Rust)", equivalent: "axum-valid + serde + validator", tradeOff: "No proc-macro compile-time overhead while still rejecting unknown fields with strictBody(true)." }
+            ]
+        },
+        pitfalls: [
+            { title: "Enable strictBody(true) on sensitive mutation endpoints", detail: "Without strictBody(true), extra JSON keys are ignored. Enabling it blocks mass-assignment attempts (like injecting \"isAdmin\": true)." },
+            { title: "Match route pattern syntax exactly in validateRoute()", detail: "Pass the exact parameterized pattern (e.g. \"/api/v1/users/:id\") so both runtime matching and OpenAPI path merging link cleanly." }
+        ],
+        related: ["request-parsing", "error-handling", "openapi", "request-limits"]
+    },
+    {
+        slug: "request-limits",
+        group: "Validation, API & Static",
+        title: "Request Limits & Security Guards",
+        subtitle: "Slowloris 408, payload caps 413, smuggling defense, and bomb protection",
+        description: "Protect your server at the parser and event-loop layer against Slowloris header/body trickle attacks, oversized payloads, HTTP request smuggling, and gzip decompression bombs.",
+        editUrl: "https://github.com/KennethanCeyer/uplift/edit/main/src/protocol/http_parser.up",
+        mentalModel: {
+            stages: ["socket", "parser", "middleware"],
+            summary: "Resource limits and protocol hardening execute inside the non-blocking socket reader and http_parser BEFORE any route handler or JSON parser allocates memory."
+        },
+        sections: [
+            {
+                id: "limits-config",
+                heading: "Configuring timeouts and payload caps",
+                body: "Configure body byte limits, header/body Slowloris deadlines, and idle keep-alive timeouts directly on UpliftApp.",
+                codeTitle: "src/limits_guard.up",
+                codeLang: "up",
+                code: `import UpliftApp from uplift.app.app
+import httpGzipDecompressBounded from uplift.protocol.compression
+
+func buildHardenedServer() -> UpliftApp {
+    return UpliftApp()
+        .workers(4)
+        .maxBody(1048576)
+        .useRequestTimeout(10000)
+        .useKeepAliveTimeout(30000)
+        .useProblemDetails()
+}
+
+func safeDecompress(rawGzip: str) -> str {
+    # Caps expanded output at 2 MiB and maximum expansion ratio at 50x
+    res = httpGzipDecompressBounded(rawGzip, 2097152, 50)
+    if !res.ok || res.tooLarge {
+        return ""
+    }
+    return res.data
+}`,
+                httpExample: {
+                    title: "Oversized body rejected with 413 Payload Too Large",
+                    curl: "curl -i -X POST http://127.0.0.1:8080/api/v1/upload \\\n  -H \"Content-Length: 10485760\" -d '...'",
+                    status: "HTTP/1.1 413 Payload Too Large",
+                    headers: [
+                        "Content-Type: application/problem+json",
+                        "Connection: close"
+                    ],
+                    body: "{\n  \"type\": \"about:blank\",\n  \"title\": \"Payload Too Large\",\n  \"status\": 413,\n  \"detail\": \"Request body exceeds configured maxBody limit\"\n}"
+                }
+            },
+            {
+                id: "built-in-defenses",
+                heading: "Built-in protocol attack defenses",
+                body: "All of the following checks are enforced unconditionally in uplift's HTTP/1.1 parser and static handler, backed by adversarial unit and loopback tests.",
+                table: {
+                    headers: ["Attack Class", "Status Code", "uplift Enforcement"],
+                    rows: [
+                        ["HTTP Request Smuggling (CL + TE)", "400 Bad Request", "Rejects any request containing both Content-Length and Transfer-Encoding, conflicting duplicate CL headers, non-numeric CL, or obs-fold/whitespace before ':'"],
+                        ["Slowloris header/body trickle", "408 Request Timeout", "Idle sweep closes incomplete connections exceeding useRequestTimeout(ms) even when no new traffic arrives"],
+                        ["Oversized header (>64 KiB) or body", "413 Payload Too Large", "Aborts parsing before buffering; emits application/problem+json and closes connection"],
+                        ["CRLF Response Splitting", "Sanitized", "sanitizeHttpHeaderName/Value strips \\r, \\n, and \\0 from all outgoing headers"],
+                        ["Path Traversal (%2e%2e%2f / %252e)", "403 / 404", "Two-pass percent decoding rejects .., backslashes, and NUL bytes before open(2)"],
+                        ["Gzip / Deflate Compression Bomb", "Rejected", "httpGzipDecompressBounded enforces both max output bytes and max expansion ratio"]
+                    ]
+                }
+            }
+        ],
+        comparison: {
+            intro: "How uplift's built-in limits compare:",
+            rows: [
+                { framework: "Express (Node.js)", equivalent: "express.json({ limit }) + server.headersTimeout", tradeOff: "Express requires manual tuning across Node http.Server and body-parser; uplift consolidates timeouts, smuggling rules, and bounded decompression." },
+                { framework: "Caddy / nginx", equivalent: "client_max_body_size / client_header_timeout", tradeOff: "Comparable wire-level defense right inside the application server so even direct internal service-to-service traffic is protected." },
+                { framework: "FastAPI / Uvicorn", equivalent: "uvicorn --timeout-keep-alive + custom limit middleware", tradeOff: "Uvicorn delegates body limits to application middleware; uplift enforces maxBody at the raw socket parser." }
+            ]
+        },
+        pitfalls: [
+            { title: "Set larger maxBody() only on upload services", detail: "Keep default maxBody(1 MiB) for JSON APIs. If you serve 50 MiB file uploads, isolate them or pair a larger cap with strict MultipartLimits." },
+            { title: "Align reverse proxy timeouts with useKeepAliveTimeout()", detail: "When running behind nginx or ALB, set uplift's keep-alive timeout slightly higher than the proxy's upstream keep-alive timeout to avoid 502 race conditions." }
+        ],
+        related: ["schema-validation", "cors-security-headers", "error-handling", "deployment"]
+    },
+    {
+        slug: "error-handling",
+        group: "Validation, API & Static",
+        title: "Error Handling & Problem Details",
+        subtitle: "RFC 7807 application/problem+json and custom fault recovery",
+        description: "Standardize every 4xx and 5xx error response with RFC 7807 ProblemDetails, Context convenience methods, and centralized @interceptor.onError recovery.",
+        editUrl: "https://github.com/KennethanCeyer/uplift/edit/main/src/protocol/http_codec.up",
+        mentalModel: {
+            stages: ["middleware", "interceptor", "handler", "response"],
+            summary: "Direct Context helpers (c.problem, c.notFound, c.conflict) format RFC 7807 JSON immediately; unexpected runtime faults marked via c.setError() unwind through @interceptor.onError()."
+        },
+        sections: [
+            {
+                id: "rfc7807-helpers",
+                heading: "RFC 7807 Problem Details helpers",
+                body: "Every Context includes one-line RFC 7807 helpers that automatically attach Content-Type: application/problem+json, status, title, detail, instance path, and X-Request-Id.",
+                codeTitle: "src/problem_details.up",
+                codeLang: "up",
+                code: `import Context from uplift.app.context
+import ProblemDetails from uplift.protocol.http_codec
+
+@get("/api/v1/accounts/:id")
+func getAccount(c: Context) -> nil {
+    id = c.param("id")
+    if id == "missing" {
+        c.notFound("Account " + id + " does not exist")
+        return
+    }
+    if id == "locked" {
+        c.conflict("Account " + id + " is currently suspended")
+        return
+    }
+    c.json("{\\"id\\":\\"" + id + "\\",\\"status\\":\\"active\\"}")
+}
+
+func buildRichProblem(rid: str) -> str {
+    return ProblemDetails(422, "Payment Declined", "Card expired in 2024")
+        .withType("https://api.example.com/problems/card-expired")
+        .withInstance("/api/v1/charges")
+        .withRequestId(rid)
+        .withFieldError("body", "card.expYear", "expired", "Expiration year must be in the future")
+        .toJson()
+}`,
+                httpExample: {
+                    title: "RFC 7807 409 Conflict response",
+                    curl: "curl -i http://127.0.0.1:8080/api/v1/accounts/locked",
+                    status: "HTTP/1.1 409 Conflict",
+                    headers: [
+                        "Content-Type: application/problem+json",
+                        "X-Request-Id: req_01j9uplift"
+                    ],
+                    body: "{\n  \"type\": \"about:blank\",\n  \"title\": \"Conflict\",\n  \"status\": 409,\n  \"detail\": \"Account locked is currently suspended\",\n  \"instance\": \"/api/v1/accounts/locked\",\n  \"request_id\": \"req_01j9uplift\"\n}"
+                }
+            },
+            {
+                id: "error-helpers-table",
+                heading: "Context error helper catalog",
+                body: "Use consistent HTTP semantics across all endpoints without duplicating JSON templates.",
+                table: {
+                    headers: ["Method", "HTTP Status", "When to Use"],
+                    rows: [
+                        ["c.badRequest(detail)", "400 Bad Request", "Malformed JSON, invalid query syntax"],
+                        ["c.unauthorized(detail)", "401 Unauthorized", "Missing or invalid JWT / API key"],
+                        ["c.forbidden(detail)", "403 Forbidden", "Valid identity lacking required scope/role or CSRF mismatch"],
+                        ["c.notFound(detail)", "404 Not Found", "Missing entity ID"],
+                        ["c.conflict(detail)", "409 Conflict", "Duplicate unique key or optimistic lock mismatch"],
+                        ["c.payloadTooLarge(detail)", "413 Payload Too Large", "Upload exceeds configured byte limit"],
+                        ["c.unprocessable(detail)", "422 Unprocessable Entity", "Semantic or schema validation failure"],
+                        ["c.tooManyRequests(detail)", "429 Too Many Requests", "Rate limit bucket exhausted"],
+                        ["c.internalError(detail)", "500 Internal Server Error", "Unexpected server fault (never leak stack/secrets)"],
+                        ["c.abortProblem(code, title, detail)", "Any 4xx/5xx", "Use inside @middleware to abort + emit RFC 7807 in one call"]
+                    ]
+                }
+            },
+            {
+                id: "error-live-sim",
+                heading: "Test error recovery vs short-circuiting live",
+                body: "Compare handler error recovery via @interceptor.onError (502) against middleware abort (401) and schema validation failure (422).",
+                widget: "inline-sim",
+                simConfig: {
+                    id: "error-live",
+                    title: "Live Error Handling & Recovery Simulator",
+                    playgroundPreset: "pay_error",
+                    cases: [
+                        { label: "Interceptor 502 Recovery", method: "POST", path: "/api/pay", authMode: "valid", envelopeEnabled: true, body: "{\"orderId\":\"ord_8042\",\"simulateError\":\"gateway_timeout\"}" },
+                        { label: "RFC 7807 422 Validation", method: "POST", path: "/api/v1/signup", envelopeEnabled: false, body: "{\"email\":\"bad\",\"age\":5,\"role\":\"invalid\"}" },
+                        { label: "Middleware 401 Abort", method: "GET", path: "/api/admin/audit", authMode: "missing", envelopeEnabled: true }
+                    ]
+                }
+            }
+        ],
+        comparison: {
+            intro: "Error handling conventions compared:",
+            rows: [
+                { framework: "ASP.NET Core / Spring 6", equivalent: "Results.Problem() / ProblemDetail (RFC 7807)", tradeOff: "uplift adopts the exact same RFC 7807 wire contract so enterprise API gateways and SDKs parse errors uniformly." },
+                { framework: "FastAPI (Python)", equivalent: "HTTPException(status_code=404, detail=...)", tradeOff: "FastAPI returns custom {\"detail\": ...}; uplift emits standard application/problem+json with request_id correlation." },
+                { framework: "Express (Node.js)", equivalent: "next(err) + custom 4-arg error handler", tradeOff: "Zero forgotten try/catch async rejections; explicit c.problem() + @interceptor.onError keep error paths deterministic." }
+            ]
+        },
+        pitfalls: [
+            { title: "Never leak raw SQL errors or secrets in 500 responses", detail: "Log internal details server-side keyed by X-Request-Id and return a safe client message via c.internalError(\"Internal error; reference request_id\")." },
+            { title: "Streaming responses cannot change status after headers flush", detail: "Once an SSE stream or sendfile() starts writing bytes, the 200 status line is already on the wire — send an SSE `event: error` frame instead of calling c.status(500)." }
+        ],
+        related: ["interceptors", "schema-validation", "observability", "context"]
+    },
+    {
+        slug: "openapi",
+        group: "Validation, API & Static",
+        title: "OpenAPI & Swagger Generation",
+        subtitle: "Zero-drift OpenAPI 3.1.0 JSON and built-in interactive Swagger UI",
+        description: "Generate OpenAPI 3.1.0 specifications straight from your @get/@post routes, @apiSchema DTOs, and RequestSchema validators, and serve an accessible built-in Try-It-Out docs UI at /docs.",
+        editUrl: "https://github.com/KennethanCeyer/uplift/edit/main/docs/guides/mvc_and_openapi.md",
+        mentalModel: {
+            stages: ["routing", "handler", "response"],
+            summary: "UpliftApp reflects all route groups, security schemes, DTO schemas, and RequestSchema validators into an OpenAPI 3.1.0 JSON document at startup and serves an interactive zero-CDN Swagger UI at /docs."
+        },
+        sections: [
+            {
+                id: "openapi-setup",
+                heading: "Enable OpenAPI 3.1.0 & interactive /docs",
+                body: "Decorate DTO classes with @apiSchema and @schemaField, annotate routes with @apiSummary and @apiResponse, and enable .useOpenApi(\"/openapi.json\", \"/docs\").",
+                codeTitle: "src/openapi_service.up",
+                codeLang: "up",
+                code: `import UpliftApp from uplift.app.app
+import Context from uplift.app.context
+
+@apiSchema(description = "Task item returned by the REST API")
+class TaskItem {
+    @schemaField(type = "string", required = true, example = "t-42")
+    id: str
+    @schemaField(type = "string", required = true, example = "Ship OpenAPI 3.1")
+    title: str
+
+    func init(id: str, title: str) {
+        this.id = id
+        this.title = title
+    }
+}
+
+@get("/api/v1/tasks/:id")
+@apiSummary("Fetch a single task")
+@apiParam(name = "id", in = "path", type = "string", required = true, example = "t-42")
+@apiResponse(status = 200, schema = TaskItem, description = "Task found")
+func getTask(c: Context) -> nil {
+    c.json("{\\"id\\":\\"" + c.param("id") + "\\",\\"title\\":\\"Ship OpenAPI 3.1\\"}")
+}
+
+func buildDocumentedApp() -> UpliftApp {
+    return UpliftApp()
+        .openApiInfo("Tasks API", "1.2.0", "Production Tasks REST API", "https://api.example.com")
+        .useOpenApi("/openapi.json", "/docs")
+}`,
+                httpExample: {
+                    title: "Fetch the generated OpenAPI 3.1.0 JSON spec",
+                    curl: "curl -s http://127.0.0.1:8080/openapi.json | head -n 16",
+                    status: "HTTP/1.1 200 OK",
+                    headers: [
+                        "Content-Type: application/json; charset=utf-8"
+                    ],
+                    body: "{\n  \"openapi\": \"3.1.0\",\n  \"info\": { \"title\": \"Tasks API\", \"version\": \"1.2.0\" },\n  \"paths\": {\n    \"/api/v1/tasks/{id}\": {\n      \"get\": { \"summary\": \"Fetch a single task\", \"responses\": { \"200\": { ... } } }\n    }\n  }\n}"
+                }
+            },
+            {
+                id: "openapi-real-screenshot",
+                heading: "Built-in accessible OpenAPI UI capture",
+                body: "uplift's embedded /docs UI requires zero external CDN requests and includes keyboard navigation (/, Escape, Ctrl+Enter, tablist arrows), JSON formatting, AbortController request cancellation, Copy cURL, Copy Response, and X-Request-Id badges.",
+                figure: {
+                    lightSrc: "/docs-assets/openapi_docs_light.png",
+                    darkSrc: "/docs-assets/openapi_docs_dark.png",
+                    alt: "Real rendered capture of uplift's built-in OpenAPI 3.1.0 interactive documentation UI",
+                    caption: "Actual rendered capture of uplift's built-in /docs Swagger/OpenAPI 3.1.0 UI with live Try-It-Out execution."
+                }
+            },
+            {
+                id: "openapi-interactive-preview",
+                heading: "Explore OpenAPI 3.1.0 interactively right here",
+                body: "Expand endpoints, inspect JSON schemas, and execute simulated Try-It-Out requests directly inside this documentation page.",
+                widget: "openapi-preview"
+            }
+        ],
+        comparison: {
+            intro: "OpenAPI generation across ecosystems:",
+            rows: [
+                { framework: "FastAPI (Python)", equivalent: "Automatic OpenAPI 3.1 + /docs Swagger UI", tradeOff: "Matching zero-drift developer experience, except uplift bundles its UI offline with zero external CDN dependencies." },
+                { framework: "Express (Node.js)", equivalent: "swagger-jsdoc + swagger-ui-express (YAML comments)", tradeOff: "Hand-written JSDoc YAML frequently drifts from runtime routes; uplift reflects real route metadata and RequestSchema." },
+                { framework: "Axum (Rust)", equivalent: "utoipa + utoipa-swagger-ui", tradeOff: "uplift requires no extra crate setup or duplicate macro lists." }
+            ]
+        },
+        pitfalls: [
+            { title: "Protect or disable /docs on sensitive internal APIs if needed", detail: "Simply omit .useOpenApi() in restricted builds or gate /docs behind your ingress VPN / auth proxy." },
+            { title: "Keep @apiParam examples realistic", detail: "The built-in Try-It-Out UI pre-fills input boxes from your example = \"...\" metadata, making onboarding effortless for API consumers." }
+        ],
+        related: ["schema-validation", "route-groups", "mcp", "testing"]
+    },
+    {
+        slug: "static-files",
+        group: "Validation, API & Static",
+        title: "Static Files & HTTP Range",
+        subtitle: "Zero-copy sendfile(2), 206 Partial Content, 416, and Safari media streaming",
+        description: "Serve static assets and seekable audio/video media at 142,928 req/s (1.09x faster than nginx at 3.48x lower RSS) with kernel sendfile(2), RFC 9110 Range (206/416), ETag/If-Range, and traversal protection.",
+        editUrl: "https://github.com/KennethanCeyer/uplift/edit/main/docs/guides/zero_copy_files.md",
+        mentalModel: {
+            stages: ["parser", "routing", "handler", "response"],
+            summary: "Static file routes sanitize the URL path, resolve RFC 9110 byte ranges (with ETag If-Range validation), write response headers, and transfer file bytes straight from page cache to the socket via sendfile(2)."
+        },
+        sections: [
+            {
+                id: "range-diagram",
+                heading: "Zero-copy Range 206 streaming flow",
+                body: "Safari, iOS AVPlayer, and HTML5 <video>/<audio> players require Accept-Ranges: bytes and 206 Partial Content seeking. uplift implements RFC 9110 byte ranges natively for both static prefixes and SPA assets.",
+                widget: "diagram",
+                diagramId: "range",
+                caption: "Figure 3: Valid byte ranges stream directly via kernel sendfile(2) with zero userspace copies; out-of-bounds ranges return 416 with Content-Range: bytes */total."
+            },
+            {
+                id: "static-setup",
+                heading: "Mount static directories and single-file downloads",
+                body: "Call .useStatic(\"/static\", \"./public\") on UpliftApp to expose a directory with automatic MIME detection (.mp4, .m4v, .webm, .mp3, .m4a, .ogg, .wav, .m3u8, .avif, .wasm, .svg, etc.), ETag caching, and Range support.",
+                codeTitle: "src/static_media.up",
+                codeLang: "up",
+                code: `import UpliftApp from uplift.app.app
+import Context from uplift.app.context
+
+@get("/exports/report")
+func downloadReport(c: Context) -> nil {
+    c.download("./data/q4-report.csv", "q4-report.csv")
+}
+
+func buildMediaApp() -> UpliftApp {
+    return UpliftApp()
+        .workers(4)
+        .useStatic("/static", "./public")
+        .useStatic("/media", "./videos")
+}`,
+                httpExample: {
+                    title: "Safari / HTML5 video seek via HTTP Range",
+                    curl: "curl -i -H \"Range: bytes=0-1023\" http://127.0.0.1:8080/static/clip.mp4",
+                    status: "HTTP/1.1 206 Partial Content",
+                    headers: [
+                        "Content-Type: video/mp4",
+                        "Accept-Ranges: bytes",
+                        "Content-Range: bytes 0-1023/65536",
+                        "Content-Length: 1024",
+                        "ETag: \"clip-65536-a91c\""
+                    ],
+                    body: "(1,024 raw media bytes transferred via sendfile(2))"
+                }
+            },
+            {
+                id: "range-live-sim",
+                heading: "Test HTTP Range 200 / 206 / 416 live",
+                body: "Compare a full 200 fetch, a 1 KiB partial 206 slice, and an out-of-range 416 response below.",
+                widget: "inline-sim",
+                simConfig: {
+                    id: "range-live",
+                    title: "Live HTTP Range (206 / 416) Simulator",
+                    cases: [
+                        { label: "Range bytes=0-1023 (206)", method: "GET", path: "/static/clip.mp4", rangeHeader: "bytes=0-1023", envelopeEnabled: false },
+                        { label: "Full Asset (200)", method: "GET", path: "/static/clip.mp4", rangeHeader: "", envelopeEnabled: false },
+                        { label: "Out-of-Bounds (416)", method: "GET", path: "/static/clip.mp4", rangeHeader: "bytes=999999-", envelopeEnabled: false }
+                    ]
+                }
+            }
+        ],
+        comparison: {
+            intro: "Static file serving compared:",
+            rows: [
+                { framework: "nginx", equivalent: "location /static/ { alias /var/www; sendfile on; }", tradeOff: "On GCP n2-standard-8, uplift serves 64 KiB files at 142,928 req/s vs nginx's 131,703 req/s (1.09x faster) at 7.37 MB vs 25.67 MB RSS." },
+                { framework: "Express (Node.js)", equivalent: "express.static('public')", tradeOff: "Node streams files through userspace Buffer chunks; uplift uses kernel sendfile(2) directly." },
+                { framework: "FastAPI (Python)", equivalent: "StaticFiles(directory='public')", tradeOff: "Starlette's default StaticFiles lacks full range support on some paths and incurs Python I/O overhead." }
+            ]
+        },
+        pitfalls: [
+            { title: "Always pass a trusted root directory to c.sendFile(root, rel)", detail: "Never concatenate user input into a filesystem path directly. c.sendFile(rootDir, userRelPath) and useStatic() run two-pass percent-decoding traversal checks before opening files." },
+            { title: "Set immutable Cache-Control on hashed build assets", detail: "For Vite/uptrans hashed bundles (/assets/app-8f2a.js), pair long max-age with immutable while keeping HTML at no-cache." }
+        ],
+        related: ["spa-serving", "response-building", "request-limits", "deployment"]
+    },
+    {
+        slug: "spa-serving",
+        group: "Validation, API & Static",
+        title: "SPA Fallback & Routing",
+        subtitle: "Serve React, upx, or Vue single-page apps alongside API routes",
+        description: "Host prebuilt single-page applications from the same native binary as your API — resolving real static files first, falling back to index.html for client-side history routes, and keeping /api/* untouched.",
+        editUrl: "https://github.com/KennethanCeyer/uplift/edit/main/docs/guides/zero_copy_files.md",
+        mentalModel: {
+            stages: ["routing", "handler", "response"],
+            summary: "API routes registered on UpliftApp match first; unmatched GET/HEAD requests check the static bundle directory for an exact file, then fall back to index.html for browser navigation routes."
+        },
+        sections: [
+            {
+                id: "spa-setup",
+                heading: "Configure SPA serving in one line",
+                body: "Call .useStaticSpa(\"./website/dist\", \"./public\") to serve your frontend bundle with automatic fallback to index.html (while keeping 404s accurate for missing /api/* endpoints).",
+                codeTitle: "src/spa_fullstack.up",
+                codeLang: "up",
+                code: `import UpliftApp from uplift.app.app
+import Context from uplift.app.context
+
+@get("/api/v1/me")
+func me(c: Context) -> nil {
+    c.json("{\\"user\\":\\"ada\\",\\"plan\\":\\"pro\\"}")
+}
+
+func buildFullstackApp() -> UpliftApp {
+    return UpliftApp()
+        .workers(4)
+        .useCompression(1024)
+        .useSecurityHeaders()
+        .useStaticSpa("./dist", "./public")
+}`,
+                httpExample: {
+                    title: "Client route falls back to index.html while /api/* stays JSON",
+                    curl: "curl -i http://127.0.0.1:8080/dashboard/settings",
+                    status: "HTTP/1.1 200 OK",
+                    headers: [
+                        "Content-Type: text/html; charset=utf-8",
+                        "Accept-Ranges: bytes",
+                        "X-Content-Type-Options: nosniff"
+                    ],
+                    body: "<!doctype html>\n<html lang=\"en\">\n  <head><title>Dashboard</title></head>\n  <body><div id=\"root\"></div><script src=\"/assets/main.js\"></script></body>\n</html>"
+                }
+            },
+            {
+                id: "spa-resolution-rules",
+                heading: "Resolution order",
+                body: "Understanding how uplift resolves each incoming URL avoids accidental HTML-for-API responses.",
+                steps: [
+                    { title: "1. Registered API / OpenAPI / Health routes", text: "Any explicit @get/@post route (e.g. /api/v1/*, /openapi.json, /healthz) matches first." },
+                    { title: "2. Exact file in primary or fallback directory", text: "Requests like /assets/app.js or /favicon.svg stream directly via zero-copy sendfile(2)." },
+                    { title: "3. Missing asset with file extension", text: "A request for /assets/missing.js returns 404 instead of serving index.html with a broken MIME type." },
+                    { title: "4. Extensionless browser route -> index.html", text: "Routes like /projects/42/settings serve index.html with 200 OK so client routers hydrate cleanly." }
+                ]
+            }
+        ],
+        comparison: {
+            intro: "SPA hosting compared:",
+            rows: [
+                { framework: "nginx", equivalent: "try_files $uri $uri/ /index.html;", tradeOff: "uplift ships the exact same try_files semantics without maintaining a separate nginx container beside your API." },
+                { framework: "Caddy", equivalent: "try_files {path} /index.html", tradeOff: "Matches Caddy's ergonomic SPA fallback while running compiled API handlers in the same process." },
+                { framework: "Express (Node.js)", equivalent: "express.static() + app.get('*', sendFile(index.html))", tradeOff: "Express catch-all '*' often swallows missing .js files unless manually filtered; uplift preserves 404 for missing asset extensions." }
+            ]
+        },
+        pitfalls: [
+            { title: "Never cache index.html aggressively", detail: "Send Cache-Control: no-cache for index.html so users pick up new hashed JS/CSS asset URLs immediately after deploy." },
+            { title: "Keep API routes under a clear prefix like /api/", detail: "Prefixing API routes prevents collisions with client-side pages and makes reverse proxy rules trivial." }
+        ],
+        related: ["static-files", "cors-security-headers", "https-tls", "deployment"]
+    }
+]

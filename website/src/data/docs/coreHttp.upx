@@ -1,0 +1,707 @@
+export const CORE_HTTP_CHAPTERS = [
+    {
+        slug: "routing",
+        group: "Core HTTP & Routing",
+        title: "Routing Basics",
+        subtitle: "Static, :param, and *wildcard radix tree dispatch",
+        description: "Match HTTP methods and URL patterns in O(k) time using uplift's deterministic radix router and compile-time @get/@post/@put/@patch/@delete decorators.",
+        editUrl: "https://github.com/KennethanCeyer/uplift/edit/main/docs/guides/routing_and_middleware.md",
+        mentalModel: {
+            stages: ["parser", "routing", "handler"],
+            summary: "Immediately after zero-copy HTTP parsing, the radix router resolves static segments first, then :param segments, and finally *wildcard catch-alls without regex backtracking."
+        },
+        sections: [
+            {
+                id: "http-decorators",
+                heading: "Declarative route decorators",
+                body: "Attach @get, @post, @put, @patch, or @delete directly to handler functions. uplift resolves routes at startup via reflect and compiles direct jump dispatch.",
+                steps: [
+                    { title: "Static routes win first", text: "/users/me always takes precedence over /users/:id regardless of declaration order." },
+                    { title: "Named parameters (:id)", text: "Capture a single path segment and read it cleanly via c.param(\"id\") or c.paramOr(\"id\", \"0\")." },
+                    { title: "Catch-all wildcards (*path)", text: "Capture the remaining slash-delimited suffix for nested paths or asset proxies." }
+                ],
+                codeTitle: "src/routes_basic.up",
+                codeLang: "up",
+                simPreset: "users_get",
+                code: `import Context from uplift.app.context
+
+@get("/users/me")
+func currentUser(c: Context) -> nil {
+    c.json("{\\"id\\":\\"self\\",\\"role\\":\\"maintainer\\"}")
+}
+
+@get("/users/:id")
+func userById(c: Context) -> nil {
+    id = c.param("id")
+    c.json("{\\"id\\":\\"" + id + "\\",\\"name\\":\\"Ada Lovelace\\"}")
+}
+
+@get("/files/*filepath")
+func proxyAsset(c: Context) -> nil {
+    fp = c.param("filepath")
+    c.json("{\\"requested\\":\\"" + fp + "\\"}")
+}`,
+                httpExample: {
+                    title: "Static vs parameterized matching",
+                    curl: "curl -i http://127.0.0.1:8080/users/42",
+                    status: "HTTP/1.1 200 OK",
+                    headers: [
+                        "Content-Type: application/json; charset=utf-8",
+                        "Content-Length: 34"
+                    ],
+                    body: "{\n  \"id\": \"42\",\n  \"name\": \"Ada Lovelace\"\n}"
+                }
+            },
+            {
+                id: "priority-table",
+                heading: "Route matching priority & low-level Router",
+                body: "You can also construct a standalone Router directly for custom gateways or protocol proxies.",
+                table: {
+                    headers: ["Priority", "Pattern", "Matches", "Captured Param"],
+                    rows: [
+                        ["1 (highest)", "/users/me", "/users/me", "(none)"],
+                        ["2", "/users/:id", "/users/42", "id = \"42\""],
+                        ["3", "/users/:id/posts/:postId", "/users/42/posts/7", "id = \"42\", postId = \"7\""],
+                        ["4 (lowest)", "/files/*filepath", "/files/img/logo.svg", "filepath = \"img/logo.svg\""]
+                    ]
+                },
+                codeTitle: "src/router_direct.up",
+                codeLang: "up",
+                code: `import Router from uplift.routing.router
+
+func inspectRouter() -> int {
+    r = Router()
+    r.get("/users/me", 1)
+    r.get("/users/:id", 2)
+    r.addRoute("GET", "/files/*filepath", 3, "static", 1)
+
+    m1 = r.matchRoute("GET", "/users/me")
+    m2 = r.matchRoute("GET", "/users/42")
+    if m1.handlerId == 1 && m2.params["id"] == "42" {
+        return 0
+    }
+    return 1
+}`
+            },
+            {
+                id: "routing-live-sim",
+                heading: "Try route dispatch live",
+                body: "Edit the URL path (try changing 42 to 99 or an unknown route like /api/missing) and click Send to watch radix dispatch.",
+                widget: "inline-sim",
+                simConfig: {
+                    id: "routing-live",
+                    title: "Live Radix Router Simulator",
+                    playgroundPreset: "users_get",
+                    cases: [
+                        { label: "Match :id=42", method: "GET", path: "/api/users/42?format=compact", authMode: "valid", envelopeEnabled: true },
+                        { label: "Match :id=99", method: "GET", path: "/api/users/99?format=full", authMode: "valid", envelopeEnabled: true },
+                        { label: "Unmatched 404", method: "GET", path: "/api/unknown", authMode: "valid", envelopeEnabled: false }
+                    ]
+                }
+            }
+        ],
+        comparison: {
+            intro: "How uplift routing compares with popular routers:",
+            rows: [
+                { framework: "Express (Node.js)", equivalent: "app.get('/users/:id', fn)", tradeOff: "Express scans an array of regex layers in registration order (O(n)); uplift's radix tree resolves in O(path length) and guarantees deterministic static-over-param priority." },
+                { framework: "FastAPI (Python)", equivalent: "@app.get('/users/{id}')", tradeOff: "FastAPI evaluates Starlette route lists in order (so /users/{id} before /users/me breaks /users/me). uplift avoids order-dependent traps." },
+                { framework: "Axum (Rust)", equivalent: "Router::new().route('/users/:id', get(fn))", tradeOff: "Both use radix trees (matchit in Axum) with zero regex backtracking." },
+                { framework: "Gin (Go)", equivalent: "r.GET('/users/:id', fn)", tradeOff: "Virtually identical :param and *wildcard syntax and radix tree semantics." }
+            ]
+        },
+        pitfalls: [
+            { title: "Wildcard *filepath must be the final segment", detail: "Patterns like /files/*path/meta are invalid in radix trees because * consumes the remainder of the URL path." },
+            { title: "Method mismatch returns 404/405 cleanly", detail: "Register separate @get and @post handlers for the same path when both read and write semantics exist." }
+        ],
+        related: ["route-groups", "request-parsing", "context", "middleware"]
+    },
+    {
+        slug: "route-groups",
+        group: "Core HTTP & Routing",
+        title: "Route Groups & Versioning",
+        subtitle: "Nest @route.group prefixes, /api/v1 trees, and shared guards",
+        description: "Organize large APIs with hierarchical @route.group classes or fluent app.group(\"/api/v1\") builders that inherit URL prefixes, middleware, interceptors, OpenAPI tags, and rate limits.",
+        editUrl: "https://github.com/KennethanCeyer/uplift/edit/main/docs/guides/mvc_and_openapi.md",
+        mentalModel: {
+            stages: ["routing", "middleware", "interceptor", "handler"],
+            summary: "A route group stamps a shared URL prefix, middleware stack, interceptor chain, and OpenAPI tag onto every child route at startup — with zero runtime overhead per request."
+        },
+        sections: [
+            {
+                id: "nested-route-group",
+                heading: "Nested @route.group inheritance",
+                body: "Declare a parent API version group once (for example /api/v1 with JWT auth and response envelope) and inherit it across resource controllers via parent = ApiV1.",
+                steps: [
+                    { title: "Define the version root", text: "Attach @route.group(\"/api/v1\"), @middleware(...), @intercept(...), and @rateLimit(...) to an empty root class." },
+                    { title: "Attach resource sub-groups", text: "Pass parent = ApiV1 to child classes such as @route.group(\"/orders\", parent = ApiV1, tag = \"orders\")." },
+                    { title: "Version side-by-side", text: "Add ApiV2 with /api/v2 without touching v1 routes, keeping both documented in OpenAPI 3.1.0." }
+                ],
+                codeTitle: "src/versioned_groups.up",
+                codeLang: "up",
+                simPreset: "orders_post",
+                code: `import Context from uplift.app.context
+
+@middleware("auth_v1")
+func requireAuthV1(c: Context) -> nil {
+    if c.header("x-api-key") == "" {
+        c.abort(401, "{\\"error\\":\\"missing_api_key\\"}")
+        return
+    }
+    c.setLocal("caller", c.header("x-api-key"))
+}
+
+@route.group("/api/v1", tag = "v1")
+@middleware("auth_v1")
+@rateLimit(120)
+class ApiV1 {}
+
+@route.group("/orders", parent = ApiV1, tag = "orders")
+class OrdersV1Routes {
+    @get("/:id")
+    @apiSummary("Get v1 order")
+    func getOne(c: Context) -> nil {
+        c.json("{\\"version\\":1,\\"id\\":\\"" + c.param("id") + "\\",\\"caller\\":\\"" + c.local("caller", "") + "\\"}")
+    }
+}
+
+@route.group("/api/v2/orders", tag = "orders-v2")
+class OrdersV2Routes {
+    @get("/:id")
+    @apiSummary("Get v2 order with currency")
+    func getOne(c: Context) -> nil {
+        c.json("{\\"version\\":2,\\"id\\":\\"" + c.param("id") + "\\",\\"currency\\":\\"USD\\"}")
+    }
+}`,
+                httpExample: {
+                    title: "Calling v1 (authenticated) vs v2",
+                    curl: "curl -i -H \"X-Api-Key: key_live_42\" http://127.0.0.1:8080/api/v1/orders/ord_9",
+                    status: "HTTP/1.1 200 OK",
+                    headers: [
+                        "Content-Type: application/json; charset=utf-8",
+                        "X-RateLimit-Limit: 120",
+                        "X-RateLimit-Remaining: 119"
+                    ],
+                    body: "{\n  \"version\": 1,\n  \"id\": \"ord_9\",\n  \"caller\": \"key_live_42\"\n}"
+                }
+            },
+            {
+                id: "fluent-app-group",
+                heading: "Programmatic AppGroup builder",
+                body: "Prefer explicit imperative registration over class decorators? Use app.group(\"/api/v1\") to compose nested groups, middleware, interceptors, and schema validation fluently.",
+                codeTitle: "src/fluent_groups.up",
+                codeLang: "up",
+                code: `import UpliftApp from uplift.app.app
+import Context from uplift.app.context
+import RequestSchema from uplift.app.validation
+
+func listItems(c: Context) -> nil {
+    c.json("{\\"items\\":[]}")
+}
+
+func configureGroups() -> UpliftApp {
+    app = UpliftApp()
+    v1 = app.group("/api/v1").tag("v1").rateLimit(120)
+    catalog = v1.group("/catalog").tag("catalog")
+    querySchema = RequestSchema().queryInt("page", false, 1, 100)
+    catalog.validate("GET", "/items", querySchema)
+    return app
+}`
+            }
+        ],
+        comparison: {
+            intro: "How @route.group compares across frameworks:",
+            rows: [
+                { framework: "Express (Node.js)", equivalent: "const api = express.Router(); app.use('/api/v1', api)", tradeOff: "Express sub-routers do not automatically carry OpenAPI tags or per-group rate limits; uplift compiles all metadata together." },
+                { framework: "FastAPI (Python)", equivalent: "APIRouter(prefix='/api/v1', dependencies=[...], tags=[...])", tradeOff: "Very close conceptually — @route.group gives the same prefix + tag + guard inheritance without runtime dependency graph resolution." },
+                { framework: "Axum (Rust)", equivalent: "Router::new().nest('/api/v1', sub).layer(...)", tradeOff: "Axum nesting works great with Tower layers; uplift mirrors this with class inheritance or app.group() chaining." },
+                { framework: "Gin (Go)", equivalent: "v1 := r.Group('/api/v1', authMiddleware)", tradeOff: "Directly analogous to app.group('/api/v1').use('auth')." }
+            ]
+        },
+        pitfalls: [
+            { title: "Double slashes or missing leading slash", detail: "uplift normalizes group + child paths automatically, but keep every group prefix starting with / for clarity and consistent OpenAPI paths." },
+            { title: "Accidentally placing /health inside an authenticated parent group", detail: "Keep /healthz, /readyz, and /metrics at top level (outside auth groups) so Kubernetes probes and Prometheus scrapers never get 401." }
+        ],
+        related: ["routing", "middleware", "openapi", "schema-validation"]
+    },
+    {
+        slug: "request-parsing",
+        group: "Core HTTP & Routing",
+        title: "Request Parsing",
+        subtitle: "Params, query strings, headers, JSON bodies, forms, and multipart uploads",
+        description: "Extract path parameters, query strings, headers, JSON payloads, URL-encoded forms, and bounded streaming multipart file uploads safely with filename sanitization.",
+        editUrl: "https://github.com/KennethanCeyer/uplift/edit/main/docs/api/app_context.md",
+        mentalModel: {
+            stages: ["parser", "handler"],
+            summary: "http_parser slices headers and query strings directly from the socket buffer; JSON, form, and strict multipart parsers execute lazily on demand with configurable byte and file caps."
+        },
+        sections: [
+            {
+                id: "params-query-json",
+                heading: "Path params, query strings, headers, and JSON",
+                body: "Context provides ergonomic, nil-safe accessors with explicit defaults so handlers never panic on missing optional parameters.",
+                codeTitle: "src/parse_json.up",
+                codeLang: "up",
+                simPreset: "orders_post",
+                code: `import Context from uplift.app.context
+
+@post("/api/v1/orgs/:orgId/orders")
+func createOrder(c: Context) -> nil {
+    orgId = c.param("orgId")
+    dryRun = c.query("dry_run", "false")
+    reqId = c.headerOr("x-idempotency-key", "none")
+
+    payload = c.jsonBody()
+    sku = payload.get("sku").asStr()
+    qty = payload.get("qty").asInt()
+
+    c.status(201).json(
+        "{\\"orgId\\":\\"" + orgId + "\\",\\"sku\\":\\"" + sku +
+        "\\",\\"qty\\":" + str(qty) + ",\\"dryRun\\":\\"" + dryRun +
+        "\\",\\"idempotencyKey\\":\\"" + reqId + "\\"}"
+    )
+}`,
+                httpExample: {
+                    title: "POST JSON payload with path param, query, and header",
+                    curl: "curl -i -X POST \"http://127.0.0.1:8080/api/v1/orgs/acme/orders?dry_run=true\" \\\n  -H \"Content-Type: application/json\" \\\n  -H \"X-Idempotency-Key: idem_8841\" \\\n  -d '{\"sku\":\"up-book-01\",\"qty\":2}'",
+                    status: "HTTP/1.1 201 Created",
+                    headers: [
+                        "Content-Type: application/json; charset=utf-8",
+                        "Content-Length: 92"
+                    ],
+                    body: "{\n  \"orgId\": \"acme\",\n  \"sku\": \"up-book-01\",\n  \"qty\": 2,\n  \"dryRun\": \"true\",\n  \"idempotencyKey\": \"idem_8841\"\n}"
+                }
+            },
+            {
+                id: "multipart-streaming",
+                heading: "Bounded multipart file uploads & filename sanitization",
+                body: "Never trust client-supplied upload sizes, MIME types, or filenames. Use MultipartLimits + c.multipartStrict(limits) to cap total bytes, per-file bytes, file count, and allowed Content-Types while automatically sanitizing traversal paths (../../etc/passwd -> passwd).",
+                codeTitle: "src/multipart_upload.up",
+                codeLang: "up",
+                code: `import Context from uplift.app.context
+import MultipartLimits, sanitizeFilename from uplift.protocol.form
+
+@post("/api/v1/avatars")
+func uploadAvatar(c: Context) -> nil {
+    limits = MultipartLimits()
+        .withMaxTotalBytes(5242880)
+        .withMaxFileBytes(2097152)
+        .withMaxFiles(2)
+        .withAllowedContentTypes(["image/png", "image/jpeg", "image/webp"])
+
+    parsed = c.multipartStrict(limits)
+    if parsed.failed {
+        c.problem(parsed.statusCode, "Upload Rejected", parsed.error)
+        return
+    }
+
+    safeName = sanitizeFilename(c.formValue("filename", "avatar.png"))
+    c.created("{\\"uploaded\\":true,\\"filename\\":\\"" + safeName + "\\",\\"files\\":" + str(len(parsed.form.files)) + "}")
+}`,
+                httpExample: {
+                    title: "Uploading a PNG file via multipart/form-data",
+                    curl: "curl -i -X POST http://127.0.0.1:8080/api/v1/avatars \\\n  -F \"filename=../../avatar.png\" \\\n  -F \"file=@avatar.png;type=image/png\"",
+                    status: "HTTP/1.1 201 Created",
+                    headers: [
+                        "Content-Type: application/json; charset=utf-8"
+                    ],
+                    body: "{\n  \"uploaded\": true,\n  \"filename\": \"avatar.png\",\n  \"files\": 1\n}"
+                },
+                note: "When a file exceeds maxFileBytes or maxTotalBytes, parsed.statusCode is 413 (Payload Too Large). Disallowed MIME types set parsed.statusCode to 415 (Unsupported Media Type)."
+            },
+            {
+                id: "request-accessor-table",
+                heading: "Request parsing quick reference",
+                body: "All request parsing helpers live directly on Context.",
+                table: {
+                    headers: ["Method", "Source", "Notes"],
+                    rows: [
+                        ["c.param(name) / c.paramOr(name, fb)", "URL path :param or *wildcard", "Zero-copy extracted by radix router"],
+                        ["c.query(name, fallback)", "URL query string", "Decodes percent-encoded values"],
+                        ["c.header(name) / c.headerOr(name, fb)", "HTTP request headers", "Case-insensitive lookup"],
+                        ["c.jsonBody()", "application/json body", "Parsed lazily into native Json DOM"],
+                        ["c.formValue(key, fb) / c.formValues()", "application/x-www-form-urlencoded", "Decodes + and %XX form pairs"],
+                        ["c.multipartStrict(limits)", "multipart/form-data", "Enforces 413/415 caps and sanitizes filenames"],
+                        ["c.cookie(name, fb) / c.signedCookie(...)", "Cookie header", "Supports HMAC-signed and encrypted cookies"]
+                    ]
+                }
+            }
+        ],
+        comparison: {
+            intro: "Request extraction across web frameworks:",
+            rows: [
+                { framework: "Express (Node.js)", equivalent: "req.params, req.query, express.json(), multer()", tradeOff: "Express requires separate body-parser and multer middleware; uplift parses JSON, URL-encoded forms, and bounded multipart natively." },
+                { framework: "FastAPI (Python)", equivalent: "Path(), Query(), Body(), UploadFile", tradeOff: "FastAPI uses Python type annotations + python-multipart; uplift combines Context accessors with declarative RequestSchema." },
+                { framework: "Axum (Rust)", equivalent: "Path<T>, Query<T>, Json<T>, Multipart", tradeOff: "Axum extractors must obey strict parameter order (body extractor last); uplift lets you read any field in any order on Context." },
+                { framework: "Gin (Go)", equivalent: "c.Param(), c.DefaultQuery(), c.ShouldBindJSON()", tradeOff: "Direct 1:1 ergonomics with added built-in MIME allow-listing and filename sanitization." }
+            ]
+        },
+        pitfalls: [
+            { title: "Always configure app.maxBody() alongside MultipartLimits", detail: "app.maxBody(bytes) enforces the hard socket read cap (returning 413 before buffering into memory), while MultipartLimits enforces per-part and MIME rules." },
+            { title: "Never save uploaded files using raw client filenames", detail: "Always run sanitizeFilename() or generate a random UUID key before writing uploads to disk or object storage." }
+        ],
+        related: ["schema-validation", "request-limits", "response-building", "context"]
+    },
+    {
+        slug: "response-building",
+        group: "Core HTTP & Routing",
+        title: "Response Building",
+        subtitle: "JSON, HTML, binary, redirects, compression, and ETag caching",
+        description: "Emit JSON, HTML, plain text, 204 No Content, redirects, file downloads, gzip/deflate compressed responses, and conditional 304 ETag responses with single-syscall vectored writes.",
+        editUrl: "https://github.com/KennethanCeyer/uplift/edit/main/docs/api/app_context.md",
+        mentalModel: {
+            stages: ["handler", "interceptor", "response"],
+            summary: "Handlers populate Context's HttpResponse headers and body; interceptors may transform 2xx payloads; then uplift applies optional compression/ETag and flushes headers + body in one writev2Fd() call."
+        },
+        sections: [
+            {
+                id: "response-helpers",
+                heading: "Fluent response builders",
+                body: "Every response helper sets the proper Content-Type, sanitizes headers against CRLF injection, and returns Context for clean method chaining.",
+                codeTitle: "src/responses.up",
+                codeLang: "up",
+                code: `import Context from uplift.app.context
+
+@get("/api/v1/items")
+func listItems(c: Context) -> nil {
+    c.cacheControl("public, max-age=60")
+        .setHeader("X-Data-Version", "4")
+        .json("{\\"items\\":[{\\"sku\\":\\"up-book-01\\"}]}")
+}
+
+@get("/welcome")
+func welcomePage(c: Context) -> nil {
+    c.html("<!doctype html><h1>Welcome to uplift</h1>")
+}
+
+@delete("/api/v1/items/:id")
+func deleteItem(c: Context) -> nil {
+    c.noContent()
+}
+
+@get("/old-docs")
+func oldDocsRedirect(c: Context) -> nil {
+    c.redirect("/docs/quickstart", 301)
+}`,
+                httpExample: {
+                    title: "Conditional ETag 304 cache hit",
+                    curl: "curl -i -H 'If-None-Match: W/\"cat-v4-8f2a\"' http://127.0.0.1:8080/api/v1/catalog",
+                    status: "HTTP/1.1 304 Not Modified",
+                    headers: [
+                        "ETag: W/\"cat-v4-8f2a\"",
+                        "Cache-Control: public, max-age=60",
+                        "X-Request-Id: req_01j9uplift"
+                    ],
+                    body: "(0 bytes transferred)"
+                }
+            },
+            {
+                id: "compression-etag",
+                heading: "Compression & ETag conditional caching",
+                body: "Enable transparent response compression above a byte threshold and automatic weak/strong ETag negotiation directly on UpliftApp.",
+                codeTitle: "src/compression_etag.up",
+                codeLang: "up",
+                code: `import UpliftApp from uplift.app.app
+
+func buildCachedApp() -> UpliftApp {
+    return UpliftApp()
+        .useCompression(1024)
+        .useEtagCache(true)
+}`,
+                table: {
+                    headers: ["Helper", "Status & Content-Type", "Typical Use Case"],
+                    rows: [
+                        ["c.json(payload)", "200 application/json; charset=utf-8", "Standard REST API responses"],
+                        ["c.created(payload)", "201 application/json; charset=utf-8", "Resource creation (POST)"],
+                        ["c.html(markup)", "200 text/html; charset=utf-8", "Server-rendered pages and emails"],
+                        ["c.text(payload)", "200 text/plain; charset=utf-8", "Health probes, Prometheus metrics, robots.txt"],
+                        ["c.noContent()", "204 (empty body)", "DELETE and idempotent PUT acknowledgements"],
+                        ["c.redirect(url, 301|302)", "301/302 + Location header", "Canonical URL and OAuth redirects"],
+                        ["c.download(path, name)", "200 + Content-Disposition: attachment", "Triggering browser file save dialogs"],
+                        ["c.problem(code, title, detail)", "4xx/5xx application/problem+json", "RFC 7807 machine-readable errors"]
+                    ]
+                }
+            },
+            {
+                id: "response-etag-sim",
+                heading: "Try ETag 304 negotiation live",
+                body: "Toggle Send If-None-Match below to compare a full 200 JSON payload against a zero-body 304 Not Modified cache hit.",
+                widget: "inline-sim",
+                simConfig: {
+                    id: "resp-etag-live",
+                    title: "Live ETag / Conditional Cache Simulator",
+                    cases: [
+                        { label: "Cold Fetch (200 OK)", method: "GET", path: "/api/v1/catalog", ifNoneMatch: false, envelopeEnabled: false },
+                        { label: "Warm Cache (304)", method: "GET", path: "/api/v1/catalog", ifNoneMatch: true, envelopeEnabled: false }
+                    ]
+                }
+            }
+        ],
+        comparison: {
+            intro: "Response ergonomics compared with peer frameworks:",
+            rows: [
+                { framework: "Express (Node.js)", equivalent: "res.status(201).json(obj) + compression()", tradeOff: "Express requires external compression middleware; uplift includes gzip/deflate, ETag 304, and CRLF header sanitization built in." },
+                { framework: "FastAPI (Python)", equivalent: "JSONResponse / HTMLResponse / StreamingResponse", tradeOff: "uplift uses a single chainable Context instead of importing 6 separate response wrapper classes." },
+                { framework: "Axum (Rust)", equivalent: "(StatusCode::CREATED, Json(val))", tradeOff: "Axum's IntoResponse tuples are type-safe; uplift's fluent c.status().setHeader().json() optimizes for readability and zero-copy vectored writes." }
+            ]
+        },
+        pitfalls: [
+            { title: "Do not compress already-compressed media", detail: "Keep useCompression(1024) threshold >= 1024 bytes; tiny JSON payloads grow larger after gzip headers, and PNG/MP4/WebP files waste CPU." },
+            { title: "Header sanitization strips CR/LF automatically", detail: "uplift strips \\r and \\n from response header names and values to prevent HTTP response splitting even if user input reaches setHeader()." }
+        ],
+        related: ["static-files", "sse", "error-handling", "context"]
+    },
+    {
+        slug: "context",
+        group: "Core HTTP & Routing",
+        title: "Context API",
+        subtitle: "Per-request state, locals, abort(), errors, and socket detachment",
+        description: "Master the Context lifecycle: passing request-scoped locals from middleware to handlers, short-circuiting with abort(), signaling recoverable faults with setError(), and detaching raw sockets for streaming.",
+        editUrl: "https://github.com/KennethanCeyer/uplift/edit/main/docs/api/app_context.md",
+        mentalModel: {
+            stages: ["middleware", "interceptor", "handler", "response"],
+            summary: "Context is a single-request state container created per HTTP request and destroyed deterministically when the worker flushes the response — never store references to Context past handler return."
+        },
+        sections: [
+            {
+                id: "context-locals",
+                heading: "Sharing state with setLocal() and local()",
+                body: "Middleware should authenticate or resolve tenant identity once and store string values on Context locals so downstream interceptors and handlers stay clean and decoupled.",
+                codeTitle: "src/context_locals.up",
+                codeLang: "up",
+                code: `import Context from uplift.app.context
+
+@middleware("tenant")
+func resolveTenant(c: Context) -> nil {
+    tenant = c.headerOr("x-tenant-id", "public")
+    c.setLocal("tenant", tenant)
+    c.setLocal("client_ip", c.clientIp())
+}
+
+@get("/api/v1/whoami")
+@middleware("tenant")
+func whoAmI(c: Context) -> nil {
+    c.json(
+        "{\\"tenant\\":\\"" + c.local("tenant", "public") +
+        "\\",\\"ip\\":\\"" + c.local("client_ip", "") +
+        "\\",\\"secure\\":" + (c.isSecure() ? "true" : "false") + "}"
+    )
+}`,
+                httpExample: {
+                    title: "Inspect resolved tenant & client metadata",
+                    curl: "curl -i -H \"X-Tenant-Id: acme-prod\" http://127.0.0.1:8080/api/v1/whoami",
+                    status: "HTTP/1.1 200 OK",
+                    headers: [
+                        "Content-Type: application/json; charset=utf-8"
+                    ],
+                    body: "{\n  \"tenant\": \"acme-prod\",\n  \"ip\": \"127.0.0.1\",\n  \"secure\": false\n}"
+                }
+            },
+            {
+                id: "abort-vs-error",
+                heading: "c.abort() vs c.setError() — know the difference",
+                body: "One of the most important mental models in uplift is choosing between c.abort() (immediate ingress rejection) and c.setError() (recoverable fault routed to @interceptor.onError).",
+                table: {
+                    headers: ["Mechanism", "Typical Caller", "What Happens Next"],
+                    rows: [
+                        ["c.abort(code, json) / c.abortProblem(...)", "@middleware (Auth, CSRF, RateLimit)", "Stops ingress immediately. Skips remaining middleware, interceptors, and handler. Global @after still flushes and logs."],
+                        ["c.setError(msg)", "Route handler (DB timeout, upstream 502)", "Skips normal @interceptor.after(), unwinds @interceptor.onError() in reverse order so interceptors can clearError() and emit a structured error envelope."],
+                        ["c.detach() / c.markWritten(true)", "WebSocket / SSE streaming handler", "Takes ownership of the raw client file descriptor so uplift does not auto-flush a buffered HTTP response after the handler returns."]
+                    ]
+                }
+            }
+        ],
+        comparison: {
+            intro: "Context design compared across ecosystems:",
+            rows: [
+                { framework: "Gin / Hono", equivalent: "c.Set() / c.Get() / c.AbortWithStatusJSON()", tradeOff: "Near-identical ergonomics; uplift separates abort() from setError() so interceptors can recover handler faults cleanly." },
+                { framework: "Express (Node.js)", equivalent: "res.locals + next(err)", tradeOff: "No mutable monkey-patching of req.user; typed locals and explicit error state avoid accidental double-sends." },
+                { framework: "Axum (Rust)", equivalent: "Request Extensions<T>", tradeOff: "Axum stores arbitrary typed extensions; uplift's string locals + config map keep allocation near zero." }
+            ]
+        },
+        pitfalls: [
+            { title: "Always return immediately after c.abort()", detail: "c.abort(401, ...) marks Context as aborted for downstream stages, but does not throw an exception — always write `return` right after calling it inside your middleware." },
+            { title: "Never retain Context in background tasks", detail: "Context borrows the current request lifecycle and socket fd. Extract any needed strings (userId, tenant, payload) before spawning async work." }
+        ],
+        related: ["middleware", "interceptors", "request-parsing", "error-handling"]
+    },
+    {
+        slug: "middleware",
+        group: "Core HTTP & Routing",
+        title: "Middleware Pipeline",
+        subtitle: "Global, group, and route-level ingress guards",
+        description: "Compose reusable @middleware guards for authentication, timing, CORS, rate limiting, and tenant resolution — and understand exact execution order and short-circuiting.",
+        editUrl: "https://github.com/KennethanCeyer/uplift/edit/main/docs/guides/routing_and_middleware.md",
+        mentalModel: {
+            stages: ["middleware", "interceptor", "handler", "response"],
+            summary: "Middleware forms the outer ingress ring of the onion pipeline: built-in app guards run first, followed by global @before, parent group @middleware, child group @middleware, and route @middleware."
+        },
+        sections: [
+            {
+                id: "onion-diagram",
+                heading: "How the onion pipeline executes",
+                body: "Every request enters from the outermost ring toward the route handler and unwinds back out through interceptors and global @after.",
+                widget: "diagram",
+                diagramId: "onion",
+                caption: "Figure 2: Middleware runs on ingress (outer ring); Interceptors wrap the handler with symmetric before() / after() / onError() hooks."
+            },
+            {
+                id: "named-middleware",
+                heading: "Registering reusable @middleware guards",
+                body: "Define a function with @middleware(\"name\") once and attach it to any route or @route.group. Calling c.abort() stops downstream stages immediately while letting global @after log the 401/403/429 status.",
+                codeTitle: "src/middleware_auth.up",
+                codeLang: "up",
+                simPreset: "admin_audit",
+                code: `import time
+import Context from uplift.app.context
+
+@middleware("timing")
+func recordStart(c: Context) -> nil {
+    c.setLocal("started_us", str(time.nowUs()))
+}
+
+@middleware("api_key")
+func requireApiKey(c: Context) -> nil {
+    key = c.header("x-api-key")
+    if key == "" {
+        c.abortProblem(401, "Unauthorized", "Provide a valid X-Api-Key header")
+        return
+    }
+    c.setLocal("caller", key)
+}
+
+@get("/api/v1/reports")
+@middleware("timing")
+@middleware("api_key")
+func getReports(c: Context) -> nil {
+    c.json("{\\"caller\\":\\"" + c.local("caller", "") + "\\",\\"reports\\":3}")
+}`,
+                httpExample: {
+                    title: "Short-circuit 401 when X-Api-Key is missing",
+                    curl: "curl -i http://127.0.0.1:8080/api/v1/reports",
+                    status: "HTTP/1.1 401 Unauthorized",
+                    headers: [
+                        "Content-Type: application/problem+json",
+                        "X-Request-Id: req_01j9uplift"
+                    ],
+                    body: "{\n  \"type\": \"about:blank\",\n  \"title\": \"Unauthorized\",\n  \"status\": 401,\n  \"detail\": \"Provide a valid X-Api-Key header\"\n}"
+                }
+            },
+            {
+                id: "middleware-live-sim",
+                heading: "Trace middleware short-circuiting live",
+                body: "Switch between Valid JWT, Missing JWT (401 short-circuit), and 429 Rate Limit, then inspect the Pipeline Trace tab to see exactly which stages executed vs were skipped.",
+                widget: "inline-sim",
+                simConfig: {
+                    id: "mw-live",
+                    title: "Live Middleware Short-Circuit Tracer",
+                    playgroundPreset: "admin_audit",
+                    cases: [
+                        { label: "Valid JWT (200)", method: "GET", path: "/api/admin/audit", authMode: "valid", envelopeEnabled: true, rateLimitExceeded: false },
+                        { label: "Missing JWT (401)", method: "GET", path: "/api/admin/audit", authMode: "missing", envelopeEnabled: true, rateLimitExceeded: false },
+                        { label: "Expired JWT (401)", method: "GET", path: "/api/admin/audit", authMode: "expired", envelopeEnabled: true, rateLimitExceeded: false },
+                        { label: "Rate Limited (429)", method: "GET", path: "/api/admin/audit", authMode: "valid", envelopeEnabled: true, rateLimitExceeded: true }
+                    ]
+                }
+            }
+        ],
+        comparison: {
+            intro: "Middleware models compared:",
+            rows: [
+                { framework: "Express (Node.js)", equivalent: "(req, res, next) => { ... next() }", tradeOff: "Forgetting to call next() hangs Express requests forever. uplift advances automatically unless you explicitly call c.abort()." },
+                { framework: "FastAPI (Python)", equivalent: "Depends(verify_token) + BaseHTTPMiddleware", tradeOff: "uplift's named @middleware works like FastAPI dependencies without async generator overhead." },
+                { framework: "Hono / Gin", equivalent: "app.use('/api/*', mw)", tradeOff: "uplift supports both decorator-scoped @middleware(\"name\") and low-level MiddlewarePipeline chaining." }
+            ]
+        },
+        pitfalls: [
+            { title: "Middleware order matters: rate-limit before expensive auth", detail: "Place cheap guards (CORS, rate limiting, body limits) ahead of crypto-heavy JWT or database session lookups so abusive traffic is shed in microseconds." },
+            { title: "Use @interceptor instead of @middleware for post-handler mutation", detail: "Middleware runs on ingress only. Whenever you need to transform a handler's response body or catch handler errors, use @interceptor." }
+        ],
+        related: ["interceptors", "context", "cors-security-headers", "route-groups"]
+    },
+    {
+        slug: "interceptors",
+        group: "Core HTTP & Routing",
+        title: "Interceptors & Hooks",
+        subtitle: "Symmetric before(), reverse-onion after(), and onError() recovery",
+        description: "Wrap route handlers symmetrically with @interceptor classes to enforce response envelopes, inject latency headers, and convert handler faults into structured HTTP responses.",
+        editUrl: "https://github.com/KennethanCeyer/uplift/edit/main/docs/guides/mvc_and_openapi.md",
+        mentalModel: {
+            stages: ["interceptor", "handler", "response"],
+            summary: "Interceptors execute before() top-to-bottom entering the handler, then unwind in reverse order: after() when the handler succeeds, or onError() when c.setError() was triggered."
+        },
+        sections: [
+            {
+                id: "interceptor-class",
+                heading: "Implementing before(), after(), and onError()",
+                body: "Declare a class with @interceptor(\"name\") and implement any combination of before(c), after(c), and onError(c). Attach it to groups or routes with @intercept(\"name\").",
+                codeTitle: "src/envelope_interceptor.up",
+                codeLang: "up",
+                simPreset: "pay_error",
+                code: `import Context from uplift.app.context
+
+@interceptor("envelope")
+class ResponseEnvelope {
+    func before(c: Context) -> nil {
+        c.setHeader("X-Request-Handled", "uplift")
+    }
+
+    func after(c: Context) -> nil {
+        if !c.written && !c.aborted && c.statusCode() >= 200 && c.statusCode() < 300 {
+            c.json("{\\"ok\\":true,\\"data\\":" + c.responseBody() + "}")
+        }
+    }
+
+    func onError(c: Context) -> nil {
+        err = c.error()
+        c.clearError().status(502).json("{\\"ok\\":false,\\"error\\":\\"" + err + "\\"}")
+    }
+}
+
+@post("/api/pay")
+@intercept("envelope")
+func chargePayment(c: Context) -> nil {
+    c.setError("gateway_timeout")
+}`,
+                httpExample: {
+                    title: "Handler calls c.setError -> onError() recovers cleanly with 502",
+                    curl: "curl -i -X POST http://127.0.0.1:8080/api/pay \\\n  -H \"Content-Type: application/json\" \\\n  -d '{\"orderId\":\"ord_8042\",\"amountCents\":4900}'",
+                    status: "HTTP/1.1 502 Bad Gateway",
+                    headers: [
+                        "Content-Type: application/json; charset=utf-8",
+                        "X-Request-Handled: uplift",
+                        "X-Error-Recovered: true"
+                    ],
+                    body: "{\n  \"ok\": false,\n  \"error\": \"gateway_timeout\"\n}"
+                }
+            },
+            {
+                id: "interceptor-live-sim",
+                heading: "Watch reverse-onion error recovery live",
+                body: "Compare a payment timeout (triggering @intercept.error) against a clean capture (triggering @intercept.after). Open the Pipeline Trace tab to see how after() is skipped and onError() takes over.",
+                widget: "inline-sim",
+                simConfig: {
+                    id: "intercept-live",
+                    title: "Live Interceptor Unwind & Recovery Simulator",
+                    playgroundPreset: "pay_error",
+                    cases: [
+                        { label: "Gateway Timeout (502 Recovery)", method: "POST", path: "/api/pay", authMode: "valid", envelopeEnabled: true, body: "{\n  \"orderId\": \"ord_8042\",\n  \"amountCents\": 4900,\n  \"simulateError\": \"gateway_timeout\"\n}" },
+                        { label: "Clean Capture (200 Envelope)", method: "POST", path: "/api/pay", authMode: "valid", envelopeEnabled: true, body: "{\n  \"orderId\": \"ord_8042\",\n  \"amountCents\": 4900,\n  \"simulateError\": \"none\"\n}" }
+                    ]
+                }
+            }
+        ],
+        comparison: {
+            intro: "How @interceptor maps to other frameworks:",
+            rows: [
+                { framework: "NestJS (TypeScript)", equivalent: "@UseInterceptors(TransformInterceptor)", tradeOff: "Same clean before/after/error separation without RxJS Observable allocation overhead." },
+                { framework: "Express (Node.js)", equivalent: "4-arg error middleware (err, req, res, next)", tradeOff: "Express cannot cleanly wrap response bodies without monkey-patching res.json; uplift interceptors inspect c.responseBody() natively." },
+                { framework: "Axum (Rust)", equivalent: "tower::Service map_response / HandleErrorLayer", tradeOff: "Tower requires complex associated future types; uplift interceptors are plain synchronous methods." }
+            ]
+        },
+        pitfalls: [
+            { title: "Always check !c.written before rewriting the body", detail: "Streaming handlers (SSE, sendfile, WebSockets) mark Context as already written to the socket; skipping them in after() avoids corrupting streams." },
+            { title: "Call c.clearError() when recovering in onError()", detail: "If you handle the error and write a recovery response, call c.clearError() so outer interceptors do not overwrite your response." }
+        ],
+        related: ["middleware", "error-handling", "context", "observability"]
+    }
+]

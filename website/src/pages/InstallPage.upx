@@ -99,7 +99,7 @@ curl -s http://127.0.0.1:8080/api/tasks/42`}
             />
 
             <div className="note-box">
-                <strong>HTTPS / TLS:</strong> Place <code>uplift</code> behind nginx, Caddy, or Envoy in production. See the <a href="/docs/deployment-cli" className="inline-link" onClick={(e) => go(e, "/docs/deployment-cli")}>CLI & Deployment guide</a> for reverse proxy configs.
+                <strong>HTTPS / TLS:</strong> Place <code>uplift</code> behind nginx, Caddy, or Envoy in production, or terminate TLS 1.3 directly. See the <a href="/docs/deployment" className="inline-link" onClick={(e) => go(e, "/docs/deployment")}>Deployment & Production Tuning guide</a> for reverse proxy configs.
             </div>
 
             <div className="btn-row" style={{ marginTop: "28px" }}>

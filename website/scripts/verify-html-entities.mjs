@@ -23,6 +23,9 @@ const LITERAL_ENTITY_RE =
   /&(?:amp|lt|gt|quot|apos|nbsp|mdash|ndash|hellip|copy|reg|trade|laquo|raquo|bull|middot|times|divide|rarr|larr|#[0-9]{1,6}|#x[0-9a-fA-F]{1,6});/g;
 const DOUBLE_ESCAPED_RE =
   /&amp;(?:amp|lt|gt|quot|apos|nbsp|mdash|ndash|hellip|copy|reg|trade|#[0-9]{1,6}|#x[0-9a-fA-F]{1,6});/g;
+// Legitimate HTML escaper idioms inside third-party bundled vendor libraries (e.g. @kennethanceyer/termrec-player)
+const VENDOR_ESCAPER_LINE_RE =
+  /(?:ch\s*===\s*["']&["']|ch\s*===\s*["']<["']|ch\s*===\s*["']>["']|ch\s*===\s*'\"'|ch\s*===\s*"'")\)\s*out\s*\+=\s*["']&(?:amp|lt|gt|quot|#39);["'];/g;
 
 function walk(dir, ext) {
   const out = [];
@@ -77,7 +80,10 @@ export function verifyHtmlEntities({ requireDist = true } = {}) {
     }
     for (const file of jsFiles) {
       const rel = path.relative(websiteDir, file);
-      const content = fs.readFileSync(file, "utf8");
+      const rawContent = fs.readFileSync(file, "utf8");
+      const content = rel.startsWith("dist/assets")
+        ? rawContent.replace(VENDOR_ESCAPER_LINE_RE, "")
+        : rawContent;
       for (const m of content.matchAll(LITERAL_ENTITY_RE)) {
         errors.push(`Bundled JS entity ${m[0]} in ${rel}: "${snippet(content, m.index)}"`);
       }

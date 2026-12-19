@@ -1,8 +1,12 @@
 import { useEffect, useState } from 'react'
 import { HeadingAnchor, scrollToCurrentHash, scrollToElementById } from 'wrapup'
 import { DOC_CHAPTERS, DOC_GROUPS, findDocChapter } from '../data/docs.upx'
-import { CodeBlock } from '../components/CodeBlock.upx'
+import { getCastById } from '../data/casts.upx'
+import { CodeBlock, highlightCode } from '../components/CodeBlock.upx'
 import { OpenApiPreview } from '../components/OpenApiPreview.upx'
+import { InlinePipelineRunner } from '../components/InlinePipelineRunner.upx'
+import { TermrecCastPlayer } from '../components/TermrecCastPlayer.upx'
+import { DocDiagram, LifecycleStrip } from '../components/DocDiagram.upx'
 
 func renderInline(text) {
     if !text { return null }
@@ -39,14 +43,98 @@ func renderInline(text) {
     return parts
 }
 
+func httpStatusTone(statusLine) {
+    const s = String(statusLine || "")
+    if s.indexOf(" 2") >= 0 || s.indexOf(" 101") >= 0 { return "doc-http-status is-ok" }
+    if s.indexOf(" 3") >= 0 { return "doc-http-status is-info" }
+    if s.indexOf(" 4") >= 0 { return "doc-http-status is-warn" }
+    return "doc-http-status is-err"
+}
+
+func HttpExampleCard({ ex }) {
+    const [copiedCurl, setCopiedCurl] = useState(false)
+    if !ex { return null }
+
+    const copyCurl = () => {
+        if typeof navigator !== "undefined" && navigator.clipboard {
+            navigator.clipboard.writeText(ex.curl || "").catch(() => {})
+        }
+        setCopiedCurl(true)
+        setTimeout(() => setCopiedCurl(false), 1500)
+    }
+
+    const bodyLang = (ex.body || "").trim().startsWith("{") || (ex.body || "").trim().startsWith("[") ? "json" : "bash"
+
+    return <div className="doc-http-card">
+        <div className="doc-http-head">
+            <span className="doc-http-label">
+                <i className="ri-terminal-box-line" aria-hidden="true" />
+                <span>{ex.title || "Real HTTP Request & Response"}</span>
+            </span>
+            <span className={httpStatusTone(ex.status) + " tnum"}>{ex.status}</span>
+        </div>
+
+        <div className="doc-http-req">
+            <div className="doc-http-subbar">
+                <span className="doc-http-subtag">REQUEST (cURL)</span>
+                <button type="button" className="code-action-btn" onClick={copyCurl} aria-label="Copy curl command">
+                    <i className={copiedCurl ? "ri-check-line" : "ri-file-copy-line"} aria-hidden="true" />
+                    <span>{copiedCurl ? "Copied" : "Copy cURL"}</span>
+                </button>
+            </div>
+            <pre className="doc-http-pre"><code>{highlightCode(ex.curl, "bash")}</code></pre>
+        </div>
+
+        <div className="doc-http-res">
+            <div className="doc-http-subbar">
+                <span className="doc-http-subtag">HTTP RESPONSE</span>
+            </div>
+            {ex.headers && ex.headers.length > 0 && <div className="doc-http-hdrs">
+                <div className="doc-http-hdr-status tnum">{ex.status}</div>
+                {ex.headers.map((h, idx) => <div key={idx} className="doc-http-hdr-line tnum">{h}</div>)}
+            </div>}
+            {ex.body && <pre className="doc-http-pre"><code>{highlightCode(ex.body, bodyLang)}</code></pre>}
+        </div>
+    </div>
+}
+
+func DocFigure({ fig }) {
+    if !fig { return null }
+    return <figure className="doc-figure">
+        <div className="doc-figure-frame">
+            <img src={fig.lightSrc} alt={fig.alt} className="doc-figure-img doc-img-light" />
+            <img src={fig.darkSrc || fig.lightSrc} alt={fig.alt} className="doc-figure-img doc-img-dark" />
+        </div>
+        {fig.caption && <figcaption className="doc-fig-cap">{fig.caption}</figcaption>}
+    </figure>
+}
+
 export func DocsPage({ slug, navigate, openPlaygroundWith }) {
     const [query, setQuery] = useState("")
     const [mobileChaptersOpen, setMobileChaptersOpen] = useState(false)
     const chapter = findDocChapter(slug || "quickstart")
-    const [activeSectionId, setActiveSectionId] = useState(chapter.sections.length > 0 ? chapter.sections[0].id : "")
+
+    const tocItems = []
+    if chapter.mentalModel {
+        tocItems.push({ id: "mental-model", label: "Lifecycle Mental Model" })
+    }
+    for (let i = 0; i < chapter.sections.length; i = i + 1) {
+        tocItems.push({ id: chapter.sections[i].id, label: chapter.sections[i].heading })
+    }
+    if chapter.comparison {
+        tocItems.push({ id: "comparison", label: "Framework Comparison" })
+    }
+    if chapter.pitfalls && chapter.pitfalls.length > 0 {
+        tocItems.push({ id: "pitfalls", label: "Production Gotchas" })
+    }
+    if chapter.related && chapter.related.length > 0 {
+        tocItems.push({ id: "related-guides", label: "Related Guides" })
+    }
+
+    const [activeSectionId, setActiveSectionId] = useState(tocItems.length > 0 ? tocItems[0].id : "")
 
     useEffect(() => {
-        const firstId = chapter.sections.length > 0 ? chapter.sections[0].id : ""
+        const firstId = tocItems.length > 0 ? tocItems[0].id : ""
         if typeof window === "undefined" {
             setActiveSectionId(firstId)
             return
@@ -60,12 +148,12 @@ export func DocsPage({ slug, navigate, openPlaygroundWith }) {
         }
         const onScroll = () => {
             let current = firstId
-            for (let i = 0; i < chapter.sections.length; i = i + 1) {
-                const el = document.getElementById(chapter.sections[i].id)
+            for (let i = 0; i < tocItems.length; i = i + 1) {
+                const el = document.getElementById(tocItems[i].id)
                 if el {
                     const top = el.getBoundingClientRect().top
                     if top <= 140 {
-                        current = chapter.sections[i].id
+                        current = tocItems[i].id
                     }
                 }
             }
@@ -81,6 +169,7 @@ export func DocsPage({ slug, navigate, openPlaygroundWith }) {
         if ch.title.toLowerCase().indexOf(q) >= 0 { return true }
         if (ch.subtitle || "").toLowerCase().indexOf(q) >= 0 { return true }
         if ch.description.toLowerCase().indexOf(q) >= 0 { return true }
+        if ch.group.toLowerCase().indexOf(q) >= 0 { return true }
         for (let i = 0; i < ch.sections.length; i = i + 1) {
             if ch.sections[i].heading.toLowerCase().indexOf(q) >= 0 { return true }
         }
@@ -96,6 +185,19 @@ export func DocsPage({ slug, navigate, openPlaygroundWith }) {
     }
     const prevCh = curIdx > 0 ? DOC_CHAPTERS[curIdx - 1] : null
     const nextCh = curIdx + 1 < DOC_CHAPTERS.length ? DOC_CHAPTERS[curIdx + 1] : null
+
+    const relatedChapters = []
+    if chapter.related {
+        for (let i = 0; i < chapter.related.length; i = i + 1) {
+            const relSlug = chapter.related[i]
+            for (let j = 0; j < DOC_CHAPTERS.length; j = j + 1) {
+                if DOC_CHAPTERS[j].slug === relSlug && relSlug !== chapter.slug {
+                    relatedChapters.push(DOC_CHAPTERS[j])
+                    break
+                }
+            }
+        }
+    }
 
     const goDoc = (targetSlug) => {
         setMobileChaptersOpen(false)
@@ -118,7 +220,7 @@ export func DocsPage({ slug, navigate, openPlaygroundWith }) {
                     <span>{chapter.title}</span>
                 </span>
                 <span className="docs-mobile-toggle-right">
-                    <span>Chapters</span>
+                    <span>Chapters ({DOC_CHAPTERS.length})</span>
                     <i className={mobileChaptersOpen ? "ri-arrow-up-s-line" : "ri-arrow-down-s-line"} aria-hidden="true" />
                 </span>
             </button>
@@ -147,12 +249,16 @@ export func DocsPage({ slug, navigate, openPlaygroundWith }) {
                 <input
                     type="search"
                     className="docs-search-input"
-                    placeholder="Filter guides..."
+                    placeholder={"Filter " + DOC_CHAPTERS.length + " guides..."}
                     value={query}
                     onChange={(e) => setQuery(e.target.value)}
                     aria-label="Filter documentation guides"
                 />
             </div>
+
+            {q !== "" && <p className="docs-filter-count tnum">
+                {filtered.length} / {DOC_CHAPTERS.length} matching guides
+            </p>}
 
             {DOC_GROUPS.map((grp) => {
                 const items = filtered.filter((c) => c.group === grp)
@@ -170,6 +276,8 @@ export func DocsPage({ slug, navigate, openPlaygroundWith }) {
                 </div>
             })}
 
+            {filtered.length === 0 && <p className="docs-filter-empty">No guides match "{query}".</p>}
+
             <div className="docs-sidebar-foot">
                 <button type="button" className="docs-nav-btn" onClick={() => navigate("/reference")}>
                     <i className="ri-code-s-slash-line" style={{ marginRight: "8px" }} aria-hidden="true" />
@@ -183,62 +291,147 @@ export func DocsPage({ slug, navigate, openPlaygroundWith }) {
         </aside>
 
         <article className="docs-article">
-            <p className="section-eyebrow">{chapter.group}</p>
+            <div className="docs-article-meta">
+                <p className="section-eyebrow">{chapter.group}</p>
+                <span className="docs-chapter-index tnum">Guide {curIdx + 1} of {DOC_CHAPTERS.length}</span>
+            </div>
             <h1>{chapter.title}</h1>
             <p className="docs-lead">{renderInline(chapter.description)}</p>
 
-            {chapter.sections.map((sec) => <section key={sec.id} className="docs-section">
-                <HeadingAnchor id={sec.id} as="h2" title={sec.heading}>{sec.heading}</HeadingAnchor>
-                {sec.body && <p>{renderInline(sec.body)}</p>}
+            {chapter.mentalModel && <LifecycleStrip
+                activeStages={chapter.mentalModel.stages}
+                summary={chapter.mentalModel.summary}
+            />}
 
-                {sec.steps && <ol className="docs-steps">
-                    {sec.steps.map((st, sIdx) => <li key={sIdx} className="docs-step-item">
-                        <span className="docs-step-num tnum">{sIdx + 1}</span>
-                        <div className="docs-step-body">
-                            <strong>{st.title}</strong>
-                            <p>{renderInline(st.text)}</p>
-                        </div>
-                    </li>)}
-                </ol>}
+            {chapter.sections.map((sec) => {
+                const castObj = sec.widget === "cast" ? getCastById(sec.castId || "session") : null
+                return <section key={sec.id} className="docs-section">
+                    <HeadingAnchor id={sec.id} as="h2" title={sec.heading}>{sec.heading}</HeadingAnchor>
+                    {sec.body && <p>{renderInline(sec.body)}</p>}
 
-                {sec.bullets && <ul className="docs-list">
-                    {sec.bullets.map((b, bIdx) => <li key={bIdx}>{renderInline(b)}</li>)}
-                </ul>}
+                    {sec.steps && <ol className="docs-steps">
+                        {sec.steps.map((st, sIdx) => <li key={sIdx} className="docs-step-item">
+                            <span className="docs-step-num tnum">{sIdx + 1}</span>
+                            <div className="docs-step-body">
+                                <strong>{st.title}</strong>
+                                <p>{renderInline(st.text)}</p>
+                            </div>
+                        </li>)}
+                    </ol>}
 
-                {sec.widget === "openapi-preview" && <div style={{ margin: "20px 0 24px 0" }}>
-                    <OpenApiPreview compact={true} />
-                </div>}
+                    {sec.bullets && <ul className="docs-list">
+                        {sec.bullets.map((b, bIdx) => <li key={bIdx}>{renderInline(b)}</li>)}
+                    </ul>}
 
-                {sec.code && <CodeBlock
-                    title={sec.codeTitle}
-                    lang={sec.codeLang || "up"}
-                    code={sec.code}
-                    actionLabel={sec.simPreset ? "Try in Playground" : undefined}
-                    onAction={sec.simPreset ? () => openPlaygroundWith(sec.simPreset, "pipeline") : undefined}
-                />}
+                    {sec.widget === "diagram" && <DocDiagram id={sec.diagramId} caption={sec.caption} />}
 
-                {sec.note && <div className="docs-note">
-                    <i className="ri-information-line" aria-hidden="true" />
-                    <div>{renderInline(sec.note)}</div>
-                </div>}
+                    {sec.widget === "cast" && castObj && <div className="doc-cast-wrap">
+                        <TermrecCastPlayer
+                            cast={castObj.cast}
+                            title={castObj.title}
+                            cols={castObj.cols}
+                            rows={castObj.rows}
+                            autoplay={false}
+                            loop={false}
+                        />
+                    </div>}
 
-                {sec.table && <div style={{ overflowX: "auto" }}>
-                    <table className="docs-table">
+                    {sec.widget === "openapi-preview" && <div style={{ margin: "20px 0 24px 0" }}>
+                        <OpenApiPreview compact={true} />
+                    </div>}
+
+                    {sec.widget === "inline-sim" && <InlinePipelineRunner
+                        config={sec.simConfig}
+                        openPlaygroundWith={openPlaygroundWith}
+                    />}
+
+                    {sec.figure && <DocFigure fig={sec.figure} />}
+
+                    {sec.code && <CodeBlock
+                        title={sec.codeTitle}
+                        lang={sec.codeLang || "up"}
+                        code={sec.code}
+                        actionLabel={sec.simPreset ? "Try in Playground" : undefined}
+                        onAction={sec.simPreset ? () => openPlaygroundWith(sec.simPreset, "pipeline") : undefined}
+                    />}
+
+                    {sec.httpExample && <HttpExampleCard ex={sec.httpExample} />}
+
+                    {sec.note && <div className="docs-note">
+                        <i className="ri-information-line" aria-hidden="true" />
+                        <div>{renderInline(sec.note)}</div>
+                    </div>}
+
+                    {sec.table && <div style={{ overflowX: "auto" }}>
+                        <table className="docs-table">
+                            <thead>
+                                <tr>
+                                    {sec.table.headers.map((h) => <th key={h}>{h}</th>)}
+                                </tr>
+                            </thead>
+                            <tbody>
+                                {sec.table.rows.map((r, rIdx) => <tr key={rIdx}>
+                                    {r.map((cell, cIdx) => <td key={cIdx}>
+                                        {cIdx === 0 ? <code className="inline-code">{cell}</code> : renderInline(cell)}
+                                    </td>)}
+                                </tr>)}
+                            </tbody>
+                        </table>
+                    </div>}
+                </section>
+            })}
+
+            {chapter.comparison && <section className="docs-section">
+                <HeadingAnchor id="comparison" as="h2" title="Framework Comparison">Coming from Express, FastAPI, Axum, or Gin?</HeadingAnchor>
+                {chapter.comparison.intro && <p>{renderInline(chapter.comparison.intro)}</p>}
+                <div style={{ overflowX: "auto" }}>
+                    <table className="docs-table docs-compare-table">
                         <thead>
                             <tr>
-                                {sec.table.headers.map((h) => <th key={h}>{h}</th>)}
+                                <th>Framework</th>
+                                <th>Closest Equivalent</th>
+                                <th>Design Trade-Off in uplift</th>
                             </tr>
                         </thead>
                         <tbody>
-                            {sec.table.rows.map((r, rIdx) => <tr key={rIdx}>
-                                {r.map((cell, cIdx) => <td key={cIdx}>
-                                    {cIdx === 0 ? <code className="inline-code">{cell}</code> : renderInline(cell)}
-                                </td>)}
+                            {chapter.comparison.rows.map((row, idx) => <tr key={idx}>
+                                <td><strong>{row.framework}</strong></td>
+                                <td><code className="inline-code">{row.equivalent}</code></td>
+                                <td>{renderInline(row.tradeOff)}</td>
                             </tr>)}
                         </tbody>
                     </table>
-                </div>}
-            </section>)}
+                </div>
+            </section>}
+
+            {chapter.pitfalls && chapter.pitfalls.length > 0 && <section className="docs-section">
+                <HeadingAnchor id="pitfalls" as="h2" title="Production Gotchas">Production Gotchas & Best Practices</HeadingAnchor>
+                <div className="doc-pitfalls">
+                    {chapter.pitfalls.map((pf, idx) => <div key={idx} className="doc-pitfall-card">
+                        <div className="doc-pitfall-head">
+                            <i className="ri-alert-line" aria-hidden="true" />
+                            <strong>{pf.title}</strong>
+                        </div>
+                        <p>{renderInline(pf.detail)}</p>
+                    </div>)}
+                </div>
+            </section>}
+
+            {relatedChapters.length > 0 && <section className="docs-section">
+                <HeadingAnchor id="related-guides" as="h2" title="Related Guides">Related Guides</HeadingAnchor>
+                <div className="doc-related-grid">
+                    {relatedChapters.map((rel) => <button
+                        key={rel.slug}
+                        type="button"
+                        className="doc-related-card"
+                        onClick={() => goDoc(rel.slug)}
+                    >
+                        <span className="doc-related-group">{rel.group}</span>
+                        <span className="doc-related-title">{rel.title}</span>
+                        <span className="doc-related-sub">{rel.subtitle}</span>
+                    </button>)}
+                </div>
+            </section>}
 
             <div className="docs-contrib-bar">
                 <a href={editUrl} className="docs-contrib-link" target="_blank" rel="noopener noreferrer">
@@ -267,20 +460,20 @@ export func DocsPage({ slug, navigate, openPlaygroundWith }) {
 
         <aside className="docs-toc" aria-label="On this page">
             <p className="docs-toc-title">On this page</p>
-            {chapter.sections.map((sec) => <a
-                key={sec.id}
-                href={"#" + sec.id}
-                className={activeSectionId === sec.id ? "docs-toc-link is-active" : "docs-toc-link"}
+            {tocItems.map((item) => <a
+                key={item.id}
+                href={"#" + item.id}
+                className={activeSectionId === item.id ? "docs-toc-link is-active" : "docs-toc-link"}
                 onClick={(e) => {
                     e.preventDefault()
-                    setActiveSectionId(sec.id)
+                    setActiveSectionId(item.id)
                     if typeof window !== "undefined" {
-                        if window.history && window.history.pushState { window.history.pushState(null, "", "#" + sec.id) }
-                        scrollToElementById(sec.id, 88)
+                        if window.history && window.history.pushState { window.history.pushState(null, "", "#" + item.id) }
+                        scrollToElementById(item.id, 88)
                     }
                 }}
             >
-                {sec.heading}
+                {item.label}
             </a>)}
             <a href={editUrl} className="docs-toc-edit" target="_blank" rel="noopener noreferrer">
                 <i className="ri-edit-line" aria-hidden="true" />

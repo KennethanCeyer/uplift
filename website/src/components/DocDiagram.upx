@@ -1,0 +1,132 @@
+const LIFECYCLE_STAGES = [
+    { id: "socket", label: "Socket / TLS" },
+    { id: "parser", label: "Parser / Limits" },
+    { id: "routing", label: "Radix Router" },
+    { id: "middleware", label: "@middleware" },
+    { id: "interceptor", label: "@interceptor" },
+    { id: "handler", label: "Handler / Ctx" },
+    { id: "response", label: "Flush / Wire" }
+]
+
+export func LifecycleStrip({ activeStages, summary }) {
+    const active = activeStages || []
+    return <div className="doc-lifecycle-card" id="mental-model">
+        <div className="doc-lifecycle-head">
+            <span className="doc-lifecycle-badge">
+                <i className="ri-compass-3-line" aria-hidden="true" />
+                <span>REQUEST LIFECYCLE MENTAL MODEL</span>
+            </span>
+        </div>
+        <div className="doc-lifecycle-track" role="list" aria-label="HTTP request lifecycle stages">
+            {LIFECYCLE_STAGES.map((st, idx) => {
+                const isLit = active.indexOf(st.id) >= 0
+                return <div key={st.id} role="listitem" className={isLit ? "doc-lc-node is-active" : "doc-lc-node"}>
+                    <span className="doc-lc-num tnum">0{idx + 1}</span>
+                    <span className="doc-lc-label">{st.label}</span>
+                </div>
+            })}
+        </div>
+        {summary && <p className="doc-lifecycle-summary">{summary}</p>}
+    </div>
+}
+
+export func DocDiagram({ id, caption }) {
+    if id === "workers" {
+        return <figure className="doc-diagram-fig">
+            <svg viewBox="0 0 680 230" className="doc-diagram-svg" role="img" aria-label="Multi-worker SO_REUSEPORT epoll and kqueue architecture">
+                <rect x="12" y="76" width="128" height="74" rx="6" className="diag-box-accent" />
+                <text x="26" y="106" className="diag-title">Kernel Socket</text>
+                <text x="26" y="126" className="diag-sub">SO_REUSEPORT</text>
+                <text x="26" y="141" className="diag-sub">:8080 / :443</text>
+
+                {[0, 1, 2, 3].map((i) => {
+                    const y = 16 + i * 52
+                    return <g key={i}>
+                        <path d={"M 140 113 C 176 113, 180 " + (y + 20) + ", 218 " + (y + 20)} className="diag-line" />
+                        <rect x="218" y={y} width="222" height="40" rx="5" className="diag-box" />
+                        <text x="232" y={y + 18} className="diag-title">Worker {i} (epoll / kqueue)</text>
+                        <text x="232" y={y + 32} className="diag-sub">Local StrSpan + sseScratch</text>
+                        <path d={"M 440 " + (y + 20) + " L 486 " + (y + 20)} className="diag-line" />
+                        <rect x="486" y={y} width="180" height="40" rx="5" className="diag-box-muted" />
+                        <text x="500" y={y + 18} className="diag-title">writev2Fd / sendfile</text>
+                        <text x="500" y={y + 32} className="diag-sub">0 GC pauses, 6.6 MB RSS</text>
+                    </g>
+                })}
+            </svg>
+            {caption && <figcaption className="doc-fig-cap">{caption}</figcaption>}
+        </figure>
+    }
+
+    if id === "onion" {
+        return <figure className="doc-diagram-fig">
+            <svg viewBox="0 0 680 240" className="doc-diagram-svg" role="img" aria-label="Onion middleware and reverse-onion interceptor execution flow">
+                <rect x="14" y="14" width="652" height="212" rx="8" className="diag-box-muted" />
+                <text x="28" y="36" className="diag-sub">Layer 1: Global @before  ---  Ingress  ---  Global @after (always runs, flushes wire bytes)</text>
+
+                <rect x="38" y="48" width="604" height="164" rx="7" className="diag-box" />
+                <text x="52" y="70" className="diag-sub">Layer 2: @middleware (CORS, RateLimit, JWT, CSRF, Schema) -> c.abort(401/403/422/429) short-circuits</text>
+
+                <rect x="64" y="84" width="552" height="114" rx="6" className="diag-box" />
+                <text x="78" y="106" className="diag-sub">Layer 3: @interceptor.before()  -->  Handler  -->  @interceptor.after() OR @interceptor.onError()</text>
+
+                <rect x="150" y="122" width="380" height="58" rx="6" className="diag-box-accent" />
+                <text x="242" y="148" className="diag-title">Route Handler (c: Context)</text>
+                <text x="190" y="166" className="diag-sub">c.json(...) | c.problem(...) | c.setError("upstream_timeout")</text>
+            </svg>
+            {caption && <figcaption className="doc-fig-cap">{caption}</figcaption>}
+        </figure>
+    }
+
+    if id === "http2" {
+        return <figure className="doc-diagram-fig">
+            <svg viewBox="0 0 680 220" className="doc-diagram-svg" role="img" aria-label="HTTP/2 multiplexed streams with HPACK dynamic table and flow control">
+                <rect x="14" y="20" width="160" height="180" rx="6" className="diag-box-accent" />
+                <text x="28" y="54" className="diag-title">Single TCP / TLS</text>
+                <text x="28" y="74" className="diag-sub">ALPN: h2</text>
+                <text x="28" y="106" className="diag-sub">HPACK Dynamic Table</text>
+                <text x="28" y="124" className="diag-sub">4096 B FIFO Eviction</text>
+                <text x="28" y="156" className="diag-sub">Conn Send Window</text>
+                <text x="28" y="174" className="diag-sub">WINDOW_UPDATE</text>
+
+                {[
+                    { sid: "Stream #1", desc: "HEADERS + DATA (chunked <= 16 KiB)", y: 20 },
+                    { sid: "Stream #3", desc: "HEADERS + CONTINUATION + END_HEADERS", y: 82 },
+                    { sid: "Stream #5", desc: "Flow-Paused -> resumed on WINDOW_UPDATE", y: 144 }
+                ].map((row) => <g key={row.sid}>
+                    <path d={"M 174 " + (row.y + 28) + " L 236 " + (row.y + 28)} className="diag-line" />
+                    <rect x="236" y={row.y} width="430" height="56" rx="6" className="diag-box" />
+                    <text x="252" y={row.y + 24} className="diag-title">{row.sid}</text>
+                    <text x="252" y={row.y + 42} className="diag-sub">{row.desc}</text>
+                </g>)}
+            </svg>
+            {caption && <figcaption className="doc-fig-cap">{caption}</figcaption>}
+        </figure>
+    }
+
+    return <figure className="doc-diagram-fig">
+        <svg viewBox="0 0 680 190" className="doc-diagram-svg" role="img" aria-label="HTTP Range 206 zero-copy sendfile pipeline">
+            <rect x="14" y="40" width="180" height="106" rx="6" className="diag-box" />
+            <text x="28" y="68" className="diag-title">Client / Safari</text>
+            <text x="28" y="90" className="diag-sub">GET /media/clip.mp4</text>
+            <text x="28" y="108" className="diag-sub">Range: bytes=0-65535</text>
+            <text x="28" y="126" className="diag-sub">If-Range: "etag-v1"</text>
+
+            <path d="M 194 93 L 246 93" className="diag-line" />
+
+            <rect x="246" y="40" width="186" height="106" rx="6" className="diag-box-accent" />
+            <text x="260" y="68" className="diag-title">resolveByteRange()</text>
+            <text x="260" y="90" className="diag-sub">sanitizeStaticPath()</text>
+            <text x="260" y="108" className="diag-sub">Valid -> 206 Partial</text>
+            <text x="260" y="126" className="diag-sub">Out-of-bounds -> 416</text>
+
+            <path d="M 432 93 L 484 93" className="diag-line" />
+
+            <rect x="484" y="40" width="182" height="106" rx="6" className="diag-box" />
+            <text x="498" y="68" className="diag-title">Kernel sendfile(2)</text>
+            <text x="498" y="90" className="diag-sub">0 userspace copies</text>
+            <text x="498" y="108" className="diag-sub">Content-Range: 0-65535</text>
+            <text x="498" y="126" className="diag-sub">Accept-Ranges: bytes</text>
+        </svg>
+        {caption && <figcaption className="doc-fig-cap">{caption}</figcaption>}
+    </figure>
+}
