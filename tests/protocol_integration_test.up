@@ -91,6 +91,16 @@ func readUntilContains(fd: int, needle: str, maxMs: int) -> str {
     return out
 }
 
+func acceptWithRetry(lfd: int, maxMs: int) -> int {
+    deadline = time.nowMs() + maxMs
+    while time.nowMs() < deadline {
+        fd = net.accept(lfd)
+        if fd >= 0 { return fd }
+        time.sleepMs(2)
+    }
+    return -1
+}
+
 test "websocket rfc6455 loopback fragmentation reassembly, interleaved ping/pong, binary nul-safe, close codes, and wshub broadcast" {
     # RFC 6455 known test vector for Sec-WebSocket-Accept
     assert_eq(wsComputeAcceptKey("dGhlIHNhbXBsZSBub25jZQ=="), "s3pPLMBiTxaQ9kYGzzhZRbK+xOo=")
@@ -109,7 +119,7 @@ test "websocket rfc6455 loopback fragmentation reassembly, interleaved ping/pong
     port = net.port(lfd)
     cfd = net.connectTimeout("127.0.0.1", port, 1500)
     assert(cfd >= 0)
-    sfd = net.accept(lfd)
+    sfd = acceptWithRetry(lfd, 1000)
     assert(sfd >= 0)
 
     wsOpt = wsAccept("ws-frag", sfd, "dGhlIHNhbXBsZSBub25jZQ==")
@@ -184,7 +194,8 @@ test "websocket rfc6455 loopback fragmentation reassembly, interleaved ping/pong
 
     # Protocol error: unexpected continuation frame closes with 1002
     c2 = net.connectTimeout("127.0.0.1", port, 1500)
-    s2 = net.accept(lfd)
+    s2 = acceptWithRetry(lfd, 1000)
+    assert(s2 >= 0)
     ws2 = WsConn("ws-err", s2)
     net.setNonBlocking(ws2.fd, true)
     badCont = wsEncodeClientFrame(0, "orphan", true, "ABCD")
@@ -201,9 +212,9 @@ test "websocket rfc6455 loopback fragmentation reassembly, interleaved ping/pong
 
     # Multi-client WsHub room broadcast over 3 concurrent loopback TCP sockets
     hub = WsHub()
-    cA = net.connectTimeout("127.0.0.1", port, 1500); sA = net.accept(lfd)
-    cB = net.connectTimeout("127.0.0.1", port, 1500); sB = net.accept(lfd)
-    cC = net.connectTimeout("127.0.0.1", port, 1500); sC = net.accept(lfd)
+    cA = net.connectTimeout("127.0.0.1", port, 1500); sA = acceptWithRetry(lfd, 1000); assert(sA >= 0)
+    cB = net.connectTimeout("127.0.0.1", port, 1500); sB = acceptWithRetry(lfd, 1000); assert(sB >= 0)
+    cC = net.connectTimeout("127.0.0.1", port, 1500); sC = acceptWithRetry(lfd, 1000); assert(sC >= 0)
     hub.connectFd("alice", sA); hub.join("alice", "chat")
     hub.connectFd("bob", sB); hub.join("bob", "chat")
     hub.connectFd("carol", sC); hub.join("carol", "other")
