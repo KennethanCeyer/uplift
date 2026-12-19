@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import { highlightLine, highlightCode } from 'wrapup'
 import { VERIFIED_UP_VERSION, getVerifiedOutput } from '../data/verifiedOutputs.upx'
 import { runUpliftSnippet } from '../lib/upliftRunner.upx'
+import { trackCodeRun } from '../lib/analytics.upx'
 
 export { highlightLine, highlightCode }
 
@@ -38,14 +39,55 @@ export func CodeBlock({ code, title, lang, runnable, output, snippetId, onRun, a
         const seq = runSeqRef.current + 1
         runSeqRef.current = seq
         setRunning(true)
-        const res = await runUpliftSnippet(code, {
-            snippetId: snippetId,
-            verifiedOutput: resolvedOutput,
-            title: title
-        })
-        if runSeqRef.current !== seq { return }
-        setRunResult(res)
-        setRunning(false)
+        const startedAt = typeof performance !== "undefined" ? performance.now() : Date.now()
+        try {
+            const res = await runUpliftSnippet(code, {
+                snippetId: snippetId,
+                verifiedOutput: resolvedOutput,
+                title: title
+            })
+            if runSeqRef.current !== seq { return }
+            setRunResult(res)
+            setRunning(false)
+            const elapsed = res && typeof res.elapsedMs === "number"
+                ? res.elapsedMs
+                : Math.max(0, (typeof performance !== "undefined" ? performance.now() : Date.now()) - startedAt)
+            trackCodeRun({
+                site: "uplift",
+                surface: "code_block",
+                preset: snippetId || title || resolvedLang || "snippet",
+                modified: false,
+                code: code,
+                ok: !!(res && res.ok),
+                engine: (res && res.engine) || "uplift runtime",
+                elapsedMs: elapsed,
+                error: res && !res.ok ? (res.error || "Execution failed") : "",
+                fallbackReason: res && res.fallbackReason ? res.fallbackReason : "none"
+            })
+        } catch (err) {
+            if runSeqRef.current !== seq { return }
+            const elapsed = Math.max(0, (typeof performance !== "undefined" ? performance.now() : Date.now()) - startedAt)
+            const errMsg = err && err.message ? String(err.message) : String(err || "Execution error")
+            setRunResult({
+                ok: false,
+                output: "",
+                error: errMsg,
+                elapsedMs: Math.round(elapsed * 100) / 100,
+                engine: "uplift runtime"
+            })
+            setRunning(false)
+            trackCodeRun({
+                site: "uplift",
+                surface: "code_block",
+                preset: snippetId || title || resolvedLang || "snippet",
+                modified: false,
+                code: code,
+                ok: false,
+                engine: "uplift runtime",
+                elapsedMs: elapsed,
+                error: errMsg
+            })
+        }
     }
 
     return <div className="code-block">
@@ -61,6 +103,9 @@ export func CodeBlock({ code, title, lang, runnable, output, snippetId, onRun, a
                     onClick={handleRun}
                     disabled={running}
                     aria-label={running ? "Running code snippet" : "Run code snippet"}
+                    data-ga-event="code_run"
+                    data-ga-site="uplift"
+                    data-ga-surface="code_block"
                 >
                     <i className={running ? "ri-loader-4-line" : "ri-play-fill"} aria-hidden="true" />
                     <span>{running ? "Running..." : "Run"}</span>
@@ -142,6 +187,9 @@ export func CodeBlock({ code, title, lang, runnable, output, snippetId, onRun, a
                         onClick={handleRun}
                         disabled={running}
                         aria-label="Run code snippet"
+                        data-ga-event="code_run"
+                        data-ga-site="uplift"
+                        data-ga-surface="code_block"
                     >
                         <i className="ri-play-line" aria-hidden="true" />
                         <span>Run</span>

@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react'
 import { SIM_PRESETS } from '../data/simulator.upx'
 import { getVerifiedOutput } from '../data/verifiedOutputs.upx'
 import { runPipelineSimulation } from '../lib/pipelineSim.upx'
+import { trackCodeRun } from '../lib/analytics.upx'
 import { CodeBlock } from '../components/CodeBlock.upx'
 import { OpenApiPreview } from '../components/OpenApiPreview.upx'
 
@@ -30,14 +31,75 @@ export func PlaygroundPage({ initialPresetId, initialTab }) {
     const [highlightStep, setHighlightStep] = useState(-1)
     const [result, setResult] = useState(() => runPipelineSimulation(startPreset))
 
-    const executeSim = (cfg, animate) => {
-        const next = runPipelineSimulation(cfg)
-        setResult(next)
-        setRunCount((c) => c + 1)
-        if animate {
-            setHighlightStep(0)
-        } else {
+    const executeSim = (cfg, animate, trackUserRun, presetOverride) => {
+        const presetKey = presetOverride || presetId || "custom"
+        const refPreset = findPreset(presetKey)
+        const isModified = refPreset
+            ? (cfg.method !== refPreset.method
+                || cfg.path !== refPreset.path
+                || cfg.authMode !== refPreset.authMode
+                || Boolean(cfg.timingEnabled) !== Boolean(refPreset.timingEnabled)
+                || Boolean(cfg.envelopeEnabled) !== Boolean(refPreset.envelopeEnabled)
+                || Boolean(cfg.rateLimitExceeded) !== Boolean(refPreset.rateLimitExceeded)
+                || (cfg.body || "") !== (refPreset.body || ""))
+            : true
+        const codeLines = cfg && typeof cfg.body === "string" && cfg.body.trim() !== ""
+            ? cfg.body.split("\n").length
+            : 1
+        const startedAt = typeof performance !== "undefined" ? performance.now() : Date.now()
+        try {
+            const next = runPipelineSimulation(cfg)
+            const elapsed = Math.max(0, (typeof performance !== "undefined" ? performance.now() : Date.now()) - startedAt)
+            setResult(next)
+            setRunCount((c) => c + 1)
+            if animate {
+                setHighlightStep(0)
+            } else {
+                setHighlightStep(-1)
+            }
+            if trackUserRun {
+                trackCodeRun({
+                    site: "uplift",
+                    surface: "playground",
+                    preset: presetKey,
+                    modified: isModified,
+                    codeLines: codeLines,
+                    ok: true,
+                    engine: "uplift_pipeline_sim",
+                    elapsedMs: elapsed
+                })
+            }
+        } catch (err) {
+            const elapsed = Math.max(0, (typeof performance !== "undefined" ? performance.now() : Date.now()) - startedAt)
+            const errMsg = err && err.message ? String(err.message) : String(err || "Pipeline simulation error")
+            const errJson = JSON.stringify({ error: "simulation_error", message: errMsg }, null, 2)
+            setResult({
+                statusCode: 500,
+                statusText: "Internal Server Error",
+                totalUs: 0,
+                headers: { "Content-Type": "application/json; charset=utf-8" },
+                bodyJson: errJson,
+                displayBody: errJson,
+                steps: [],
+                matchedRoute: "error",
+                aborted: true,
+                recovered: false
+            })
+            setRunCount((c) => c + 1)
             setHighlightStep(-1)
+            if trackUserRun {
+                trackCodeRun({
+                    site: "uplift",
+                    surface: "playground",
+                    preset: presetKey,
+                    modified: isModified,
+                    codeLines: codeLines,
+                    ok: false,
+                    engine: "uplift_pipeline_sim",
+                    elapsedMs: elapsed,
+                    error: errMsg
+                })
+            }
         }
     }
 
@@ -58,7 +120,7 @@ export func PlaygroundPage({ initialPresetId, initialTab }) {
             setEnvelopeEnabled(p.envelopeEnabled)
             setRateLimitExceeded(p.rateLimitExceeded)
             setBody(p.body)
-            executeSim(p, false)
+            executeSim(p, false, false, p.id)
         }
     }, [initialPresetId])
 
@@ -83,7 +145,7 @@ export func PlaygroundPage({ initialPresetId, initialTab }) {
         setEnvelopeEnabled(p.envelopeEnabled)
         setRateLimitExceeded(p.rateLimitExceeded)
         setBody(p.body)
-        executeSim(p, true)
+        executeSim(p, true, true, p.id)
     }
 
     const handleRun = () => {
@@ -95,7 +157,7 @@ export func PlaygroundPage({ initialPresetId, initialTab }) {
             envelopeEnabled: envelopeEnabled,
             rateLimitExceeded: rateLimitExceeded,
             body: body
-        }, true)
+        }, true, true, presetId)
     }
 
     const cycleAuthMode = () => {
@@ -109,7 +171,7 @@ export func PlaygroundPage({ initialPresetId, initialTab }) {
             envelopeEnabled: envelopeEnabled,
             rateLimitExceeded: rateLimitExceeded,
             body: body
-        }, true)
+        }, true, true, presetId)
     }
 
     const toggleTiming = () => {
@@ -123,7 +185,7 @@ export func PlaygroundPage({ initialPresetId, initialTab }) {
             envelopeEnabled: envelopeEnabled,
             rateLimitExceeded: rateLimitExceeded,
             body: body
-        }, true)
+        }, true, true, presetId)
     }
 
     const toggleEnvelope = () => {
@@ -137,7 +199,7 @@ export func PlaygroundPage({ initialPresetId, initialTab }) {
             envelopeEnabled: next,
             rateLimitExceeded: rateLimitExceeded,
             body: body
-        }, true)
+        }, true, true, presetId)
     }
 
     const toggleRateLimit = () => {
@@ -151,7 +213,7 @@ export func PlaygroundPage({ initialPresetId, initialTab }) {
             envelopeEnabled: envelopeEnabled,
             rateLimitExceeded: next,
             body: body
-        }, true)
+        }, true, true, presetId)
     }
 
     const onKeyDown = (e) => {
@@ -282,6 +344,9 @@ export func PlaygroundPage({ initialPresetId, initialTab }) {
                                 className="btn-primary"
                                 style={{ minHeight: "34px", padding: "0 14px", fontSize: "13px" }}
                                 onClick={handleRun}
+                                data-ga-event="code_run"
+                                data-ga-site="uplift"
+                                data-ga-surface="playground"
                             >
                                 <i className="ri-play-fill" aria-hidden="true" />
                                 <span>Send Request</span>

@@ -6,6 +6,7 @@ import { UpliftScrollShowcase } from '../components/UpliftScrollShowcase.upx'
 import { RequestFlowVisualizer } from '../components/RequestFlowVisualizer.upx'
 import { Accordion } from '../components/Accordion.upx'
 import { getVerifiedOutput } from '../data/verifiedOutputs.upx'
+import { trackCodeRun } from '../lib/analytics.upx'
 
 const ENDPOINTS = [
     {
@@ -243,9 +244,40 @@ export func HomePage({ navigate, openPlaygroundWith, theme }) {
     const fireRequest = () => {
         setSending(true)
         setPaneMode("response")
+        const startedAt = typeof performance !== "undefined" ? performance.now() : Date.now()
+        const isModified = paramVal !== activeEp.defaultParam || (activeEp.id === "auth_me" && !withToken)
         setTimeout(() => {
-            setSending(false)
-            setReqCount((n) => n + 1)
+            try {
+                buildLiveResponse(activeEp, paramVal, withToken, reqCount + 1)
+                const elapsed = Math.max(0, (typeof performance !== "undefined" ? performance.now() : Date.now()) - startedAt)
+                setSending(false)
+                setReqCount((n) => n + 1)
+                trackCodeRun({
+                    site: "uplift",
+                    surface: "hero_workbench",
+                    preset: activeEp.id,
+                    modified: isModified,
+                    code: activeEp.code,
+                    ok: true,
+                    engine: "uplift_pipeline_sim",
+                    elapsedMs: elapsed
+                })
+            } catch (err) {
+                const elapsed = Math.max(0, (typeof performance !== "undefined" ? performance.now() : Date.now()) - startedAt)
+                const errMsg = err && err.message ? String(err.message) : String(err || "Hero workbench error")
+                setSending(false)
+                trackCodeRun({
+                    site: "uplift",
+                    surface: "hero_workbench",
+                    preset: activeEp.id,
+                    modified: isModified,
+                    code: activeEp.code,
+                    ok: false,
+                    engine: "uplift_pipeline_sim",
+                    elapsedMs: elapsed,
+                    error: errMsg
+                })
+            }
         }, 120)
     }
 
@@ -355,7 +387,15 @@ export func HomePage({ navigate, openPlaygroundWith, theme }) {
                                 <i className={withToken ? "ri-lock-unlock-line" : "ri-lock-line"} aria-hidden="true" />
                                 <span>{withToken ? "JWT" : "No JWT"}</span>
                             </button>}
-                            <button type="button" className="hero-wb-send" onClick={fireRequest} disabled={sending}>
+                            <button
+                                type="button"
+                                className="hero-wb-send"
+                                onClick={fireRequest}
+                                disabled={sending}
+                                data-ga-event="code_run"
+                                data-ga-site="uplift"
+                                data-ga-surface="hero_workbench"
+                            >
                                 <i className={sending ? "ri-loader-4-line" : "ri-send-plane-2-line"} aria-hidden="true" />
                                 <span>Send</span>
                             </button>

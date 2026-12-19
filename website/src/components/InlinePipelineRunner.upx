@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react'
 import { runPipelineSimulation } from '../lib/pipelineSim.upx'
+import { trackCodeRun } from '../lib/analytics.upx'
 import { highlightCode } from './CodeBlock.upx'
 
 func buildCurlPreview(cfg) {
@@ -70,7 +71,61 @@ export func InlinePipelineRunner({ config, openPlaygroundWith }) {
     const [viewTab, setViewTab] = useState("response")
     const [announce, setAnnounce] = useState("")
 
-    const applyCase = (idx, list) => {
+    const runSimSafe = (cfg, trackUserRun, isModified) => {
+        const presetKey = (config && config.id) || (config && config.playgroundPreset) || "inline_pipeline"
+        const bodyLines = cfg && typeof cfg.body === "string" && cfg.body.trim() !== ""
+            ? cfg.body.split("\n").length
+            : 1
+        const startedAt = typeof performance !== "undefined" ? performance.now() : Date.now()
+        try {
+            const nextRes = runPipelineSimulation(cfg)
+            const elapsed = Math.max(0, (typeof performance !== "undefined" ? performance.now() : Date.now()) - startedAt)
+            if trackUserRun {
+                trackCodeRun({
+                    site: "uplift",
+                    surface: "inline_runner",
+                    preset: presetKey,
+                    modified: !!isModified,
+                    codeLines: bodyLines,
+                    ok: true,
+                    engine: "uplift_pipeline_sim",
+                    elapsedMs: elapsed
+                })
+            }
+            return nextRes
+        } catch (err) {
+            const elapsed = Math.max(0, (typeof performance !== "undefined" ? performance.now() : Date.now()) - startedAt)
+            const errMsg = err && err.message ? String(err.message) : String(err || "Pipeline simulation error")
+            if trackUserRun {
+                trackCodeRun({
+                    site: "uplift",
+                    surface: "inline_runner",
+                    preset: presetKey,
+                    modified: !!isModified,
+                    codeLines: bodyLines,
+                    ok: false,
+                    engine: "uplift_pipeline_sim",
+                    elapsedMs: elapsed,
+                    error: errMsg
+                })
+            }
+            const errJson = JSON.stringify({ error: "simulation_error", message: errMsg }, null, 2)
+            return {
+                statusCode: 500,
+                statusText: "Internal Server Error",
+                totalUs: 0,
+                headers: { "Content-Type": "application/json; charset=utf-8" },
+                bodyJson: errJson,
+                displayBody: errJson,
+                steps: [],
+                matchedRoute: "error",
+                aborted: true,
+                recovered: false
+            }
+        }
+    }
+
+    const applyCase = (idx, list, trackUserRun) => {
         const c = (list || cases)[idx] || cases[0]
         setActiveCaseIdx(idx)
         setMethod(c.method || "GET")
@@ -82,14 +137,14 @@ export func InlinePipelineRunner({ config, openPlaygroundWith }) {
         setIfNoneMatch(Boolean(c.ifNoneMatch))
         setRangeHeader(c.rangeHeader || "")
         setBody(c.body || "")
-        const nextRes = runPipelineSimulation(c)
+        const nextRes = runSimSafe(c, Boolean(trackUserRun), false)
         setResult(nextRes)
         setRunCount((n) => n + 1)
         setAnnounce("Simulated " + (c.method || "GET") + " " + (c.path || "") + " -> " + nextRes.statusCode + " " + nextRes.statusText)
     }
 
     useEffect(() => {
-        applyCase(0, cases)
+        applyCase(0, cases, false)
     }, [config && config.id])
 
     const currentCfg = {
@@ -107,7 +162,15 @@ export func InlinePipelineRunner({ config, openPlaygroundWith }) {
 
     const executeCurrent = (overrides) => {
         const merged = Object.assign({}, currentCfg, overrides || {})
-        const nextRes = runPipelineSimulation(merged)
+        const baseCase = cases[activeCaseIdx] || cases[0]
+        const isModified = (merged.path !== (baseCase.path || "/api/users/42"))
+            || (merged.body !== (baseCase.body || ""))
+            || (merged.authMode !== (baseCase.authMode || "valid"))
+            || (merged.envelopeEnabled !== (baseCase.envelopeEnabled !== undefined ? baseCase.envelopeEnabled : true))
+            || (Boolean(merged.rateLimitExceeded) !== Boolean(baseCase.rateLimitExceeded))
+            || (Boolean(merged.csrfValid) !== (baseCase.csrfValid !== false))
+            || (Boolean(merged.ifNoneMatch) !== Boolean(baseCase.ifNoneMatch))
+        const nextRes = runSimSafe(merged, true, isModified)
         setResult(nextRes)
         setRunCount((n) => n + 1)
         setAnnounce("Simulated " + merged.method + " " + merged.path + " -> " + nextRes.statusCode + " " + nextRes.statusText)
@@ -144,7 +207,7 @@ export func InlinePipelineRunner({ config, openPlaygroundWith }) {
                 key={c.label + idx}
                 type="button"
                 className={idx === activeCaseIdx ? "inline-sim-case-btn is-active" : "inline-sim-case-btn"}
-                onClick={() => applyCase(idx)}
+                onClick={() => applyCase(idx, null, true)}
             >
                 {c.label}
             </button>)}
@@ -164,6 +227,9 @@ export func InlinePipelineRunner({ config, openPlaygroundWith }) {
                 type="button"
                 className="inline-sim-send"
                 onClick={() => executeCurrent()}
+                data-ga-event="code_run"
+                data-ga-site="uplift"
+                data-ga-surface="inline_runner"
             >
                 <i className="ri-send-plane-2-line" aria-hidden="true" />
                 <span>Send</span>

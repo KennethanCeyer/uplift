@@ -1,5 +1,6 @@
 import { useState } from 'react'
 import { highlightCode } from './CodeBlock.upx'
+import { trackCodeRun } from '../lib/analytics.upx'
 
 const OPENAPI_ENDPOINTS = [
     {
@@ -433,11 +434,51 @@ export func OpenApiPreview({ compact }) {
 
     const sendRequest = () => {
         const bText = bodyMap[activeEp.id] !== undefined ? bodyMap[activeEp.id] : activeEp.defaultBody
-        if activeEp.id === "oauth_token" {
-            setAuthorized(true)
+        const isModified = (bText !== activeEp.defaultBody)
+            || activeEp.params.some((p) => paramMap[p.name] !== undefined && paramMap[p.name] !== p.defaultVal)
+        const bodyLines = bText && bText.trim() !== "" ? bText.split("\n").length : 1
+        const startedAt = typeof performance !== "undefined" ? performance.now() : Date.now()
+        try {
+            if activeEp.id === "oauth_token" {
+                setAuthorized(true)
+            }
+            const nextResp = buildSimulatedResponse(activeEp, paramMap, bText, activeEp.id === "oauth_token" ? true : authorized)
+            const elapsed = Math.max(0, (typeof performance !== "undefined" ? performance.now() : Date.now()) - startedAt)
+            setLastResp(nextResp)
+            setReqCount((n) => n + 1)
+            trackCodeRun({
+                site: "uplift",
+                surface: "openapi_explorer",
+                preset: activeEp.id,
+                modified: isModified,
+                codeLines: bodyLines,
+                ok: true,
+                engine: "uplift_openapi_sim",
+                elapsedMs: elapsed
+            })
+        } catch (err) {
+            const elapsed = Math.max(0, (typeof performance !== "undefined" ? performance.now() : Date.now()) - startedAt)
+            const errMsg = err && err.message ? String(err.message) : String(err || "OpenAPI simulation error")
+            setLastResp({
+                status: 500,
+                statusText: "Internal Server Error",
+                ms: "0.00",
+                headers: { "content-type": "application/json; charset=utf-8" },
+                body: JSON.stringify({ error: "simulation_error", message: errMsg }, null, 2)
+            })
+            setReqCount((n) => n + 1)
+            trackCodeRun({
+                site: "uplift",
+                surface: "openapi_explorer",
+                preset: activeEp.id,
+                modified: isModified,
+                codeLines: bodyLines,
+                ok: false,
+                engine: "uplift_openapi_sim",
+                elapsedMs: elapsed,
+                error: errMsg
+            })
         }
-        setLastResp(buildSimulatedResponse(activeEp, paramMap, bText, activeEp.id === "oauth_token" ? true : authorized))
-        setReqCount((n) => n + 1)
     }
 
     const activeBody = bodyMap[activeEp.id] !== undefined ? bodyMap[activeEp.id] : activeEp.defaultBody
@@ -672,7 +713,14 @@ export func OpenApiPreview({ compact }) {
                     </div>}
 
                     <div className="oapi-action-row">
-                        <button type="button" className="btn-primary oapi-send-btn" onClick={sendRequest}>
+                        <button
+                            type="button"
+                            className="btn-primary oapi-send-btn"
+                            onClick={sendRequest}
+                            data-ga-event="code_run"
+                            data-ga-site="uplift"
+                            data-ga-surface="openapi_explorer"
+                        >
                             <i className="ri-send-plane-fill" aria-hidden="true" />
                             <span>Send Request</span>
                         </button>

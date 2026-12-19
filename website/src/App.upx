@@ -11,6 +11,7 @@ import { PlaygroundPage } from './pages/PlaygroundPage.upx'
 import { InstallPage } from './pages/InstallPage.upx'
 import { DOC_CHAPTERS } from './data/docs.upx'
 import { UPLIFT_REF_MODULES } from './data/reference.upx'
+import { trackPageView } from './lib/analytics.upx'
 
 func normalizePath(p) {
     if !p || p === "" { return "/" }
@@ -136,6 +137,7 @@ export func App({ initialPath }) {
         const meta = getRouteMeta(route)
         document.title = meta.title
         setRouteAnnouncement(meta.title)
+        trackPageView(route, meta)
     }, [route])
 
     const toggleTheme = () => {
