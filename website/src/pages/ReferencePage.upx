@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react'
 import { HeadingAnchor, scrollToCurrentHash, scrollToElementById } from 'wrapup'
 import { REF_GROUPS, UPLIFT_REF_MODULES, findUpliftRefModule } from '../data/reference.upx'
+import { getVerifiedOutput } from '../data/verifiedOutputs.upx'
 import { CodeBlock, highlightCode } from '../components/CodeBlock.upx'
 
 const KIND_FILTERS = ["all", "class", "func"]
@@ -215,8 +216,10 @@ export func ReferencePage({ slug, navigate, openPlaygroundWith }) {
                     title={sym.name + ".up"}
                     lang="up"
                     code={sym.example}
-                    actionLabel={sym.simPreset && openPlaygroundWith ? "Try in Playground" : undefined}
-                    onAction={sym.simPreset && openPlaygroundWith ? () => openPlaygroundWith(sym.simPreset, "pipeline") : undefined}
+                    runnable={true}
+                    snippetId={"REF:" + mod.slug + "#" + sym.name}
+                    output={sym.output || getVerifiedOutput("REF:" + mod.slug + "#" + sym.name)}
+                    onRun={openPlaygroundWith ? () => openPlaygroundWith(sym.simPreset || "users_get", "pipeline") : undefined}
                 />}
             </section>)}
         </article>

@@ -343,7 +343,7 @@ func demoMetricsOutput() -> str {
     m.record("GET", 200, 145)
     m.record("POST", 201, 420)
     line = formatJsonAccessLogLine("GET", "/api/v1/users/42", 200, 145, "127.0.0.1", "req_01j9", 64)
-    return line + "\n" + m.renderPrometheusText()
+    return line + "\\n" + m.renderPrometheusText()
 }`,
                 httpExample: {
                     title: "Prometheus /metrics scrape response",

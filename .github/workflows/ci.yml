@@ -140,3 +140,47 @@ jobs:
           if (-not $Exited -or $Proc.ExitCode -ne 0) {
             throw "uplift test suite failed on Windows (exit $($Proc.ExitCode))"
           }
+
+  verify-website-and-snippets:
+    name: Website Build & 100% Per-Snippet Verification
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v6
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v6
+        with:
+          node-version: "22"
+          cache: "npm"
+          cache-dependency-path: "website/package-lock.json"
+
+      - name: Install standalone up v0.4.2
+        shell: bash
+        run: |
+          set -euo pipefail
+          curl -fsSL "https://raw.githubusercontent.com/KennethanCeyer/up/v${UP_VERSION}/install.sh" | UP_VERSION="${UP_VERSION}" sh
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+          "$HOME/.local/bin/up" version --verbose
+
+      - name: Install uptrans compiler
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "$HOME/.local/bin"
+          curl -fsSL "https://github.com/KennethanCeyer/uptrans/releases/download/v0.2.2/uptrans-linux-x86_64" \
+            -o "$HOME/.local/bin/uptrans"
+          chmod +x "$HOME/.local/bin/uptrans"
+          echo "UPTRANS_BIN=$HOME/.local/bin/uptrans" >> "$GITHUB_ENV"
+          echo "UPX_BIN=$HOME/.local/bin/uptrans" >> "$GITHUB_ENV"
+
+      - name: Install website dependencies & build static site
+        working-directory: website
+        run: |
+          npm ci
+          npm run build
+          test -f dist/index.html
+
+      - name: Verify 100% of .up snippets (website, docs, README, examples) with real up execution
+        shell: bash
+        run: node scripts/verify-website-snippets.mjs

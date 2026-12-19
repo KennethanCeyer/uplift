@@ -128,7 +128,7 @@ On the receiving side, `WsMessage` provides safe typed accessors that return zer
 ```up
 msgOpt = ws.recv()
 if msgOpt != nil {
-    m = msgOpt.expect("ws message")
+    m = msgOpt
     if m.isBinary() {
         handleBinaryChunk(m.data)
     } else if m.isText() {

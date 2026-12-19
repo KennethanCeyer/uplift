@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react'
 import { HeadingAnchor, scrollToCurrentHash, scrollToElementById } from 'wrapup'
 import { DOC_CHAPTERS, DOC_GROUPS, findDocChapter } from '../data/docs.upx'
 import { getCastById } from '../data/casts.upx'
+import { getVerifiedOutput } from '../data/verifiedOutputs.upx'
 import { CodeBlock, highlightCode } from '../components/CodeBlock.upx'
 import { OpenApiPreview } from '../components/OpenApiPreview.upx'
 import { InlinePipelineRunner } from '../components/InlinePipelineRunner.upx'
@@ -351,8 +352,10 @@ export func DocsPage({ slug, navigate, openPlaygroundWith }) {
                         title={sec.codeTitle}
                         lang={sec.codeLang || "up"}
                         code={sec.code}
-                        actionLabel={sec.simPreset ? "Try in Playground" : undefined}
-                        onAction={sec.simPreset ? () => openPlaygroundWith(sec.simPreset, "pipeline") : undefined}
+                        runnable={!sec.codeLang || sec.codeLang === "up"}
+                        snippetId={(!sec.codeLang || sec.codeLang === "up") ? ("DOC:" + chapter.slug + "#" + sec.id) : ""}
+                        output={sec.output || ((!sec.codeLang || sec.codeLang === "up") ? getVerifiedOutput("DOC:" + chapter.slug + "#" + sec.id) : "")}
+                        onRun={(!sec.codeLang || sec.codeLang === "up") && openPlaygroundWith ? () => openPlaygroundWith(sec.simPreset || "users_get", "pipeline") : undefined}
                     />}
 
                     {sec.httpExample && <HttpExampleCard ex={sec.httpExample} />}

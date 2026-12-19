@@ -1,5 +1,6 @@
 import { useState } from 'react'
 import { CodeBlock } from '../components/CodeBlock.upx'
+import { getVerifiedOutput } from '../data/verifiedOutputs.upx'
 
 const INSTALL_TABS = [
     {
@@ -90,7 +91,15 @@ export func InstallPage({ navigate }) {
             <CodeBlock title={current.title} lang={current.lang} code={current.code} />
 
             <h2 style={{ fontSize: "20px", marginTop: "36px", marginBottom: "12px" }}>First Server</h2>
-            <CodeBlock title="main.up" lang="up" code={FIRST_APP} />
+            <CodeBlock
+                title="main.up"
+                lang="up"
+                code={FIRST_APP}
+                runnable={true}
+                snippetId="INSTALL:first-app"
+                output={getVerifiedOutput("INSTALL:first-app")}
+                onRun={() => navigate("/playground")}
+            />
             <CodeBlock
                 title="shell"
                 lang="bash"

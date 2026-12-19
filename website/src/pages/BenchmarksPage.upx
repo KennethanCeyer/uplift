@@ -1,6 +1,7 @@
 import { BenchmarkChart } from '../components/BenchmarkChart.upx'
 import { CodeBlock } from '../components/CodeBlock.upx'
 import { BENCH_ENV, BENCH_SUITES } from '../data/benchmarks.upx'
+import { getVerifiedOutput } from '../data/verifiedOutputs.upx'
 
 func formatInt(n) {
     return Math.round(n).toLocaleString("en-US")
@@ -62,6 +63,8 @@ export func BenchmarksPage() {
                 <CodeBlock
                     title="shell"
                     lang="bash"
+                    runnable={false}
+                    output={getVerifiedOutput("BENCH:reproduce")}
                     code={`# Run locally\ngit clone https://github.com/KennethanCeyer/uplift.git\ncd uplift\nup run benchmarks/run_benchmarks.up\n\n# Or dispatch on isolated ephemeral GCP n2-standard-8\ngh workflow run bench-n2-gcp.yml -R KennethanCeyer/up --ref main \\\n  -f suite=repo -f target_repo=uplift -f bench_profile=web-servers`}
                 />
             </div>

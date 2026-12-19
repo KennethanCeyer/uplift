@@ -159,7 +159,7 @@ import tlsConnect from uplift.protocol.tls
 
 cliOpt = tlsConnect("127.0.0.1", 8443, ["http/1.1"], false, "./certs/localhost-cert.pem")
 if cliOpt != nil {
-    with cliOpt.expect("tls") as cli {
+    with cliOpt as cli {
         print("TLS:", cli.tlsVersion(), "ALPN:", cli.alpnProtocol(), "Cipher:", cli.cipherName())
         cli.writeAll("GET /api/status HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
         print(cli.read(8192))

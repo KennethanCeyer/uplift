@@ -1,10 +1,11 @@
 import { useEffect, useState } from 'react'
 import { AsciiHeroCanvas } from '../components/AsciiHeroCanvas.upx'
-import { highlightCode } from '../components/CodeBlock.upx'
+import { CodeBlock } from '../components/CodeBlock.upx'
 import { BenchmarkChart } from '../components/BenchmarkChart.upx'
 import { UpliftScrollShowcase } from '../components/UpliftScrollShowcase.upx'
 import { RequestFlowVisualizer } from '../components/RequestFlowVisualizer.upx'
 import { Accordion } from '../components/Accordion.upx'
+import { getVerifiedOutput } from '../data/verifiedOutputs.upx'
 
 const ENDPOINTS = [
     {
@@ -215,7 +216,7 @@ export func HomePage({ navigate, openPlaygroundWith, theme }) {
     const [epId, setEpId] = useState("get_task")
     const [paramVal, setParamVal] = useState("42")
     const [withToken, setWithToken] = useState(true)
-    const [paneMode, setPaneMode] = useState("response")
+    const [paneMode, setPaneMode] = useState("code")
     const [reqCount, setReqCount] = useState(1)
     const [sending, setSending] = useState(false)
     const [animReady, setAnimReady] = useState(false)
@@ -365,20 +366,20 @@ export func HomePage({ navigate, openPlaygroundWith, theme }) {
                                 <button
                                     type="button"
                                     role="tab"
-                                    aria-selected={paneMode === "response"}
-                                    className={paneMode === "response" ? "hero-wb-mode is-active" : "hero-wb-mode"}
-                                    onClick={() => setPaneMode("response")}
-                                >
-                                    Live Response
-                                </button>
-                                <button
-                                    type="button"
-                                    role="tab"
                                     aria-selected={paneMode === "code"}
                                     className={paneMode === "code" ? "hero-wb-mode is-active" : "hero-wb-mode"}
                                     onClick={() => setPaneMode("code")}
                                 >
                                     {activeEp.file}
+                                </button>
+                                <button
+                                    type="button"
+                                    role="tab"
+                                    aria-selected={paneMode === "response"}
+                                    className={paneMode === "response" ? "hero-wb-mode is-active" : "hero-wb-mode"}
+                                    onClick={() => setPaneMode("response")}
+                                >
+                                    Live Response
                                 </button>
                             </div>
                             <span className={resp.ok ? "hero-wb-status tnum" : "hero-wb-status is-err tnum"}>
@@ -402,7 +403,17 @@ export func HomePage({ navigate, openPlaygroundWith, theme }) {
                                     </button>
                                 </div>
                             </div>
-                            : <pre className="hero-wb-code"><code>{highlightCode(activeEp.code, "up")}</code></pre>}
+                            : <div className="hero-wb-code-wrap">
+                                <CodeBlock
+                                    title={activeEp.file}
+                                    lang="up"
+                                    code={activeEp.code}
+                                    runnable={true}
+                                    snippetId={"HOME:" + activeEp.id}
+                                    output={getVerifiedOutput("HOME:" + activeEp.id)}
+                                    onRun={() => openPlaygroundWith(activeEp.presetId, "pipeline")}
+                                />
+                            </div>}
                     </div>
                 </div>
             </div>

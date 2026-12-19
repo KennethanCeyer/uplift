@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react'
 import { SIM_PRESETS } from '../data/simulator.upx'
+import { getVerifiedOutput } from '../data/verifiedOutputs.upx'
 import { runPipelineSimulation } from '../lib/pipelineSim.upx'
 import { CodeBlock } from '../components/CodeBlock.upx'
 import { OpenApiPreview } from '../components/OpenApiPreview.upx'
@@ -456,7 +457,14 @@ export func PlaygroundPage({ initialPresetId, initialTab }) {
                                 <CodeBlock title="response.json" lang="json" code={result.bodyJson} />
                             </div>
                         </div> : <div className="sim-panel-body">
-                            <CodeBlock title={currentPreset.id + ".up"} lang="up" code={currentPreset.sourceCode} />
+                            <CodeBlock
+                                title={currentPreset.id + ".up"}
+                                lang="up"
+                                code={currentPreset.sourceCode}
+                                runnable={true}
+                                snippetId={"SIM:" + currentPreset.id}
+                                output={getVerifiedOutput("SIM:" + currentPreset.id)}
+                            />
                         </div>}
                     </div>
                 </div>

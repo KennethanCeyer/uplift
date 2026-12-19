@@ -85,7 +85,7 @@ import OAuth2Provider, OAuthClient from security.oauth2
 
 cfg = JwtConfig("your-32-byte-secret", "https://api.example.com", "my-api")
 cfg.defaultTtlSec = 3600
-cfg.leewaySec = 10
+cfg.clockSkewSec = 10
 jwt = JwtService(cfg)
 
 claims = JwtClaims("user:42")

@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
-import { highlightCode } from './CodeBlock.upx'
+import { CodeBlock, highlightCode } from './CodeBlock.upx'
+import { getVerifiedOutput } from '../data/verifiedOutputs.upx'
 
 const INSTALL_CMD = "up pkg add uplift"
 
@@ -1235,7 +1236,15 @@ export func UpliftScrollShowcase({ navigate, theme }) {
                     />
                 </div>
                 <div className="ul-code-pane">
-                    <pre className="ul-tour-code"><code>{highlightCode(ch.code, "up")}</code></pre>
+                    <CodeBlock
+                        title={ch.file}
+                        lang="up"
+                        code={ch.code}
+                        runnable={true}
+                        snippetId={"SHOWCASE:" + ch.id}
+                        output={getVerifiedOutput("SHOWCASE:" + ch.id)}
+                        onRun={() => navigate("/playground")}
+                    />
                 </div>
             </div>
         }
@@ -1365,7 +1374,15 @@ export func UpliftScrollShowcase({ navigate, theme }) {
 
         return <div className="ul-scene-testing">
             <div className="ul-test-code-col">
-                <pre className="ul-tour-code"><code>{highlightCode(ch.code, "up")}</code></pre>
+                <CodeBlock
+                    title={ch.file}
+                    lang="up"
+                    code={ch.code}
+                    runnable={true}
+                    snippetId={"SHOWCASE:" + ch.id}
+                    output={getVerifiedOutput("SHOWCASE:" + ch.id)}
+                    onRun={() => navigate("/playground")}
+                />
             </div>
             <div className="ul-test-runner-col">
                 <div className="ul-test-runner-head tnum">

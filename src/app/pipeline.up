@@ -520,23 +520,24 @@ class AppEngine {
             } catch err {
                 hadThrow = true
                 ctx.setError(err.message())
-                ie = len(spec.interceptErrorIds) - 1
-                while ie >= 0 {
-                    reflect.invokeId(spec.interceptErrorIds[ie], ctx)
-                    if !ctx.hasError || ctx.aborted || ctx.written { break }
-                    ie -= 1
-                }
-                if ctx.hasError && !ctx.aborted && !ctx.written {
-                    if this.useProblemJson { ctx.internalError(ctx.error()) }
-                    else {
-                        eo = json.object()
-                        eo.setStr("error", ctx.error())
-                        ctx.status(500).json(eo.stringify())
-                    }
-                }
             }
         }
-        if !hadThrow && !ctx.hasError && !ctx.aborted && !ctx.written {
+        if (hadThrow || ctx.hasError) && !ctx.aborted && !ctx.written {
+            ie = len(spec.interceptErrorIds) - 1
+            while ie >= 0 {
+                reflect.invokeId(spec.interceptErrorIds[ie], ctx)
+                if !ctx.hasError || ctx.aborted || ctx.written { break }
+                ie -= 1
+            }
+            if ctx.hasError && !ctx.aborted && !ctx.written {
+                if this.useProblemJson { ctx.internalError(ctx.error()) }
+                else {
+                    eo = json.object()
+                    eo.setStr("error", ctx.error())
+                    ctx.status(500).json(eo.stringify())
+                }
+            }
+        } else if !hadThrow && !ctx.hasError && !ctx.aborted && !ctx.written {
             ia = len(spec.interceptAfterIds) - 1
             while ia >= 0 {
                 reflect.invokeId(spec.interceptAfterIds[ia], ctx)
