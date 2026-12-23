@@ -14,7 +14,7 @@ export const GETTING_STARTED_CHAPTERS = [
             {
                 id: "install-add",
                 heading: "1. Add uplift to your up project",
-                body: "Install the standalone up v0.4.2+ toolchain and add uplift as a dependency in upkg.toml. Zero C compiler wrappers or external runtime VMs are required.",
+                body: "Install the standalone up v0.5.0+ toolchain and add uplift as a dependency in upkg.toml. Zero C compiler wrappers or external runtime VMs are required.",
                 codeTitle: "terminal",
                 codeLang: "bash",
                 code: `# Create a new project and add uplift

@@ -25,7 +25,7 @@ func buildCast(title, width, height, events) {
 export const UPLIFT_SESSION_CAST = buildCast("uplift quickstart", 82, 16, [
     [0.15, "o", B + "$" + R + " "],
     [0.45, "o", "up pkg add uplift" + CR],
-    [1.00, "o", G + "[pkg] " + R + " resolved uplift v0.1.0 (up v0.4.2 LLVM native, 0 extra deps)" + CR + CR],
+    [1.00, "o", G + "[pkg] " + R + " resolved uplift v0.1.0 (up v0.5.0 LLVM native, 0 extra deps)" + CR + CR],
     [1.80, "o", B + "$" + R + " up run src/server.up" + CR],
     [2.35, "o", G + "[boot]" + R + " 4 SO_REUSEPORT epoll workers listening on http://127.0.0.1:8080 (RSS 6.6 MB)" + CR],
     [2.75, "o", C + "[docs]" + R + " OpenAPI 3.1.0 ready at /openapi.json and /docs" + CR + CR],
@@ -42,7 +42,7 @@ export const UPLIFT_SESSION_CAST = buildCast("uplift quickstart", 82, 16, [
 
 export const UPLIFT_CLI_CAST = buildCast("uplift cli workflow", 82, 16, [
     [0.15, "o", B + "$" + R + " uplift version" + CR],
-    [0.55, "o", "uplift 0.1.0 (up 0.4.2 native LLVM-18, linux/x86_64)" + CR + CR],
+    [0.55, "o", "uplift 0.1.0 (up 0.5.0 native LLVM-18, linux/x86_64)" + CR + CR],
     [1.20, "o", B + "$" + R + " uplift serve --workers 4 --port 8080 --static ./public" + CR],
     [1.75, "o", G + "[boot]" + R + " binding 127.0.0.1:8080 with 4 workers (SO_REUSEPORT=on)" + CR],
     [2.15, "o", C + "[static]" + R + " serving ./public via sendfile(2) + HTTP Range (206)" + CR],

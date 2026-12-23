@@ -599,12 +599,12 @@ class RequestSchema {
     func validate(req: HttpRequest) -> ValidationResult {
         out = ValidationResult()
         hasBodyRules = false
-        allowedBody = Map<str, bool>()
+        allowedBody = Set<str>()
         for i in range(len(this.rules)) {
             r = this.rules[i]
             if r.location == "body" {
                 hasBodyRules = true
-                allowedBody[r.name] = true
+                allowedBody.add(r.name)
                 continue
             }
             present = false

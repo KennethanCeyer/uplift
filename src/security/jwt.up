@@ -1,6 +1,8 @@
 ##! RFC 7519 JSON Web Token (JWT) HS256 signing, constant-time verification, claim validation, and Bearer authentication helpers.
 
+import bytes
 import crypto
+import encoding
 import json
 import time
 
@@ -8,43 +10,14 @@ import time
 ## @param raw Input bytes as string.
 ## @returns Base64url string without trailing `=` padding.
 func base64UrlEncode(raw: str) -> str {
-    b64 = crypto.base64Encode(raw)
-    u = b64.replace("+", "-").replace("/", "_")
-    end = len(u)
-    while end > 0 && u.byteAt(end - 1) == 61 {
-        end -= 1
-    }
-    if end == len(u) { return u }
-    return u.readN(0, end).toStr()
+    return encoding.base64UrlEncodeBytes(bytes.fromStr(raw))
 }
 
 ## Decodes an unpadded or padded URL-safe Base64 string back to raw bytes.
 ## @param b64u Base64url encoded string.
 ## @returns Decoded byte string.
 func base64UrlDecode(b64u: str) -> str {
-    s = b64u.replace("-", "+").replace("_", "/")
-    rem = len(s) % 4
-    if rem == 2 { s = s + "==" }
-    else if rem == 3 { s = s + "=" }
-    pad = 0
-    if s.endsWith("==") { pad = 2 }
-    else if s.endsWith("=") { pad = 1 }
-    decoded = crypto.base64Decode(s)
-    expected = (len(s) / 4) * 3 - pad
-    if pad > 0 && expected >= 0 && len(decoded) > expected {
-        return decoded.readN(0, expected).toStr()
-    }
-    return decoded
-}
-
-## Converts an ASCII hex digit byte into its integer value (0..15).
-## @param b ASCII byte code.
-## @returns Integer 0..15, or 0 for non-hex characters.
-func jwtHexNibble(b: int) -> int {
-    if b >= 48 && b <= 57 { return b - 48 }
-    if b >= 65 && b <= 70 { return b - 55 }
-    if b >= 97 && b <= 102 { return b - 87 }
-    return 0
+    return encoding.base64UrlDecodeBytes(b64u).toStr()
 }
 
 ## Binary-safe unpadded Base64url encoding directly from a lowercase/uppercase hex string.
@@ -52,34 +25,7 @@ func jwtHexNibble(b: int) -> int {
 ## @param hexStr Even-length hexadecimal byte string.
 ## @returns Unpadded Base64url string.
 func base64UrlEncodeHex(hexStr: str) -> str {
-    alpha = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_"
-    nBytes = len(hexStr) / 2
-    out = StrBuf()
-    i = 0
-    while i < nBytes {
-        b0 = (jwtHexNibble(hexStr.byteAt(i * 2)) * 16) + jwtHexNibble(hexStr.byteAt(i * 2 + 1))
-        rem = nBytes - i
-        if rem >= 3 {
-            b1 = (jwtHexNibble(hexStr.byteAt((i + 1) * 2)) * 16) + jwtHexNibble(hexStr.byteAt((i + 1) * 2 + 1))
-            b2 = (jwtHexNibble(hexStr.byteAt((i + 2) * 2)) * 16) + jwtHexNibble(hexStr.byteAt((i + 2) * 2 + 1))
-            out.appendByte(alpha.byteAt((b0 >> 2) & 63))
-            out.appendByte(alpha.byteAt(((b0 & 3) << 4) | ((b1 >> 4) & 15)))
-            out.appendByte(alpha.byteAt(((b1 & 15) << 2) | ((b2 >> 6) & 3)))
-            out.appendByte(alpha.byteAt(b2 & 63))
-            i += 3
-        } else if rem == 2 {
-            b1 = (jwtHexNibble(hexStr.byteAt((i + 1) * 2)) * 16) + jwtHexNibble(hexStr.byteAt((i + 1) * 2 + 1))
-            out.appendByte(alpha.byteAt((b0 >> 2) & 63))
-            out.appendByte(alpha.byteAt(((b0 & 3) << 4) | ((b1 >> 4) & 15)))
-            out.appendByte(alpha.byteAt((b1 & 15) << 2))
-            i += 2
-        } else {
-            out.appendByte(alpha.byteAt((b0 >> 2) & 63))
-            out.appendByte(alpha.byteAt((b0 & 3) << 4))
-            i += 1
-        }
-    }
-    return out.str()
+    return encoding.base64UrlEncodeBytes(bytes.fromHex(hexStr))
 }
 
 ## Standard and custom RFC 7519 JWT claim set.
@@ -274,8 +220,8 @@ class JwtService {
         hdrB64 = base64UrlEncode("{\"alg\":\"HS256\",\"typ\":\"JWT\"}")
         payB64 = base64UrlEncode(claims.toJson())
         signingInput = hdrB64 + "." + payB64
-        sigHex = crypto.hmacSha256(this.config.secret, signingInput)
-        sigB64 = base64UrlEncodeHex(sigHex)
+        sigBytes = crypto.hmacSha256Bytes(bytes.fromStr(this.config.secret), bytes.fromStr(signingInput))
+        sigB64 = encoding.base64UrlEncodeBytes(sigBytes)
         return signingInput + "." + sigB64
     }
 
@@ -308,8 +254,8 @@ class JwtService {
         }
 
         signingInput = parts[0] + "." + parts[1]
-        expectedHex = crypto.hmacSha256(this.config.secret, signingInput)
-        expectedSig = base64UrlEncodeHex(expectedHex)
+        expectedBytes = crypto.hmacSha256Bytes(bytes.fromStr(this.config.secret), bytes.fromStr(signingInput))
+        expectedSig = encoding.base64UrlEncodeBytes(expectedBytes)
         if !crypto.constEq(parts[2], expectedSig) {
             return JwtVerifyResult(false, "invalid jwt signature", empty)
         }

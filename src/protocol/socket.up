@@ -797,12 +797,12 @@ class WsHub {
     ## @returns Number of recipients that received the frame.
     func deliverWireFrame(targetIds: List<str>, excludeId: str, wireFrame: str) -> int {
         delivered = 0
-        seen = Map<str, bool>()
+        seen = Set<str>()
         dead = List<str>()
         for i in range(len(targetIds)) {
             cid = targetIds[i]
             if cid == "" || cid == excludeId || seen.has(cid) { continue }
-            seen[cid] = true
+            seen.add(cid)
             if !this.connFds.has(cid) { continue }
             fd = this.connFds[cid]
             if fd < 0 || net.peerClosed(fd) {

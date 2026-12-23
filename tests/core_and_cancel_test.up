@@ -99,6 +99,7 @@ test "receiver extensions and upquery route and telemetry queries" {
     assertFalse("abc".eqIgnoreAsciiCase("abd"))
 
     assertEq("a\"b\\c\nd\re\tf".jsonEscape(), "a\\\"b\\\\c\\nd\\re\\tf")
+    assertEq("".jsonEscape(), "")
 
     raw = "  \tHello-World\t  "
     sp = raw.readN(0, len(raw))

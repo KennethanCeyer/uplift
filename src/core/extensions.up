@@ -1,5 +1,6 @@
 ##! Idiomatic up type receiver extensions and declarative upquery helpers for routes, strings, spans, and request telemetry.
 
+import json
 import RouteMeta, RequestRecord from core.types
 
 ## Strips trailing slashes from a URL path while preserving root `/`.
@@ -38,19 +39,8 @@ func str.eqIgnoreAsciiCase(other: str) -> bool {
 ## Escapes a string for safe embedding inside a JSON string literal.
 ## @returns JSON-escaped string content without surrounding quotes.
 func str.jsonEscape() -> str {
-    n = len(it)
-    sp = it.readN(0, n)
-    sb = StrBuf()
-    for i in range(n) {
-        b = sp.byteAt(i)
-        if b == 34 { sb.append("\\\"") }
-        else if b == 92 { sb.append("\\\\") }
-        else if b == 10 { sb.append("\\n") }
-        else if b == 13 { sb.append("\\r") }
-        else if b == 9 { sb.append("\\t") }
-        else { sb.appendByte(byte(b)) }
-    }
-    return sb.str()
+    q = json.quote(it)
+    return q.readN(1, len(q) - 2).toStr()
 }
 
 ## Trims leading and trailing ASCII spaces and tabs from a StrSpan and materializes a trimmed string.

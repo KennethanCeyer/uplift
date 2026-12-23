@@ -4,6 +4,7 @@ import os
 import file
 import net
 import crypto
+import strings
 import mimeTypeForPath from core.types
 import HttpRequest, urlDecode from protocol.http_parser
 import HttpResponse from protocol.http_codec
@@ -282,13 +283,7 @@ func sanitizeStaticPath(rootDir: str, relPath: str) -> str {
 ## @param fileSize File size in bytes.
 ## @returns Quoted weak ETag string such as `W/"1671891098-1024-9f86d081884c7d65"`.
 func computeStaticEtag(resolvedPath: str, fileSize: int) -> str {
-    h = 2166136261
-    n = len(resolvedPath)
-    sp = resolvedPath.readN(0, n)
-    for i in range(n) {
-        h = (h ^ sp.byteAt(i)) * 16777619
-        h = h & 2147483647
-    }
+    h = strings.fnv1a64(resolvedPath) & 9223372036854775807
     if fileSize >= 0 && fileSize <= 262144 && file.exists(resolvedPath) && !file.isDir(resolvedPath) {
         body = file.tryReadAll(resolvedPath)
         if len(body) == fileSize {

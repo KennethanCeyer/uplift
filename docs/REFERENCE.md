@@ -15595,20 +15595,6 @@ Decodes an unpadded or padded URL-safe Base64 string back to raw bytes.
 
 **Returns:** Decoded byte string.
 
-### `jwtHexNibble`
-
-```up
-func jwtHexNibble(b: int) -> int
-```
-
-Converts an ASCII hex digit byte into its integer value (0..15).
-
-| Parameter | Description |
-| --- | --- |
-| `b` | ASCII byte code. |
-
-**Returns:** Integer 0..15, or 0 for non-hex characters.
-
 ### `base64UrlEncodeHex`
 
 ```up

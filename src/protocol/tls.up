@@ -7,123 +7,126 @@ import net
 import time
 import HttpResponse from protocol.http_codec
 
-@c.extern(lib = "libssl.so.3|libssl.so.1.1|libssl.so|/opt/homebrew/opt/openssl@3/lib/libssl.3.dylib|/usr/local/opt/openssl@3/lib/libssl.3.dylib|libssl.3.dylib|libssl.dylib|libssl-3-x64.dll|libssl-1_1-x64.dll|C:/Program Files/OpenSSL-Win64/bin/libssl-3-x64.dll|C:/Program Files/Git/mingw64/bin/libssl-3-x64.dll", sym = "TLS_server_method")
+## Cross-platform shared library fallback chain used to locate OpenSSL `libssl`.
+const TLS_LIB_CHAIN: str = "libssl.so.3|libssl.so.1.1|libssl.so|/opt/homebrew/opt/openssl@3/lib/libssl.3.dylib|/usr/local/opt/openssl@3/lib/libssl.3.dylib|libssl.3.dylib|libssl.dylib|libssl-3-x64.dll|libssl-1_1-x64.dll|C:/Program Files/OpenSSL-Win64/bin/libssl-3-x64.dll|C:/Program Files/Git/mingw64/bin/libssl-3-x64.dll"
+
+@c.extern(lib = TLS_LIB_CHAIN, sym = "TLS_server_method")
 ## OpenSSL `TLS_server_method()` FFI binding returning the flexible server TLS method descriptor.
 func sslTlsServerMethod() -> Ptr
 
-@c.extern(lib = "libssl.so.3|libssl.so.1.1|libssl.so|/opt/homebrew/opt/openssl@3/lib/libssl.3.dylib|/usr/local/opt/openssl@3/lib/libssl.3.dylib|libssl.3.dylib|libssl.dylib|libssl-3-x64.dll|libssl-1_1-x64.dll|C:/Program Files/OpenSSL-Win64/bin/libssl-3-x64.dll|C:/Program Files/Git/mingw64/bin/libssl-3-x64.dll", sym = "TLS_client_method")
+@c.extern(lib = TLS_LIB_CHAIN, sym = "TLS_client_method")
 ## OpenSSL `TLS_client_method()` FFI binding returning the flexible client TLS method descriptor.
 func sslTlsClientMethod() -> Ptr
 
-@c.extern(lib = "libssl.so.3|libssl.so.1.1|libssl.so|/opt/homebrew/opt/openssl@3/lib/libssl.3.dylib|/usr/local/opt/openssl@3/lib/libssl.3.dylib|libssl.3.dylib|libssl.dylib|libssl-3-x64.dll|libssl-1_1-x64.dll|C:/Program Files/OpenSSL-Win64/bin/libssl-3-x64.dll|C:/Program Files/Git/mingw64/bin/libssl-3-x64.dll", sym = "SSL_CTX_new")
+@c.extern(lib = TLS_LIB_CHAIN, sym = "SSL_CTX_new")
 ## OpenSSL `SSL_CTX_new()` FFI binding allocating a TLS context.
 func sslCtxNew(method: Ptr) -> Ptr
 
-@c.extern(lib = "libssl.so.3|libssl.so.1.1|libssl.so|/opt/homebrew/opt/openssl@3/lib/libssl.3.dylib|/usr/local/opt/openssl@3/lib/libssl.3.dylib|libssl.3.dylib|libssl.dylib|libssl-3-x64.dll|libssl-1_1-x64.dll|C:/Program Files/OpenSSL-Win64/bin/libssl-3-x64.dll|C:/Program Files/Git/mingw64/bin/libssl-3-x64.dll", sym = "SSL_CTX_free")
+@c.extern(lib = TLS_LIB_CHAIN, sym = "SSL_CTX_free")
 ## OpenSSL `SSL_CTX_free()` FFI binding freeing a TLS context.
 func sslCtxFree(ctx: Ptr) -> nil
 
-@c.extern(lib = "libssl.so.3|libssl.so.1.1|libssl.so|/opt/homebrew/opt/openssl@3/lib/libssl.3.dylib|/usr/local/opt/openssl@3/lib/libssl.3.dylib|libssl.3.dylib|libssl.dylib|libssl-3-x64.dll|libssl-1_1-x64.dll|C:/Program Files/OpenSSL-Win64/bin/libssl-3-x64.dll|C:/Program Files/Git/mingw64/bin/libssl-3-x64.dll", sym = "SSL_CTX_use_certificate_chain_file")
+@c.extern(lib = TLS_LIB_CHAIN, sym = "SSL_CTX_use_certificate_chain_file")
 ## OpenSSL `SSL_CTX_use_certificate_chain_file()` FFI binding loading a PEM certificate chain.
 func sslCtxUseCertChainFile(ctx: Ptr, certFile: str) -> int32
 
-@c.extern(lib = "libssl.so.3|libssl.so.1.1|libssl.so|/opt/homebrew/opt/openssl@3/lib/libssl.3.dylib|/usr/local/opt/openssl@3/lib/libssl.3.dylib|libssl.3.dylib|libssl.dylib|libssl-3-x64.dll|libssl-1_1-x64.dll|C:/Program Files/OpenSSL-Win64/bin/libssl-3-x64.dll|C:/Program Files/Git/mingw64/bin/libssl-3-x64.dll", sym = "SSL_CTX_use_PrivateKey_file")
+@c.extern(lib = TLS_LIB_CHAIN, sym = "SSL_CTX_use_PrivateKey_file")
 ## OpenSSL `SSL_CTX_use_PrivateKey_file()` FFI binding loading a PEM private key.
 func sslCtxUsePrivateKeyFile(ctx: Ptr, keyFile: str, fileType: int32) -> int32
 
-@c.extern(lib = "libssl.so.3|libssl.so.1.1|libssl.so|/opt/homebrew/opt/openssl@3/lib/libssl.3.dylib|/usr/local/opt/openssl@3/lib/libssl.3.dylib|libssl.3.dylib|libssl.dylib|libssl-3-x64.dll|libssl-1_1-x64.dll|C:/Program Files/OpenSSL-Win64/bin/libssl-3-x64.dll|C:/Program Files/Git/mingw64/bin/libssl-3-x64.dll", sym = "SSL_CTX_check_private_key")
+@c.extern(lib = TLS_LIB_CHAIN, sym = "SSL_CTX_check_private_key")
 ## OpenSSL `SSL_CTX_check_private_key()` FFI binding verifying that key and certificate match.
 func sslCtxCheckPrivateKey(ctx: Ptr) -> int32
 
-@c.extern(lib = "libssl.so.3|libssl.so.1.1|libssl.so|/opt/homebrew/opt/openssl@3/lib/libssl.3.dylib|/usr/local/opt/openssl@3/lib/libssl.3.dylib|libssl.3.dylib|libssl.dylib|libssl-3-x64.dll|libssl-1_1-x64.dll|C:/Program Files/OpenSSL-Win64/bin/libssl-3-x64.dll|C:/Program Files/Git/mingw64/bin/libssl-3-x64.dll", sym = "SSL_CTX_ctrl")
+@c.extern(lib = TLS_LIB_CHAIN, sym = "SSL_CTX_ctrl")
 ## OpenSSL `SSL_CTX_ctrl()` FFI binding configuring protocol versions and context modes.
 func sslCtxCtrl(ctx: Ptr, cmd: int32, larg: int64, parg: Ptr) -> int64
 
-@c.extern(lib = "libssl.so.3|libssl.so.1.1|libssl.so|/opt/homebrew/opt/openssl@3/lib/libssl.3.dylib|/usr/local/opt/openssl@3/lib/libssl.3.dylib|libssl.3.dylib|libssl.dylib|libssl-3-x64.dll|libssl-1_1-x64.dll|C:/Program Files/OpenSSL-Win64/bin/libssl-3-x64.dll|C:/Program Files/Git/mingw64/bin/libssl-3-x64.dll", sym = "SSL_CTX_load_verify_locations")
+@c.extern(lib = TLS_LIB_CHAIN, sym = "SSL_CTX_load_verify_locations")
 ## OpenSSL `SSL_CTX_load_verify_locations()` FFI binding loading trusted CA certificates for verification.
 func sslCtxLoadVerifyLocations(ctx: Ptr, caFile: str, caPath: Ptr) -> int32
 
-@c.extern(lib = "libssl.so.3|libssl.so.1.1|libssl.so|/opt/homebrew/opt/openssl@3/lib/libssl.3.dylib|/usr/local/opt/openssl@3/lib/libssl.3.dylib|libssl.3.dylib|libssl.dylib|libssl-3-x64.dll|libssl-1_1-x64.dll|C:/Program Files/OpenSSL-Win64/bin/libssl-3-x64.dll|C:/Program Files/Git/mingw64/bin/libssl-3-x64.dll", sym = "SSL_CTX_set_default_verify_paths")
+@c.extern(lib = TLS_LIB_CHAIN, sym = "SSL_CTX_set_default_verify_paths")
 ## OpenSSL `SSL_CTX_set_default_verify_paths()` FFI binding loading OS default CA roots.
 func sslCtxSetDefaultVerifyPaths(ctx: Ptr) -> int32
 
-@c.extern(lib = "libssl.so.3|libssl.so.1.1|libssl.so|/opt/homebrew/opt/openssl@3/lib/libssl.3.dylib|/usr/local/opt/openssl@3/lib/libssl.3.dylib|libssl.3.dylib|libssl.dylib|libssl-3-x64.dll|libssl-1_1-x64.dll|C:/Program Files/OpenSSL-Win64/bin/libssl-3-x64.dll|C:/Program Files/Git/mingw64/bin/libssl-3-x64.dll", sym = "SSL_CTX_set_verify")
+@c.extern(lib = TLS_LIB_CHAIN, sym = "SSL_CTX_set_verify")
 ## OpenSSL `SSL_CTX_set_verify()` FFI binding configuring peer certificate verification mode.
 func sslCtxSetVerify(ctx: Ptr, mode: int32, cb: Ptr) -> nil
 
-@c.extern(lib = "libssl.so.3|libssl.so.1.1|libssl.so|/opt/homebrew/opt/openssl@3/lib/libssl.3.dylib|/usr/local/opt/openssl@3/lib/libssl.3.dylib|libssl.3.dylib|libssl.dylib|libssl-3-x64.dll|libssl-1_1-x64.dll|C:/Program Files/OpenSSL-Win64/bin/libssl-3-x64.dll|C:/Program Files/Git/mingw64/bin/libssl-3-x64.dll", sym = "SSL_CTX_set_alpn_select_cb")
+@c.extern(lib = TLS_LIB_CHAIN, sym = "SSL_CTX_set_alpn_select_cb")
 ## OpenSSL `SSL_CTX_set_alpn_select_cb()` FFI binding registering server-side ALPN negotiation callback.
 func sslCtxSetAlpnSelectCb(ctx: Ptr, cb: Ptr, arg: Ptr) -> nil
 
-@c.extern(lib = "libssl.so.3|libssl.so.1.1|libssl.so|/opt/homebrew/opt/openssl@3/lib/libssl.3.dylib|/usr/local/opt/openssl@3/lib/libssl.3.dylib|libssl.3.dylib|libssl.dylib|libssl-3-x64.dll|libssl-1_1-x64.dll|C:/Program Files/OpenSSL-Win64/bin/libssl-3-x64.dll|C:/Program Files/Git/mingw64/bin/libssl-3-x64.dll", sym = "SSL_select_next_proto")
+@c.extern(lib = TLS_LIB_CHAIN, sym = "SSL_select_next_proto")
 ## OpenSSL `SSL_select_next_proto()` FFI binding selecting the mutually supported ALPN protocol.
 func sslSelectNextProto(outP: Ptr, outLenP: Ptr, serverP: Ptr, serverLen: uint32, clientP: Ptr, clientLen: uint32) -> int32
 
-@c.extern(lib = "libssl.so.3|libssl.so.1.1|libssl.so|/opt/homebrew/opt/openssl@3/lib/libssl.3.dylib|/usr/local/opt/openssl@3/lib/libssl.3.dylib|libssl.3.dylib|libssl.dylib|libssl-3-x64.dll|libssl-1_1-x64.dll|C:/Program Files/OpenSSL-Win64/bin/libssl-3-x64.dll|C:/Program Files/Git/mingw64/bin/libssl-3-x64.dll", sym = "SSL_new")
+@c.extern(lib = TLS_LIB_CHAIN, sym = "SSL_new")
 ## OpenSSL `SSL_new()` FFI binding allocating a per-connection TLS session.
 func sslNew(ctx: Ptr) -> Ptr
 
-@c.extern(lib = "libssl.so.3|libssl.so.1.1|libssl.so|/opt/homebrew/opt/openssl@3/lib/libssl.3.dylib|/usr/local/opt/openssl@3/lib/libssl.3.dylib|libssl.3.dylib|libssl.dylib|libssl-3-x64.dll|libssl-1_1-x64.dll|C:/Program Files/OpenSSL-Win64/bin/libssl-3-x64.dll|C:/Program Files/Git/mingw64/bin/libssl-3-x64.dll", sym = "SSL_free")
+@c.extern(lib = TLS_LIB_CHAIN, sym = "SSL_free")
 ## OpenSSL `SSL_free()` FFI binding freeing a per-connection TLS session.
 func sslFree(ssl: Ptr) -> nil
 
-@c.extern(lib = "libssl.so.3|libssl.so.1.1|libssl.so|/opt/homebrew/opt/openssl@3/lib/libssl.3.dylib|/usr/local/opt/openssl@3/lib/libssl.3.dylib|libssl.3.dylib|libssl.dylib|libssl-3-x64.dll|libssl-1_1-x64.dll|C:/Program Files/OpenSSL-Win64/bin/libssl-3-x64.dll|C:/Program Files/Git/mingw64/bin/libssl-3-x64.dll", sym = "SSL_set_fd")
+@c.extern(lib = TLS_LIB_CHAIN, sym = "SSL_set_fd")
 ## OpenSSL `SSL_set_fd()` FFI binding attaching a socket descriptor to a TLS session.
 func sslSetFd(ssl: Ptr, fd: int32) -> int32
 
-@c.extern(lib = "libssl.so.3|libssl.so.1.1|libssl.so|/opt/homebrew/opt/openssl@3/lib/libssl.3.dylib|/usr/local/opt/openssl@3/lib/libssl.3.dylib|libssl.3.dylib|libssl.dylib|libssl-3-x64.dll|libssl-1_1-x64.dll|C:/Program Files/OpenSSL-Win64/bin/libssl-3-x64.dll|C:/Program Files/Git/mingw64/bin/libssl-3-x64.dll", sym = "SSL_accept")
+@c.extern(lib = TLS_LIB_CHAIN, sym = "SSL_accept")
 ## OpenSSL `SSL_accept()` FFI binding performing the server-side TLS handshake.
 func sslAccept(ssl: Ptr) -> int32
 
-@c.extern(lib = "libssl.so.3|libssl.so.1.1|libssl.so|/opt/homebrew/opt/openssl@3/lib/libssl.3.dylib|/usr/local/opt/openssl@3/lib/libssl.3.dylib|libssl.3.dylib|libssl.dylib|libssl-3-x64.dll|libssl-1_1-x64.dll|C:/Program Files/OpenSSL-Win64/bin/libssl-3-x64.dll|C:/Program Files/Git/mingw64/bin/libssl-3-x64.dll", sym = "SSL_connect")
+@c.extern(lib = TLS_LIB_CHAIN, sym = "SSL_connect")
 ## OpenSSL `SSL_connect()` FFI binding performing the client-side TLS handshake.
 func sslConnect(ssl: Ptr) -> int32
 
-@c.extern(lib = "libssl.so.3|libssl.so.1.1|libssl.so|/opt/homebrew/opt/openssl@3/lib/libssl.3.dylib|/usr/local/opt/openssl@3/lib/libssl.3.dylib|libssl.3.dylib|libssl.dylib|libssl-3-x64.dll|libssl-1_1-x64.dll|C:/Program Files/OpenSSL-Win64/bin/libssl-3-x64.dll|C:/Program Files/Git/mingw64/bin/libssl-3-x64.dll", sym = "SSL_read")
+@c.extern(lib = TLS_LIB_CHAIN, sym = "SSL_read")
 ## OpenSSL `SSL_read()` FFI binding reading decrypted plaintext bytes from a TLS session.
 func sslRead(ssl: Ptr, buf: Ptr, num: int32) -> int32
 
-@c.extern(lib = "libssl.so.3|libssl.so.1.1|libssl.so|/opt/homebrew/opt/openssl@3/lib/libssl.3.dylib|/usr/local/opt/openssl@3/lib/libssl.3.dylib|libssl.3.dylib|libssl.dylib|libssl-3-x64.dll|libssl-1_1-x64.dll|C:/Program Files/OpenSSL-Win64/bin/libssl-3-x64.dll|C:/Program Files/Git/mingw64/bin/libssl-3-x64.dll", sym = "SSL_write")
+@c.extern(lib = TLS_LIB_CHAIN, sym = "SSL_write")
 ## OpenSSL `SSL_write()` FFI binding encrypting and writing plaintext bytes to a TLS session.
 func sslWrite(ssl: Ptr, buf: Ptr, num: int32) -> int32
 
-@c.extern(lib = "libssl.so.3|libssl.so.1.1|libssl.so|/opt/homebrew/opt/openssl@3/lib/libssl.3.dylib|/usr/local/opt/openssl@3/lib/libssl.3.dylib|libssl.3.dylib|libssl.dylib|libssl-3-x64.dll|libssl-1_1-x64.dll|C:/Program Files/OpenSSL-Win64/bin/libssl-3-x64.dll|C:/Program Files/Git/mingw64/bin/libssl-3-x64.dll", sym = "SSL_shutdown")
+@c.extern(lib = TLS_LIB_CHAIN, sym = "SSL_shutdown")
 ## OpenSSL `SSL_shutdown()` FFI binding sending a TLS `close_notify` alert.
 func sslShutdown(ssl: Ptr) -> int32
 
-@c.extern(lib = "libssl.so.3|libssl.so.1.1|libssl.so|/opt/homebrew/opt/openssl@3/lib/libssl.3.dylib|/usr/local/opt/openssl@3/lib/libssl.3.dylib|libssl.3.dylib|libssl.dylib|libssl-3-x64.dll|libssl-1_1-x64.dll|C:/Program Files/OpenSSL-Win64/bin/libssl-3-x64.dll|C:/Program Files/Git/mingw64/bin/libssl-3-x64.dll", sym = "SSL_get_error")
+@c.extern(lib = TLS_LIB_CHAIN, sym = "SSL_get_error")
 ## OpenSSL `SSL_get_error()` FFI binding classifying non-blocking I/O retry conditions.
 func sslGetError(ssl: Ptr, retCode: int32) -> int32
 
-@c.extern(lib = "libssl.so.3|libssl.so.1.1|libssl.so|/opt/homebrew/opt/openssl@3/lib/libssl.3.dylib|/usr/local/opt/openssl@3/lib/libssl.3.dylib|libssl.3.dylib|libssl.dylib|libssl-3-x64.dll|libssl-1_1-x64.dll|C:/Program Files/OpenSSL-Win64/bin/libssl-3-x64.dll|C:/Program Files/Git/mingw64/bin/libssl-3-x64.dll", sym = "SSL_pending")
+@c.extern(lib = TLS_LIB_CHAIN, sym = "SSL_pending")
 ## OpenSSL `SSL_pending()` FFI binding returning buffered decrypted byte count.
 func sslPending(ssl: Ptr) -> int32
 
-@c.extern(lib = "libssl.so.3|libssl.so.1.1|libssl.so|/opt/homebrew/opt/openssl@3/lib/libssl.3.dylib|/usr/local/opt/openssl@3/lib/libssl.3.dylib|libssl.3.dylib|libssl.dylib|libssl-3-x64.dll|libssl-1_1-x64.dll|C:/Program Files/OpenSSL-Win64/bin/libssl-3-x64.dll|C:/Program Files/Git/mingw64/bin/libssl-3-x64.dll", sym = "SSL_ctrl")
+@c.extern(lib = TLS_LIB_CHAIN, sym = "SSL_ctrl")
 ## OpenSSL `SSL_ctrl()` FFI binding configuring SNI hostname and per-session options.
 func sslCtrl(ssl: Ptr, cmd: int32, larg: int64, parg: Ptr) -> int64
 
-@c.extern(lib = "libssl.so.3|libssl.so.1.1|libssl.so|/opt/homebrew/opt/openssl@3/lib/libssl.3.dylib|/usr/local/opt/openssl@3/lib/libssl.3.dylib|libssl.3.dylib|libssl.dylib|libssl-3-x64.dll|libssl-1_1-x64.dll|C:/Program Files/OpenSSL-Win64/bin/libssl-3-x64.dll|C:/Program Files/Git/mingw64/bin/libssl-3-x64.dll", sym = "SSL_get_version")
+@c.extern(lib = TLS_LIB_CHAIN, sym = "SSL_get_version")
 ## OpenSSL `SSL_get_version()` FFI binding returning the negotiated TLS protocol string (e.g. `TLSv1.3`).
 func sslGetVersion(ssl: Ptr) -> str
 
-@c.extern(lib = "libssl.so.3|libssl.so.1.1|libssl.so|/opt/homebrew/opt/openssl@3/lib/libssl.3.dylib|/usr/local/opt/openssl@3/lib/libssl.3.dylib|libssl.3.dylib|libssl.dylib|libssl-3-x64.dll|libssl-1_1-x64.dll|C:/Program Files/OpenSSL-Win64/bin/libssl-3-x64.dll|C:/Program Files/Git/mingw64/bin/libssl-3-x64.dll", sym = "SSL_get_current_cipher")
+@c.extern(lib = TLS_LIB_CHAIN, sym = "SSL_get_current_cipher")
 ## OpenSSL `SSL_get_current_cipher()` FFI binding returning the active cipher descriptor pointer.
 func sslGetCurrentCipher(ssl: Ptr) -> Ptr
 
-@c.extern(lib = "libssl.so.3|libssl.so.1.1|libssl.so|/opt/homebrew/opt/openssl@3/lib/libssl.3.dylib|/usr/local/opt/openssl@3/lib/libssl.3.dylib|libssl.3.dylib|libssl.dylib|libssl-3-x64.dll|libssl-1_1-x64.dll|C:/Program Files/OpenSSL-Win64/bin/libssl-3-x64.dll|C:/Program Files/Git/mingw64/bin/libssl-3-x64.dll", sym = "SSL_CIPHER_get_name")
+@c.extern(lib = TLS_LIB_CHAIN, sym = "SSL_CIPHER_get_name")
 ## OpenSSL `SSL_CIPHER_get_name()` FFI binding returning the cipher suite name string.
 func sslCipherGetName(cipher: Ptr) -> str
 
-@c.extern(lib = "libssl.so.3|libssl.so.1.1|libssl.so|/opt/homebrew/opt/openssl@3/lib/libssl.3.dylib|/usr/local/opt/openssl@3/lib/libssl.3.dylib|libssl.3.dylib|libssl.dylib|libssl-3-x64.dll|libssl-1_1-x64.dll|C:/Program Files/OpenSSL-Win64/bin/libssl-3-x64.dll|C:/Program Files/Git/mingw64/bin/libssl-3-x64.dll", sym = "SSL_get0_alpn_selected")
+@c.extern(lib = TLS_LIB_CHAIN, sym = "SSL_get0_alpn_selected")
 ## OpenSSL `SSL_get0_alpn_selected()` FFI binding inspecting the negotiated ALPN protocol.
 func sslGet0AlpnSelected(ssl: Ptr, dataOut: Ptr, lenOut: Ptr) -> nil
 
-@c.extern(lib = "libssl.so.3|libssl.so.1.1|libssl.so|/opt/homebrew/opt/openssl@3/lib/libssl.3.dylib|/usr/local/opt/openssl@3/lib/libssl.3.dylib|libssl.3.dylib|libssl.dylib|libssl-3-x64.dll|libssl-1_1-x64.dll|C:/Program Files/OpenSSL-Win64/bin/libssl-3-x64.dll|C:/Program Files/Git/mingw64/bin/libssl-3-x64.dll", sym = "SSL_set_alpn_protos")
+@c.extern(lib = TLS_LIB_CHAIN, sym = "SSL_set_alpn_protos")
 ## OpenSSL `SSL_set_alpn_protos()` FFI binding advertising client ALPN protocol preferences.
 func sslSetAlpnProtos(ssl: Ptr, protos: Ptr, protosLen: uint32) -> int32
 
-@c.extern(lib = "libssl.so.3|libssl.so.1.1|libssl.so|/opt/homebrew/opt/openssl@3/lib/libssl.3.dylib|/usr/local/opt/openssl@3/lib/libssl.3.dylib|libssl.3.dylib|libssl.dylib|libssl-3-x64.dll|libssl-1_1-x64.dll|C:/Program Files/OpenSSL-Win64/bin/libssl-3-x64.dll|C:/Program Files/Git/mingw64/bin/libssl-3-x64.dll", sym = "SSL_get_verify_result")
+@c.extern(lib = TLS_LIB_CHAIN, sym = "SSL_get_verify_result")
 ## OpenSSL `SSL_get_verify_result()` FFI binding returning X.509 peer verification status (`0` = `X509_V_OK`).
 func sslGetVerifyResult(ssl: Ptr) -> int64
 
@@ -149,7 +152,7 @@ func tlsAlpnSelectCallback(ssl: Ptr, outP: Ptr, outLenP: Ptr, inP: Ptr, inLen: u
 ## Returns the cross-platform shared library fallback chain used to locate OpenSSL `libssl`.
 ## @returns Pipe-delimited shared library search chain.
 func tlsLibraryChain() -> str {
-    return "libssl.so.3|libssl.so.1.1|libssl.so|/opt/homebrew/opt/openssl@3/lib/libssl.3.dylib|/usr/local/opt/openssl@3/lib/libssl.3.dylib|libssl.3.dylib|libssl.dylib|libssl-3-x64.dll|libssl-1_1-x64.dll|C:/Program Files/OpenSSL-Win64/bin/libssl-3-x64.dll|C:/Program Files/Git/mingw64/bin/libssl-3-x64.dll"
+    return TLS_LIB_CHAIN
 }
 
 ## Reports whether OpenSSL `libssl` is dynamically loadable on the current host for native TLS/HTTPS.
