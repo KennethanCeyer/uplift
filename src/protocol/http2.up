@@ -527,7 +527,7 @@ class H2Session {
     streamReqBody: Map<int, str>
     streamReqHeaders: Map<int, List<H2HeaderField>>
     streamHeaderFrags: Map<int, str>
-    streamHeaderEndStream: Map<int, bool>
+    streamHeaderEndStream: Set<int>
     streamSendWindow: Map<int, int>
     streamRecvWindow: Map<int, int>
     pendingSendData: Map<int, str>
@@ -552,7 +552,7 @@ class H2Session {
         this.streamReqBody = Map<int, str>()
         this.streamReqHeaders = Map<int, List<H2HeaderField>>()
         this.streamHeaderFrags = Map<int, str>()
-        this.streamHeaderEndStream = Map<int, bool>()
+        this.streamHeaderEndStream = Set<int>()
         this.streamSendWindow = Map<int, int>()
         this.streamRecvWindow = Map<int, int>()
         this.pendingSendData = Map<int, str>()
@@ -669,7 +669,8 @@ class H2Session {
         endHeaders = (flags & 4) != 0
         if !endHeaders {
             this.streamHeaderFrags[streamId] = frag
-            this.streamHeaderEndStream[streamId] = endStream
+            if endStream { this.streamHeaderEndStream.add(streamId) }
+            else { this.streamHeaderEndStream.delete(streamId) }
             pending = HttpRequest()
             pending.complete = false
             return pending
@@ -692,10 +693,9 @@ class H2Session {
             pending.complete = false
             return pending
         }
-        endStream = false
-        if this.streamHeaderEndStream.has(streamId) { endStream = this.streamHeaderEndStream[streamId] }
+        endStream = this.streamHeaderEndStream.has(streamId)
         if this.streamHeaderFrags.has(streamId) { this.streamHeaderFrags.delete(streamId) }
-        if this.streamHeaderEndStream.has(streamId) { this.streamHeaderEndStream.delete(streamId) }
+        if endStream { this.streamHeaderEndStream.delete(streamId) }
         return this.finishHeaderBlock(streamId, combined, endStream)
     }
 

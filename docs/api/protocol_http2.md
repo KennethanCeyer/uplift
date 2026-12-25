@@ -80,7 +80,7 @@ Per-connection RFC 9113 HTTP/2 session tracking HPACK dynamic table sizing, mult
 | `streamReqBody` | `streamReqBody: Map<int,str>` |
 | `streamReqHeaders` | `streamReqHeaders: Map<int,List<H2HeaderField>>` |
 | `streamHeaderFrags` | `streamHeaderFrags: Map<int,str>` |
-| `streamHeaderEndStream` | `streamHeaderEndStream: Map<int,bool>` |
+| `streamHeaderEndStream` | `streamHeaderEndStream: Set<int>` |
 | `streamSendWindow` | `streamSendWindow: Map<int,int>` |
 | `streamRecvWindow` | `streamRecvWindow: Map<int,int>` |
 | `pendingSendData` | `pendingSendData: Map<int,str>` |

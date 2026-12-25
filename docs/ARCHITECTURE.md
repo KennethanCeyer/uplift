@@ -43,7 +43,7 @@ flowchart TD
 
 ## Cross-Platform Runtime Layer
 
-Standalone `up v0.5.0` compiles `uplift` directly through its native `-O0` emitter and embedded LLVM 18 + LLD 18 backend (zero external C/Zig toolchain required) with platform-specific runtime shims:
+Standalone `up v0.5.1` compiles `uplift` directly through its native `-O0` emitter and embedded LLVM 18 + LLD 18 backend (zero external C/Zig toolchain required) with platform-specific runtime shims:
 
 - **Linux (`x86_64-linux-gnu`)**: `epoll`, `eventfd`, `SO_REUSEPORT`, `writev`, and `sendfile(2)`.
 - **macOS (`aarch64-macos`)**: `kqueue`, `SO_REUSEPORT`, vectored `writev`, and `sendfile(2)`.

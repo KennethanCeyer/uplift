@@ -1,5 +1,7 @@
 ##! Pure-up RFC 1951 (Deflate), RFC 1952 (Gzip), and RFC 1950 (Zlib) HTTP response compression with Accept-Encoding content negotiation.
 
+import bytes
+import compress
 import HttpRequest from protocol.http_parser
 import HttpResponse from protocol.http_codec
 
@@ -99,21 +101,7 @@ class DeflateBitWriter {
 ## @param data Input payload bytes.
 ## @returns Unsigned 32-bit CRC-32 checksum.
 func httpCrc32(data: str) -> int {
-    crc = 4294967295
-    n = len(data)
-    sp = data.readN(0, n)
-    for i in range(n) {
-        c = (crc ^ sp.byteAt(i)) & 255
-        for _ in range(8) {
-            if (c & 1) != 0 {
-                c = (c >> 1) ^ 3988292384
-            } else {
-                c = c >> 1
-            }
-        }
-        crc = ((crc >> 8) & 16777215) ^ c
-    }
-    return (crc ^ 4294967295) & 4294967295
+    return compress.crc32Bytes(bytes.fromStr(data))
 }
 
 ## Computes the RFC 1950 Adler-32 checksum used by Zlib / HTTP `deflate`.

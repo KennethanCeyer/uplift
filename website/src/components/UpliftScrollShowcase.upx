@@ -912,7 +912,8 @@ func ProtocolCanvas({ mode, theme, isVisible, isActive, reducedMotion, pulseNonc
             canvas.setAttribute("data-running", "false")
         }
 
-        const tick = (now) => {
+        let tick = null
+        tick = (now) => {
             rafId = 0
             if !canRun() {
                 canvas.setAttribute("data-running", "false")
@@ -1091,7 +1092,8 @@ export func UpliftScrollShowcase({ navigate, theme }) {
             return clamp01((vh - rect.top) / (vh * 0.85))
         }
 
-        const step = (now) => {
+        let step = null
+        step = (now) => {
             rafId = 0
             if lastTs === 0 { lastTs = now }
             const dt = Math.min(0.05, Math.max(0.001, (now - lastTs) / 1000))

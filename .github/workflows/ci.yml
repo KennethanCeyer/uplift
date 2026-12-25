@@ -13,7 +13,7 @@ concurrency:
   cancel-in-progress: true
 
 env:
-  UP_VERSION: "0.5.0"
+  UP_VERSION: "0.5.1"
 
 jobs:
   test-and-lint:
@@ -33,7 +33,7 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v6
 
-      - name: Install standalone up v0.5.0 (Unix)
+      - name: Install standalone up v0.5.1 (Unix)
         if: runner.os != 'Windows'
         shell: bash
         run: |
@@ -43,7 +43,7 @@ jobs:
           "$HOME/.local/bin/up" version --verbose
           "$HOME/.local/bin/up" env
 
-      - name: Install standalone up v0.5.0 (Windows)
+      - name: Install standalone up v0.5.1 (Windows)
         if: runner.os == 'Windows'
         shell: pwsh
         env:
@@ -155,7 +155,7 @@ jobs:
           cache: "npm"
           cache-dependency-path: "website/package-lock.json"
 
-      - name: Install standalone up v0.5.0
+      - name: Install standalone up v0.5.1
         shell: bash
         run: |
           set -euo pipefail
@@ -168,7 +168,7 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p "$HOME/.local/bin"
-          curl -fsSL "https://github.com/KennethanCeyer/uptrans/releases/download/v0.3.0/uptrans-linux-x86_64" \
+          curl -fsSL "https://github.com/KennethanCeyer/uptrans/releases/download/v0.3.1/uptrans-linux-x86_64" \
             -o "$HOME/.local/bin/uptrans"
           chmod +x "$HOME/.local/bin/uptrans"
           echo "UPTRANS_BIN=$HOME/.local/bin/uptrans" >> "$GITHUB_ENV"
